@@ -1,0 +1,4664 @@
+{
+  "$defs": {
+    "AbsolutePath": {
+      "description": "An absolute path on the new system.",
+      "pattern": "^/",
+      "type": "string"
+    },
+    "AccessControl": {
+      "description": "Limits what each program can access.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "None.",
+          "type": "string"
+        },
+        {
+          "const": "apparmor",
+          "description": "`AppArmor`.",
+          "type": "string"
+        },
+        {
+          "const": "selinux",
+          "description": "`SELinux`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Account": {
+      "additionalProperties": false,
+      "description": "A user account.",
+      "properties": {
+        "admin": {
+          "description": "Allow this user to run commands as root.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "full_name": {
+          "description": "Full name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groups": {
+          "description": "Extra groups.",
+          "items": {
+            "$ref": "#/$defs/UserName"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "login_shell": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoginShell"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Terminal shell."
+        },
+        "name": {
+          "$ref": "#/$defs/UserName",
+          "description": "User name."
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Password read from a secret."
+        },
+        "password_hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PasswordHash"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hashed password."
+        },
+        "ssh_keys": {
+          "description": "Public SSH keys that can sign in.",
+          "items": {
+            "$ref": "#/$defs/SshPublicKey"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Amnesic": {
+      "additionalProperties": false,
+      "description": "Forget data between sessions.",
+      "properties": {
+        "home": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AmnesicHome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What happens to files in home folders."
+        },
+        "swap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AmnesicSwap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What happens to swap."
+        },
+        "volatile_journal": {
+          "description": "Keep system logs in memory only.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AmnesicHome": {
+      "description": "What happens to files in home folders.",
+      "oneOf": [
+        {
+          "const": "tmpfs",
+          "description": "Keep `/home` in memory, so it's lost on restart.",
+          "type": "string"
+        },
+        {
+          "const": "session-user",
+          "description": "Add a separate user whose files are deleted at sign-out.",
+          "type": "string"
+        }
+      ]
+    },
+    "AmnesicSwap": {
+      "description": "What happens to swap.",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "No swap.",
+          "type": "string"
+        },
+        {
+          "const": "random-key",
+          "description": "Encrypt swap with a new random key on each start.",
+          "type": "string"
+        }
+      ]
+    },
+    "Ansible": {
+      "additionalProperties": false,
+      "description": "Ansible.",
+      "properties": {
+        "install": {
+          "description": "Install Ansible.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scaffold": {
+          "description": "Create a starter playbook from this config.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Apple": {
+      "additionalProperties": false,
+      "description": "Apple computers.",
+      "properties": {
+        "broadcom_wifi": {
+          "description": "Broadcom Wi-Fi driver.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "experimental": {
+          "description": "Allow Macs with experimental support, such as M3.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "facetime_camera": {
+          "description": "`FaceTime` camera firmware.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fan_control": {
+          "description": "Fan control.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fn_keys": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FnKeys"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the function keys do first."
+        }
+      },
+      "type": "object"
+    },
+    "Apps": {
+      "additionalProperties": false,
+      "description": "Programs to install.",
+      "properties": {
+        "catalog": {
+          "description": "Apps from the catalog, by ID.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "custom": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/ItemName"
+            },
+            "type": "array"
+          },
+          "description": "Packages that aren't in the catalog, by package manager.",
+          "propertyNames": {
+            "$ref": "#/$defs/PackageManager"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "Path of a JSON file with more apps.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Git"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Git setup for 1 user."
+        }
+      },
+      "type": "object"
+    },
+    "Audio": {
+      "additionalProperties": false,
+      "description": "Sound.",
+      "properties": {
+        "pro_audio": {
+          "description": "Low-latency sound for music production.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioServer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sound server."
+        }
+      },
+      "type": "object"
+    },
+    "AudioServer": {
+      "description": "A sound server.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No sound.",
+          "type": "string"
+        },
+        {
+          "const": "pipewire",
+          "description": "`PipeWire`. Recommended.",
+          "type": "string"
+        },
+        {
+          "const": "pulseaudio",
+          "description": "`PulseAudio`.",
+          "type": "string"
+        }
+      ]
+    },
+    "AurHelper": {
+      "description": "Helper for the Arch User Repository.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No helper.",
+          "type": "string"
+        },
+        {
+          "const": "paru",
+          "description": "paru.",
+          "type": "string"
+        },
+        {
+          "const": "yay",
+          "description": "yay.",
+          "type": "string"
+        }
+      ]
+    },
+    "Boot": {
+      "additionalProperties": false,
+      "description": "How the computer starts.",
+      "properties": {
+        "firmware": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Firmware"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Firmware type. Detected when left out."
+        },
+        "kernel_parameters": {
+          "description": "Extra kernel parameters.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "loader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bootloader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bootloader. GRUB unless you or a preset choose another."
+        },
+        "secure_boot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecureBoot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to sign the boot files for Secure Boot."
+        },
+        "splash": {
+          "description": "Show a splash screen while starting.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "timeout_seconds": {
+          "description": "Seconds to show the boot menu.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Bootloader": {
+      "description": "A bootloader.",
+      "oneOf": [
+        {
+          "const": "grub",
+          "description": "Most compatible. Supports BIOS and an encrypted `/boot`.",
+          "type": "string"
+        },
+        {
+          "const": "systemd-boot",
+          "description": "Simple and fast on UEFI with systemd.",
+          "type": "string"
+        },
+        {
+          "const": "limine",
+          "description": "Small and modern. Good for dual-boot and btrfs snapshots.",
+          "type": "string"
+        },
+        {
+          "const": "refind",
+          "description": "Graphical boot picker.",
+          "type": "string"
+        },
+        {
+          "const": "efi-stub",
+          "description": "Start the kernel directly from the firmware.",
+          "type": "string"
+        }
+      ]
+    },
+    "CatalogId": {
+      "description": "A catalog ID, such as `firefox` or `jetbrains-mono`.",
+      "pattern": "^[a-z0-9][a-z0-9+._-]*$",
+      "type": "string"
+    },
+    "CatppuccinFlavor": {
+      "description": "A Catppuccin flavor.",
+      "oneOf": [
+        {
+          "const": "latte",
+          "description": "Light.",
+          "type": "string"
+        },
+        {
+          "const": "frappe",
+          "description": "Dark, with low contrast.",
+          "type": "string"
+        },
+        {
+          "const": "macchiato",
+          "description": "Dark, with medium contrast.",
+          "type": "string"
+        },
+        {
+          "const": "mocha",
+          "description": "Darkest.",
+          "type": "string"
+        }
+      ]
+    },
+    "Clock": {
+      "description": "How the computer's clock stores time.",
+      "oneOf": [
+        {
+          "const": "utc",
+          "description": "UTC. Recommended, with a small change in Windows.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "Local time.",
+          "type": "string"
+        }
+      ]
+    },
+    "ComputePlatform": {
+      "description": "A GPU computing platform.",
+      "oneOf": [
+        {
+          "const": "cuda",
+          "description": "NVIDIA CUDA.",
+          "type": "string"
+        },
+        {
+          "const": "rocm",
+          "description": "AMD `ROCm`.",
+          "type": "string"
+        },
+        {
+          "const": "oneapi",
+          "description": "Intel oneAPI.",
+          "type": "string"
+        },
+        {
+          "const": "opencl",
+          "description": "`OpenCL`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ConfigManagement": {
+      "additionalProperties": false,
+      "description": "Tools that manage the system after the install.",
+      "properties": {
+        "ansible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ansible"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ansible."
+        },
+        "nix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Nix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Nix."
+        }
+      },
+      "type": "object"
+    },
+    "CredentialHelper": {
+      "description": "What stores your Git sign-in details.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        },
+        {
+          "const": "gh",
+          "description": "GitHub CLI.",
+          "type": "string"
+        },
+        {
+          "const": "glab",
+          "description": "GitLab CLI.",
+          "type": "string"
+        },
+        {
+          "const": "libsecret",
+          "description": "The desktop's password store.",
+          "type": "string"
+        }
+      ]
+    },
+    "Desktop": {
+      "additionalProperties": false,
+      "description": "Desktops and window managers.",
+      "properties": {
+        "display_manager": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayManager"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sign-in screen."
+        },
+        "environments": {
+          "description": "Desktops and window managers to install. Use an empty list for a server.",
+          "items": {
+            "$ref": "#/$defs/DesktopEnvironment"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "file_managers": {
+          "description": "File managers. The desktop's own when left out.",
+          "items": {
+            "$ref": "#/$defs/FileManager"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DesktopEnvironment": {
+      "description": "A desktop or window manager.",
+      "oneOf": [
+        {
+          "const": "kde",
+          "description": "KDE Plasma.",
+          "type": "string"
+        },
+        {
+          "const": "gnome",
+          "description": "GNOME.",
+          "type": "string"
+        },
+        {
+          "const": "xfce",
+          "description": "Xfce.",
+          "type": "string"
+        },
+        {
+          "const": "lxqt",
+          "description": "`LXQt`.",
+          "type": "string"
+        },
+        {
+          "const": "cinnamon",
+          "description": "Cinnamon.",
+          "type": "string"
+        },
+        {
+          "const": "mate",
+          "description": "MATE.",
+          "type": "string"
+        },
+        {
+          "const": "budgie",
+          "description": "Budgie.",
+          "type": "string"
+        },
+        {
+          "const": "cosmic",
+          "description": "COSMIC.",
+          "type": "string"
+        },
+        {
+          "const": "hyprland",
+          "description": "Hyprland.",
+          "type": "string"
+        },
+        {
+          "const": "sway",
+          "description": "Sway.",
+          "type": "string"
+        },
+        {
+          "const": "niri",
+          "description": "niri.",
+          "type": "string"
+        },
+        {
+          "const": "i3",
+          "description": "i3.",
+          "type": "string"
+        },
+        {
+          "const": "bspwm",
+          "description": "bspwm.",
+          "type": "string"
+        },
+        {
+          "const": "river",
+          "description": "river.",
+          "type": "string"
+        }
+      ]
+    },
+    "DesktopShell": {
+      "description": "A desktop bar or shell.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "None.",
+          "type": "string"
+        },
+        {
+          "const": "quickshell",
+          "description": "Quickshell.",
+          "type": "string"
+        },
+        {
+          "const": "waybar",
+          "description": "Waybar.",
+          "type": "string"
+        },
+        {
+          "const": "eww",
+          "description": "eww.",
+          "type": "string"
+        }
+      ]
+    },
+    "DevEnv": {
+      "additionalProperties": false,
+      "description": "Settings for 1 programming environment.",
+      "properties": {
+        "components": {
+          "description": "Rust components, such as `clippy`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "frameworks": {
+          "description": "Frameworks, such as `laravel`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "manager": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DevEnvManager"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What installs this environment, if not the `version_manager` above."
+        },
+        "package_managers": {
+          "description": "Package managers, such as `pnpm`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "toolchain": {
+          "description": "Rust toolchain, such as `stable`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tools": {
+          "description": "Extra tools, such as `ruff`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "Version, such as `3.13`, `lts` or `latest`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DevEnvManager": {
+      "description": "What installs 1 programming environment.",
+      "oneOf": [
+        {
+          "const": "mise",
+          "description": "mise.",
+          "type": "string"
+        },
+        {
+          "const": "native",
+          "description": "The language's own tool.",
+          "type": "string"
+        },
+        {
+          "const": "distro",
+          "description": "Distro package.",
+          "type": "string"
+        }
+      ]
+    },
+    "DevEnvName": {
+      "description": "A programming environment.",
+      "oneOf": [
+        {
+          "const": "node",
+          "description": "Node.js.",
+          "type": "string"
+        },
+        {
+          "const": "bun",
+          "description": "Bun.",
+          "type": "string"
+        },
+        {
+          "const": "deno",
+          "description": "Deno.",
+          "type": "string"
+        },
+        {
+          "const": "php",
+          "description": "PHP.",
+          "type": "string"
+        },
+        {
+          "const": "python",
+          "description": "Python.",
+          "type": "string"
+        },
+        {
+          "const": "rust",
+          "description": "Rust.",
+          "type": "string"
+        },
+        {
+          "const": "go",
+          "description": "Go.",
+          "type": "string"
+        },
+        {
+          "const": "java",
+          "description": "Java.",
+          "type": "string"
+        },
+        {
+          "const": "kotlin",
+          "description": "Kotlin.",
+          "type": "string"
+        },
+        {
+          "const": "scala",
+          "description": "Scala.",
+          "type": "string"
+        },
+        {
+          "const": "clojure",
+          "description": "Clojure.",
+          "type": "string"
+        },
+        {
+          "const": "elixir",
+          "description": "Elixir, with Erlang/OTP.",
+          "type": "string"
+        },
+        {
+          "const": "dotnet",
+          "description": ".NET.",
+          "type": "string"
+        },
+        {
+          "const": "ocaml",
+          "description": "`OCaml`.",
+          "type": "string"
+        },
+        {
+          "const": "zig",
+          "description": "Zig.",
+          "type": "string"
+        },
+        {
+          "const": "cpp",
+          "description": "C and C++.",
+          "type": "string"
+        },
+        {
+          "const": "lua",
+          "description": "Lua.",
+          "type": "string"
+        },
+        {
+          "const": "ruby",
+          "description": "Ruby.",
+          "type": "string"
+        },
+        {
+          "const": "haskell",
+          "description": "Haskell.",
+          "type": "string"
+        }
+      ]
+    },
+    "DevEnvs": {
+      "additionalProperties": false,
+      "description": "Programming environments.",
+      "properties": {
+        "envs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DevEnv"
+          },
+          "description": "The environments to install.",
+          "propertyNames": {
+            "$ref": "#/$defs/DevEnvName"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "language_servers": {
+          "description": "Install language servers for your editor.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "version_manager": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionManager"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What installs and switches versions."
+        }
+      },
+      "type": "object"
+    },
+    "DevicePath": {
+      "description": "A disk or partition. Prefer `/dev/disk/by-id/…`, because names like `/dev/sda` can change\nbetween restarts.",
+      "pattern": "^/dev/.+$",
+      "type": "string"
+    },
+    "Disk": {
+      "additionalProperties": false,
+      "description": "Where and how to install. The layout can't be changed after install.",
+      "properties": {
+        "filesystem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Filesystem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Filesystem for the root partition."
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The disk image to build. Only used when `target` is `image`."
+        },
+        "keep": {
+          "description": "Folders to keep when reinstalling, such as `/home`.",
+          "items": {
+            "$ref": "#/$defs/AbsolutePath"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "lvm": {
+          "description": "Put the system on LVM volumes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "partitions": {
+          "description": "Partitions to create, keep, format or delete. Only used when `scheme` is `manual`.",
+          "items": {
+            "$ref": "#/$defs/Partition"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "raid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Raid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Combine several disks."
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to lay out the disk."
+        },
+        "subvolumes": {
+          "description": "Btrfs subvolumes.",
+          "items": {
+            "$ref": "#/$defs/Subvolume"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "swap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Swap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Swap space."
+        },
+        "table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PartitionTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Partition table type."
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The disk to install to, or `image` to build a disk image."
+        }
+      },
+      "type": "object"
+    },
+    "DiskImage": {
+      "additionalProperties": false,
+      "description": "A disk image to build.",
+      "properties": {
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Image format."
+        },
+        "path": {
+          "description": "Path of the image file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Size of the disk inside the image."
+        }
+      },
+      "type": "object"
+    },
+    "DiskScheme": {
+      "description": "How to lay out the disk.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Use the whole disk with a recommended layout.",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "Choose every partition yourself.",
+          "type": "string"
+        },
+        {
+          "const": "dual-boot",
+          "description": "Install next to the system already on the disk.",
+          "type": "string"
+        }
+      ]
+    },
+    "DiskTarget": {
+      "description": "Where to install: a disk, or `image` to build a disk image.",
+      "pattern": "^(image|/dev/.+)$",
+      "type": "string"
+    },
+    "DisplayManager": {
+      "description": "A sign-in screen.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Sign in from the text console.",
+          "type": "string"
+        },
+        {
+          "const": "sddm",
+          "description": "SDDM.",
+          "type": "string"
+        },
+        {
+          "const": "gdm",
+          "description": "GDM.",
+          "type": "string"
+        },
+        {
+          "const": "lightdm",
+          "description": "`LightDM`.",
+          "type": "string"
+        },
+        {
+          "const": "greetd",
+          "description": "greetd.",
+          "type": "string"
+        }
+      ]
+    },
+    "Distro": {
+      "additionalProperties": false,
+      "description": "The base distro. Can't be changed after install.",
+      "properties": {
+        "allow_unsupported": {
+          "description": "Allow a release that no longer gets updates.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "mirrors": {
+          "description": "Package mirrors to use instead of the default ones.",
+          "items": {
+            "$ref": "#/$defs/HttpsUrl"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DistroName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The distro to install."
+        },
+        "release": {
+          "description": "Release or channel, such as `13` or `26.04`. Arch has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DistroName": {
+      "description": "A supported distro.",
+      "oneOf": [
+        {
+          "const": "arch",
+          "description": "Arch Linux.",
+          "type": "string"
+        },
+        {
+          "const": "debian",
+          "description": "Debian.",
+          "type": "string"
+        },
+        {
+          "const": "ubuntu",
+          "description": "Ubuntu.",
+          "type": "string"
+        },
+        {
+          "const": "fedora",
+          "description": "Fedora.",
+          "type": "string"
+        },
+        {
+          "const": "alpine",
+          "description": "Alpine Linux.",
+          "type": "string"
+        }
+      ]
+    },
+    "Dotfiles": {
+      "additionalProperties": false,
+      "description": "Your own dotfiles, applied after the built-in shell setup.",
+      "properties": {
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DotfilesMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the files are applied."
+        },
+        "packages": {
+          "description": "Folders to apply, for `stow`.",
+          "items": {
+            "$ref": "#/$defs/ItemName"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Branch, tag or commit."
+        },
+        "replace_builtin": {
+          "description": "Skip the built-in shell setup.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Repository address."
+        },
+        "user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User who gets the dotfiles."
+        }
+      },
+      "type": "object"
+    },
+    "DotfilesMethod": {
+      "description": "How dotfiles are applied.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect the method from the repository's layout.",
+          "type": "string"
+        },
+        {
+          "const": "stow",
+          "description": "GNU Stow.",
+          "type": "string"
+        },
+        {
+          "const": "chezmoi",
+          "description": "chezmoi.",
+          "type": "string"
+        },
+        {
+          "const": "yadm",
+          "description": "yadm.",
+          "type": "string"
+        },
+        {
+          "const": "bare",
+          "description": "A bare Git repository.",
+          "type": "string"
+        },
+        {
+          "const": "copy",
+          "description": "Copy the files.",
+          "type": "string"
+        },
+        {
+          "const": "script",
+          "description": "Run the repository's `install.sh`. Needs `--allow-scripts`.",
+          "type": "string"
+        }
+      ]
+    },
+    "DualBoot": {
+      "additionalProperties": false,
+      "description": "Installing next to another system.",
+      "properties": {
+        "clock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Clock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the computer's clock stores time."
+        },
+        "linux_size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Space to free for Linux."
+        },
+        "system": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OtherSystem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The system to keep."
+        }
+      },
+      "type": "object"
+    },
+    "Encryption": {
+      "additionalProperties": false,
+      "description": "Disk encryption. Can't be changed after install.",
+      "properties": {
+        "encrypted_boot": {
+          "description": "Also encrypt `/boot`. Needs GRUB, and makes unlocking slower.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "encrypted_swap": {
+          "description": "Encrypt swap.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hibernation": {
+          "description": "Allow hibernation. Needs swap inside the encrypted disk.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "home": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HomeEncryption"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Encrypt home folders only, instead of the whole system."
+        },
+        "keyfile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keyfile that unlocks the disk."
+        },
+        "luks": {
+          "description": "Encrypt the whole system with LUKS2.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "passphrase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Passphrase for the disk. Asked for when left out."
+        },
+        "recovery_key": {
+          "description": "Create a recovery key and show it once.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tpm2_pcrs": {
+          "description": "TPM2 registers that must match before the disk unlocks by itself.",
+          "items": {
+            "$ref": "#/$defs/Tpm2Pcr"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "unlock": {
+          "description": "Ways to unlock the disk.",
+          "items": {
+            "$ref": "#/$defs/UnlockMethod"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Extends": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PresetOrPath",
+          "description": "A built-in preset or a local file."
+        },
+        {
+          "$ref": "#/$defs/RemoteConfig",
+          "description": "A file on the web."
+        }
+      ],
+      "description": "The config to start from."
+    },
+    "FileCopy": {
+      "additionalProperties": false,
+      "description": "A file to copy to the new system.",
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/AbsolutePath",
+          "description": "Where to put it on the new system."
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Permissions, such as `0644`."
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User who owns the file. `root` by default."
+        },
+        "source": {
+          "description": "Path of the file to copy.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "destination"
+      ],
+      "type": "object"
+    },
+    "FileManager": {
+      "description": "A file manager.",
+      "oneOf": [
+        {
+          "const": "dolphin",
+          "description": "Dolphin.",
+          "type": "string"
+        },
+        {
+          "const": "nautilus",
+          "description": "GNOME Files.",
+          "type": "string"
+        },
+        {
+          "const": "nemo",
+          "description": "Nemo.",
+          "type": "string"
+        },
+        {
+          "const": "thunar",
+          "description": "Thunar.",
+          "type": "string"
+        },
+        {
+          "const": "pcmanfm-qt",
+          "description": "PCManFM-Qt.",
+          "type": "string"
+        },
+        {
+          "const": "xplorer",
+          "description": "Xplorer.",
+          "type": "string"
+        },
+        {
+          "const": "sigma-file-manager",
+          "description": "Sigma File Manager.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileMode": {
+      "description": "File permissions in octal.",
+      "pattern": "^[0-7]{3,4}$",
+      "type": "string"
+    },
+    "Filesystem": {
+      "description": "A filesystem.",
+      "oneOf": [
+        {
+          "const": "ext4",
+          "description": "ext4.",
+          "type": "string"
+        },
+        {
+          "const": "btrfs",
+          "description": "Btrfs.",
+          "type": "string"
+        },
+        {
+          "const": "xfs",
+          "description": "XFS.",
+          "type": "string"
+        },
+        {
+          "const": "f2fs",
+          "description": "F2FS.",
+          "type": "string"
+        },
+        {
+          "const": "zfs",
+          "description": "ZFS, where the distro packages it.",
+          "type": "string"
+        },
+        {
+          "const": "vfat",
+          "description": "FAT, for the EFI partition.",
+          "type": "string"
+        }
+      ]
+    },
+    "Firewall": {
+      "description": "A firewall.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No firewall.",
+          "type": "string"
+        },
+        {
+          "const": "ufw",
+          "description": "ufw.",
+          "type": "string"
+        },
+        {
+          "const": "firewalld",
+          "description": "firewalld.",
+          "type": "string"
+        },
+        {
+          "const": "nftables",
+          "description": "nftables.",
+          "type": "string"
+        }
+      ]
+    },
+    "Firmware": {
+      "description": "Firmware type.",
+      "oneOf": [
+        {
+          "const": "uefi",
+          "description": "UEFI.",
+          "type": "string"
+        },
+        {
+          "const": "bios",
+          "description": "BIOS, or UEFI in legacy mode.",
+          "type": "string"
+        }
+      ]
+    },
+    "FnKeys": {
+      "description": "What the function keys do first.",
+      "oneOf": [
+        {
+          "const": "media",
+          "description": "Brightness, volume and media.",
+          "type": "string"
+        },
+        {
+          "const": "function",
+          "description": "F1 to F12.",
+          "type": "string"
+        }
+      ]
+    },
+    "FontHinting": {
+      "description": "How strongly letters are fitted to the pixel grid.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Not at all.",
+          "type": "string"
+        },
+        {
+          "const": "slight",
+          "description": "Slightly.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Moderately.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "Fully.",
+          "type": "string"
+        }
+      ]
+    },
+    "FontRendering": {
+      "additionalProperties": false,
+      "description": "How text is drawn.",
+      "properties": {
+        "antialiasing": {
+          "description": "Smooth the edges of letters.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hinting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontHinting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How strongly letters are fitted to the pixel grid."
+        },
+        "subpixel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubpixelOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Order of colors inside each pixel."
+        }
+      },
+      "type": "object"
+    },
+    "Fonts": {
+      "additionalProperties": false,
+      "description": "Fonts.",
+      "properties": {
+        "families": {
+          "description": "Font families to install, such as `noto` or `jetbrains-mono`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rendering": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontRendering"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How text is drawn."
+        }
+      },
+      "type": "object"
+    },
+    "GameLauncher": {
+      "description": "A game launcher.",
+      "oneOf": [
+        {
+          "const": "steam",
+          "description": "Steam.",
+          "type": "string"
+        },
+        {
+          "const": "lutris",
+          "description": "Lutris.",
+          "type": "string"
+        },
+        {
+          "const": "heroic",
+          "description": "Heroic Games Launcher.",
+          "type": "string"
+        }
+      ]
+    },
+    "Gaming": {
+      "additionalProperties": false,
+      "description": "Gaming.",
+      "properties": {
+        "controller_rules": {
+          "description": "Device rules for game controllers.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "gamemode": {
+          "description": "`GameMode`, which tunes the system while you play.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "launchers": {
+          "description": "Game launchers.",
+          "items": {
+            "$ref": "#/$defs/GameLauncher"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "mangohud": {
+          "description": "`MangoHud`, which shows frame rate and temperatures.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "proton_ge": {
+          "description": "Proton-GE, a community build of Steam's Windows support.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "wine": {
+          "description": "Wine, for Windows programs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Git": {
+      "additionalProperties": false,
+      "description": "Git setup for 1 user.",
+      "properties": {
+        "credential_helper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CredentialHelper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What stores your sign-in details."
+        },
+        "default_branch": {
+          "description": "Branch name for new repositories.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editor": {
+          "description": "Editor for commit messages.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "description": "Email shown on commits.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpg_key_id": {
+          "description": "ID of an existing GPG key. Needed when `signing` is `gpg`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lfs": {
+          "description": "Git LFS, for large files.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name shown on commits.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pager": {
+          "description": "Program that shows long output.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitSigning"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How commits are signed."
+        },
+        "ssh_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitSshKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SSH key."
+        },
+        "ssh_key_passphrase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshKeyPassphrase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Passphrase for a new SSH key, or `none`. Asked for when left out."
+        },
+        "user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User to set up."
+        }
+      },
+      "type": "object"
+    },
+    "GitRef": {
+      "description": "A Git branch, tag or commit.",
+      "pattern": "^[^-\\s~^:?*\\[\\\\][^\\s~^:?*\\[\\\\]*$",
+      "type": "string"
+    },
+    "GitSigning": {
+      "description": "How commits are signed.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Don't sign commits.",
+          "type": "string"
+        },
+        {
+          "const": "ssh",
+          "description": "Sign with your SSH key.",
+          "type": "string"
+        },
+        {
+          "const": "gpg",
+          "description": "Sign with a GPG key.",
+          "type": "string"
+        }
+      ]
+    },
+    "GitSshKey": {
+      "description": "Which SSH key Git uses.",
+      "oneOf": [
+        {
+          "const": "generate",
+          "description": "Create a new Ed25519 key.",
+          "type": "string"
+        },
+        {
+          "const": "existing",
+          "description": "Use a key that's already on the system.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No SSH key.",
+          "type": "string"
+        }
+      ]
+    },
+    "GitUrl": {
+      "description": "A Git repository address over HTTPS or SSH, with no password or token in it.",
+      "pattern": "^(https://[^@\\s]+|ssh://([^\\s:@/-][^\\s:@/]*@)?[^\\s@/-][^\\s@]*|[^\\s:/@-][^\\s:/@]*@[^\\s:@-][^\\s:@]*:[^\\s-][^\\s]*)$",
+      "type": "string"
+    },
+    "Gpu": {
+      "additionalProperties": false,
+      "description": "The driver for one GPU.",
+      "properties": {
+        "branch": {
+          "description": "`current`, or a driver series such as `580`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "$ref": "#/$defs/GpuDriver",
+          "description": "The driver to use."
+        },
+        "match": {
+          "$ref": "#/$defs/GpuMatch",
+          "description": "Which GPU this applies to."
+        }
+      },
+      "required": [
+        "match",
+        "driver"
+      ],
+      "type": "object"
+    },
+    "GpuDriver": {
+      "description": "A graphics driver.",
+      "oneOf": [
+        {
+          "const": "mesa",
+          "description": "Open-source driver for AMD, Intel and virtual machines.",
+          "type": "string"
+        },
+        {
+          "const": "nouveau",
+          "description": "Open-source driver for NVIDIA.",
+          "type": "string"
+        },
+        {
+          "const": "nvidia-open",
+          "description": "NVIDIA's driver with an open kernel module. Its libraries are proprietary.",
+          "type": "string"
+        },
+        {
+          "const": "nvidia-proprietary",
+          "description": "NVIDIA's driver with a proprietary kernel module, for older GPUs.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No graphics libraries, for servers.",
+          "type": "string"
+        }
+      ]
+    },
+    "GpuMatch": {
+      "description": "A GPU vendor (`amd`, `intel`, `nvidia`) or a PCI ID, such as `10de:2684`.",
+      "pattern": "^(amd|intel|nvidia|[0-9a-f]{4}:[0-9a-f]{4})$",
+      "type": "string"
+    },
+    "Graphics": {
+      "additionalProperties": false,
+      "description": "Graphics drivers.",
+      "properties": {
+        "compute": {
+          "description": "GPU computing platforms.",
+          "items": {
+            "$ref": "#/$defs/ComputePlatform"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "gpus": {
+          "description": "Driver choices for specific GPUs.",
+          "items": {
+            "$ref": "#/$defs/Gpu"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hybrid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HybridGraphics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How a laptop with 2 GPUs uses them."
+        },
+        "lib32": {
+          "description": "Install 32-bit graphics libraries. Turned on by Steam and Wine.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphicsPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Driver policy for the whole system."
+        },
+        "video_acceleration": {
+          "description": "Play and record video on the GPU.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GraphicsPolicy": {
+      "description": "Which drivers to prefer.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The best-supported driver for each GPU.",
+          "type": "string"
+        },
+        {
+          "const": "open-source",
+          "description": "Open-source drivers only.",
+          "type": "string"
+        },
+        {
+          "const": "proprietary",
+          "description": "NVIDIA's own driver. AMD and Intel still use Mesa.",
+          "type": "string"
+        }
+      ]
+    },
+    "Hardware": {
+      "additionalProperties": false,
+      "description": "Devices and power.",
+      "properties": {
+        "bluetooth": {
+          "description": "Bluetooth.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fingerprint": {
+          "description": "Fingerprint reader.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "firmware_updates": {
+          "description": "Firmware updates through fwupd.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "guest_tools": {
+          "description": "Virtual machine guest tools. Detected when left out.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "microcode": {
+          "description": "Processor fixes from Intel or AMD. On by default, except in virtual machines.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "mobile_broadband": {
+          "description": "Mobile broadband.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "monitors": {
+          "description": "Monitor setup.",
+          "items": {
+            "$ref": "#/$defs/Monitor"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "power": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerTool"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Laptop power management."
+        },
+        "surface": {
+          "description": "Kernel and drivers for Microsoft Surface devices, from a third-party repo.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "touchpad": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Touchpad"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Touchpad settings."
+        }
+      },
+      "type": "object"
+    },
+    "HomeEncryption": {
+      "description": "How home folders are encrypted.",
+      "oneOf": [
+        {
+          "const": "fscrypt",
+          "description": "fscrypt.",
+          "type": "string"
+        },
+        {
+          "const": "systemd-homed",
+          "description": "systemd-homed. Needs systemd.",
+          "type": "string"
+        }
+      ]
+    },
+    "Hostname": {
+      "description": "The computer's name on the network.",
+      "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+      "type": "string"
+    },
+    "HttpsUrl": {
+      "description": "An HTTPS address with no user name or password in it.",
+      "pattern": "^https://[^@\\s]+$",
+      "type": "string"
+    },
+    "HybridGraphics": {
+      "description": "How a laptop with 2 GPUs uses them.",
+      "oneOf": [
+        {
+          "const": "integrated",
+          "description": "Only the integrated GPU. Best battery life.",
+          "type": "string"
+        },
+        {
+          "const": "offload",
+          "description": "The NVIDIA GPU runs only the apps you choose.",
+          "type": "string"
+        },
+        {
+          "const": "dedicated",
+          "description": "Only the NVIDIA GPU.",
+          "type": "string"
+        }
+      ]
+    },
+    "ImageFormat": {
+      "description": "A disk image format.",
+      "oneOf": [
+        {
+          "const": "raw",
+          "description": "Plain disk contents.",
+          "type": "string"
+        },
+        {
+          "const": "qcow2",
+          "description": "QEMU.",
+          "type": "string"
+        },
+        {
+          "const": "vhdx",
+          "description": "Hyper-V.",
+          "type": "string"
+        },
+        {
+          "const": "vmdk",
+          "description": "`VMware`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Init": {
+      "description": "The init system. Support depends on the distro. Can't be changed after install.",
+      "oneOf": [
+        {
+          "const": "systemd",
+          "description": "systemd. The default everywhere except Alpine.",
+          "type": "string"
+        },
+        {
+          "const": "openrc",
+          "description": "`OpenRC`. The default on Alpine.",
+          "type": "string"
+        },
+        {
+          "const": "runit",
+          "description": "runit.",
+          "type": "string"
+        },
+        {
+          "const": "s6",
+          "description": "s6.",
+          "type": "string"
+        },
+        {
+          "const": "dinit",
+          "description": "dinit.",
+          "type": "string"
+        }
+      ]
+    },
+    "InputFramework": {
+      "description": "An input method framework.",
+      "oneOf": [
+        {
+          "const": "fcitx5",
+          "description": "Fcitx 5.",
+          "type": "string"
+        },
+        {
+          "const": "ibus",
+          "description": "`IBus`.",
+          "type": "string"
+        }
+      ]
+    },
+    "InputMethod": {
+      "additionalProperties": false,
+      "description": "An input method.",
+      "properties": {
+        "engines": {
+          "description": "Engines to install, such as `mozc`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "framework": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputFramework"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The framework to install."
+        }
+      },
+      "type": "object"
+    },
+    "IpAddress": {
+      "description": "An IPv4 or IPv6 address.",
+      "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){6}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){0,6})?|[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){0,5})?|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){1}::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){0,4})?|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){2}::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){0,3})?|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){3}::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){0,2})?|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){4}::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){0,1})?|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){5}::([0-9A-Fa-f]{1,4})?|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){6}::|::([0-9A-Fa-f]{1,4}:){0,5}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4}:){0,4}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){1}::([0-9A-Fa-f]{1,4}:){0,3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){2}::([0-9A-Fa-f]{1,4}:){0,2}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){3}::([0-9A-Fa-f]{1,4}:){0,1}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){4}::(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3})$",
+      "type": "string"
+    },
+    "ItemName": {
+      "description": "A name passed to another program, such as a package or a service. It can't start with `-`,\nbecause the program could read it as an option.",
+      "pattern": "^[^-\\s][^\\s]*$",
+      "type": "string"
+    },
+    "Kernel": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "build": {
+                "const": "precompiled"
+              }
+            },
+            "required": [
+              "build"
+            ]
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "type": "null"
+              },
+              "fallback_kernel": {
+                "type": "null"
+              },
+              "from": {
+                "type": "null"
+              },
+              "jobs": {
+                "type": "null"
+              },
+              "patches": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "build": {
+                "const": "source"
+              }
+            },
+            "required": [
+              "build"
+            ]
+          },
+          "then": {
+            "properties": {
+              "source": {
+                "type": "null"
+              },
+              "variant": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ],
+      "description": "The kernel. `build` selects which other fields are allowed.",
+      "properties": {
+        "build": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KernelBuild"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to get the kernel. `precompiled` when no config sets it."
+        },
+        "config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KernelConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for `source`: kernel build configuration."
+        },
+        "fallback_kernel": {
+          "description": "Only for `source`: also install the distro's own kernel, in case the custom one doesn't\nstart. On by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for `source`: `kernel.org`, or a Git reference."
+        },
+        "jobs": {
+          "description": "Only for `source`: number of parallel build jobs.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "patches": {
+          "description": "Only for `source`: patch files to apply. Accepts `*` patterns.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for `precompiled`: where the package comes from, such as `official`, `backports` or\n`xanmod`."
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for `precompiled`: kernel variant, such as `lts`, `zen` or `hardened`."
+        },
+        "version": {
+          "description": "Version to install or build. For `precompiled`, only where the source keeps old versions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "KernelBuild": {
+      "description": "How to get the kernel.",
+      "oneOf": [
+        {
+          "const": "precompiled",
+          "description": "Install a kernel package. Recommended.",
+          "type": "string"
+        },
+        {
+          "const": "source",
+          "description": "Compile the kernel during the install.",
+          "type": "string"
+        }
+      ]
+    },
+    "KernelConfig": {
+      "additionalProperties": false,
+      "description": "Build configuration for a kernel compiled from source.",
+      "properties": {
+        "base": {
+          "description": "`distro`, `defconfig`, `localmodconfig`, or the path of a full `.config` file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fragments": {
+          "description": "Config fragments merged on top of the base.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Libc": {
+      "description": "A C library.",
+      "oneOf": [
+        {
+          "const": "glibc",
+          "description": "GNU C library.",
+          "type": "string"
+        },
+        {
+          "const": "musl",
+          "description": "musl.",
+          "type": "string"
+        }
+      ]
+    },
+    "Locale": {
+      "additionalProperties": false,
+      "description": "Language, time and keyboard.",
+      "properties": {
+        "console_keymap": {
+          "description": "Keyboard layout for the text console.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Input method, for languages such as Chinese, Japanese and Korean."
+        },
+        "keyboard_layouts": {
+          "description": "Keyboard layouts for the desktop. The first one is the default.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "language": {
+          "description": "System language, such as `en_US.UTF-8`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ntp": {
+          "description": "Set the clock from the network.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "timezone": {
+          "description": "Time zone, such as `Europe/Lisbon`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LoginShell": {
+      "description": "A terminal shell.",
+      "oneOf": [
+        {
+          "const": "bash",
+          "description": "Bash.",
+          "type": "string"
+        },
+        {
+          "const": "zsh",
+          "description": "Zsh.",
+          "type": "string"
+        },
+        {
+          "const": "fish",
+          "description": "Fish.",
+          "type": "string"
+        },
+        {
+          "const": "nushell",
+          "description": "Nushell.",
+          "type": "string"
+        }
+      ]
+    },
+    "Monitor": {
+      "additionalProperties": false,
+      "description": "A monitor.",
+      "properties": {
+        "name": {
+          "description": "Connector name, such as `DP-1`.",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Position"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Position of the top-left corner, in pixels."
+        },
+        "primary": {
+          "description": "Use this as the main monitor.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "refresh_hz": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositiveNumber"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refresh rate in hertz."
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Resolution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Resolution, such as `2560x1440`."
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositiveNumber"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scale factor, such as `1.25`."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Network": {
+      "additionalProperties": false,
+      "description": "Network.",
+      "properties": {
+        "dns": {
+          "description": "DNS servers.",
+          "items": {
+            "$ref": "#/$defs/IpAddress"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hostname": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hostname"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The computer's name."
+        },
+        "interfaces": {
+          "description": "Settings for specific network interfaces.",
+          "items": {
+            "$ref": "#/$defs/NetworkInterface"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "manager": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkManager"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What manages connections."
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Proxy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Proxy, used during the install and on the new system."
+        },
+        "vpn": {
+          "description": "VPN connections.",
+          "items": {
+            "$ref": "#/$defs/Vpn"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "wifi": {
+          "description": "Wi-Fi networks.",
+          "items": {
+            "$ref": "#/$defs/Wifi"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NetworkInterface": {
+      "additionalProperties": false,
+      "description": "A network interface.",
+      "properties": {
+        "addresses": {
+          "description": "Fixed addresses with a prefix length, such as `192.168.1.10/24`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "dhcp": {
+          "description": "Get an address automatically.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "gateway": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IpAddress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Gateway address."
+        },
+        "name": {
+          "description": "Interface name, such as `enp5s0`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "NetworkManager": {
+      "description": "What manages network connections.",
+      "oneOf": [
+        {
+          "const": "networkmanager",
+          "description": "`NetworkManager`.",
+          "type": "string"
+        },
+        {
+          "const": "systemd-networkd",
+          "description": "systemd-networkd. Needs systemd.",
+          "type": "string"
+        },
+        {
+          "const": "iwd",
+          "description": "iwd.",
+          "type": "string"
+        },
+        {
+          "const": "connman",
+          "description": "`ConnMan`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Nix": {
+      "additionalProperties": false,
+      "description": "Nix.",
+      "properties": {
+        "home_manager": {
+          "description": "Add Home Manager and a starter `home.nix`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "install": {
+          "description": "Install the Nix package manager.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NoPassphrase": {
+      "description": "Confirms that a key has no passphrase.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No passphrase.",
+          "type": "string"
+        }
+      ]
+    },
+    "OtherSystem": {
+      "description": "The system to keep next to Linux.",
+      "oneOf": [
+        {
+          "const": "windows",
+          "description": "Windows.",
+          "type": "string"
+        },
+        {
+          "const": "macos",
+          "description": "macOS.",
+          "type": "string"
+        }
+      ]
+    },
+    "PackageManagement": {
+      "additionalProperties": false,
+      "description": "Package managers.",
+      "properties": {
+        "aur_helper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AurHelper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Helper for the Arch User Repository."
+        },
+        "flathub": {
+          "description": "Add Flathub, the main Flatpak store.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "flatpak": {
+          "description": "Flatpak.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "homebrew": {
+          "description": "Homebrew.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "parallel_downloads": {
+          "description": "How many packages to download at once.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "snap": {
+          "description": "Snap.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "third_party_repos": {
+          "description": "Unofficial repos to allow, such as `rpmfusion`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PackageManager": {
+      "description": "A package manager.",
+      "oneOf": [
+        {
+          "const": "pacman",
+          "description": "Arch.",
+          "type": "string"
+        },
+        {
+          "const": "aur",
+          "description": "Arch User Repository.",
+          "type": "string"
+        },
+        {
+          "const": "apt",
+          "description": "Debian and Ubuntu.",
+          "type": "string"
+        },
+        {
+          "const": "dnf",
+          "description": "Fedora.",
+          "type": "string"
+        },
+        {
+          "const": "apk",
+          "description": "Alpine.",
+          "type": "string"
+        },
+        {
+          "const": "flatpak",
+          "description": "Flatpak.",
+          "type": "string"
+        },
+        {
+          "const": "snap",
+          "description": "Snap.",
+          "type": "string"
+        },
+        {
+          "const": "homebrew",
+          "description": "Homebrew.",
+          "type": "string"
+        },
+        {
+          "const": "nix",
+          "description": "Nix.",
+          "type": "string"
+        }
+      ]
+    },
+    "Partition": {
+      "additionalProperties": false,
+      "description": "A partition in a manual layout.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PartitionAction",
+          "description": "What to do with the partition."
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DevicePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The existing partition. Required unless `action` is `create`."
+        },
+        "disk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DevicePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The disk to create the partition on. The install target when left out."
+        },
+        "filesystem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Filesystem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Filesystem for a new or formatted partition."
+        },
+        "label": {
+          "description": "Partition label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsolutePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it appears on the new system."
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Size of a new partition. Uses the remaining space when left out."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "PartitionAction": {
+      "description": "What to do with a partition.",
+      "oneOf": [
+        {
+          "const": "create",
+          "description": "Create a new partition.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Use an existing partition without changing its data.",
+          "type": "string"
+        },
+        {
+          "const": "format",
+          "description": "Erase an existing partition and use it.",
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "Delete an existing partition.",
+          "type": "string"
+        }
+      ]
+    },
+    "PartitionTable": {
+      "description": "Partition table type.",
+      "oneOf": [
+        {
+          "const": "gpt",
+          "description": "GPT. The right choice for almost every computer.",
+          "type": "string"
+        },
+        {
+          "const": "mbr",
+          "description": "MBR, for old BIOS computers.",
+          "type": "string"
+        }
+      ]
+    },
+    "PasswordHash": {
+      "description": "A hashed password in crypt format. Plain-text passwords are rejected.",
+      "pattern": "^\\$(y|gy|7|2[aby]|5|6)\\$[./A-Za-z0-9$=,]{20,}$",
+      "type": "string"
+    },
+    "Position": {
+      "additionalProperties": false,
+      "description": "A position in pixels.",
+      "properties": {
+        "x": {
+          "description": "Distance from the left.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "description": "Distance from the top.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "PositiveNumber": {
+      "description": "A number greater than 0.",
+      "exclusiveMinimum": 0,
+      "format": "double",
+      "type": "number"
+    },
+    "PostInstall": {
+      "additionalProperties": false,
+      "description": "Your own scripts and files, applied at the end of the install.",
+      "properties": {
+        "files": {
+          "description": "Files to copy to the new system.",
+          "items": {
+            "$ref": "#/$defs/FileCopy"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scripts": {
+          "description": "Scripts to run as root on the new system. Needs `--allow-scripts`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PowerTool": {
+      "description": "Laptop power management.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No power management tool.",
+          "type": "string"
+        },
+        {
+          "const": "power-profiles-daemon",
+          "description": "Power modes built into most desktops.",
+          "type": "string"
+        },
+        {
+          "const": "tlp",
+          "description": "TLP.",
+          "type": "string"
+        }
+      ]
+    },
+    "PresetOrPath": {
+      "description": "A built-in preset name or a local file path. Web addresses need a hash, so they use\n`url` and `sha256` instead.",
+      "pattern": "^([A-Za-z]:)?[^:]+$",
+      "type": "string"
+    },
+    "Printing": {
+      "additionalProperties": false,
+      "description": "Printing and scanning.",
+      "properties": {
+        "cups": {
+          "description": "Printing through CUPS.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "discovery": {
+          "description": "Find printers on the network.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "drivers": {
+          "description": "Printer drivers.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scanning": {
+          "description": "Scanning through SANE.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Privacy": {
+      "additionalProperties": false,
+      "description": "Privacy. An installed system with Tor isn't equivalent to Tails.",
+      "properties": {
+        "amnesic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Amnesic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Forget data between sessions."
+        },
+        "randomize_hostname": {
+          "description": "Use a random computer name.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "randomize_mac": {
+          "description": "Use a random hardware address on each network.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TorLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How much traffic goes through Tor."
+        },
+        "tor_apps": {
+          "description": "Apps that always use Tor, for `tor-apps`.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tor_bridges": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TorBridges"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Connect to Tor through a bridge, for censored networks."
+        }
+      },
+      "type": "object"
+    },
+    "PrivilegeTool": {
+      "description": "What administrators use to run commands as root.",
+      "oneOf": [
+        {
+          "const": "sudo",
+          "description": "sudo.",
+          "type": "string"
+        },
+        {
+          "const": "doas",
+          "description": "doas.",
+          "type": "string"
+        }
+      ]
+    },
+    "Proxy": {
+      "additionalProperties": false,
+      "description": "Proxy.",
+      "properties": {
+        "ca_certificate": {
+          "description": "Path of your organization's CA certificate.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credentials": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User name and password, as `user:password`."
+        },
+        "exceptions": {
+          "description": "Addresses that skip the proxy.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "http": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Proxy for HTTP."
+        },
+        "https": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Proxy for HTTPS."
+        },
+        "socks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SOCKS proxy."
+        }
+      },
+      "type": "object"
+    },
+    "ProxyUrl": {
+      "description": "A proxy address with no user name or password in it. Put those in `credentials`.",
+      "pattern": "^(https?|socks5h?)://[^@\\s]+$",
+      "type": "string"
+    },
+    "Raid": {
+      "additionalProperties": false,
+      "description": "Several disks combined into one.",
+      "if": {
+        "properties": {
+          "level": {
+            "const": "raid10"
+          }
+        },
+        "required": [
+          "level"
+        ]
+      },
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RaidBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What combines the disks."
+        },
+        "disks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RaidDisks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Every disk in the array, including the target."
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RaidLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "RAID level."
+        }
+      },
+      "then": {
+        "properties": {
+          "disks": {
+            "minItems": 4
+          }
+        }
+      },
+      "type": "object"
+    },
+    "RaidBackend": {
+      "description": "What combines the disks.",
+      "oneOf": [
+        {
+          "const": "mdadm",
+          "description": "Linux software RAID.",
+          "type": "string"
+        },
+        {
+          "const": "native",
+          "description": "The filesystem's own RAID, on btrfs and ZFS.",
+          "type": "string"
+        }
+      ]
+    },
+    "RaidDisks": {
+      "description": "The disks in an array: 2 or more, each listed once.",
+      "items": {
+        "$ref": "#/$defs/DevicePath"
+      },
+      "minItems": 2,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "RaidLevel": {
+      "description": "RAID level.",
+      "oneOf": [
+        {
+          "const": "raid0",
+          "description": "Faster and larger, but losing 1 disk loses everything.",
+          "type": "string"
+        },
+        {
+          "const": "raid1",
+          "description": "Every disk holds a full copy.",
+          "type": "string"
+        },
+        {
+          "const": "raid10",
+          "description": "Copies spread over 4 or more disks.",
+          "type": "string"
+        }
+      ]
+    },
+    "RemoteConfig": {
+      "additionalProperties": false,
+      "description": "A config file on the web. The hash makes sure it's the file you reviewed.",
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The file's SHA-256 hash."
+        },
+        "url": {
+          "$ref": "#/$defs/HttpsUrl",
+          "description": "Where to download the file."
+        }
+      },
+      "required": [
+        "url",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "Resolution": {
+      "description": "A screen resolution in pixels.",
+      "pattern": "^[1-9][0-9]*x[1-9][0-9]*$",
+      "type": "string"
+    },
+    "SecretName": {
+      "description": "The name of a secret.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "SecretRef": {
+      "additionalProperties": false,
+      "description": "Points to a secret by name. The value comes from the `tuxsculpt_<name>` environment variable or\nfrom `--secrets-file`, and is never stored in the config.",
+      "properties": {
+        "secret": {
+          "$ref": "#/$defs/SecretName",
+          "description": "The secret's name."
+        }
+      },
+      "required": [
+        "secret"
+      ],
+      "type": "object"
+    },
+    "SecureBoot": {
+      "description": "How boot files are signed for Secure Boot.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Don't set up Secure Boot.",
+          "type": "string"
+        },
+        {
+          "const": "sbctl",
+          "description": "Your own keys, managed with sbctl.",
+          "type": "string"
+        },
+        {
+          "const": "shim",
+          "description": "The distro's signed shim.",
+          "type": "string"
+        }
+      ]
+    },
+    "Security": {
+      "additionalProperties": false,
+      "description": "Security.",
+      "properties": {
+        "access_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccessControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits what each program can access."
+        },
+        "automatic_updates": {
+          "description": "Install updates automatically.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fail2ban": {
+          "description": "Block addresses after repeated failed sign-ins.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "firewall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Firewall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Firewall."
+        },
+        "hardened_sysctls": {
+          "description": "Stricter kernel settings.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ssh": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshServer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SSH server."
+        },
+        "usbguard": {
+          "description": "Block unknown USB devices.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Services": {
+      "additionalProperties": false,
+      "description": "System services.",
+      "properties": {
+        "cloud_init": {
+          "description": "Install cloud-init, so each copy of an image can be set up on first start.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "disable": {
+          "description": "Services to turn off.",
+          "items": {
+            "$ref": "#/$defs/ItemName"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enable": {
+          "description": "Services to turn on.",
+          "items": {
+            "$ref": "#/$defs/ItemName"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Sha256": {
+      "description": "A SHA-256 hash in lowercase hexadecimal.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "Shell": {
+      "additionalProperties": false,
+      "description": "Built-in shell setup, for users with no dotfiles.",
+      "properties": {
+        "desktop_shell": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DesktopShell"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Desktop bar or shell, for window managers."
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ready-made terminal shell setup."
+        }
+      },
+      "type": "object"
+    },
+    "ShellProfile": {
+      "description": "A ready-made terminal shell setup.",
+      "oneOf": [
+        {
+          "const": "minimal",
+          "description": "Bash with sensible defaults.",
+          "type": "string"
+        },
+        {
+          "const": "modern-zsh",
+          "description": "Zsh with Starship, fzf, zoxide, eza, bat, suggestions and highlighting.",
+          "type": "string"
+        },
+        {
+          "const": "fish-friendly",
+          "description": "Fish with the same tools.",
+          "type": "string"
+        },
+        {
+          "const": "nushell",
+          "description": "Nushell with Starship.",
+          "type": "string"
+        }
+      ]
+    },
+    "Size": {
+      "description": "A size with a unit: `M`, `G` or `T`.",
+      "pattern": "^[1-9][0-9]*[MGT]$",
+      "type": "string"
+    },
+    "SnapshotTool": {
+      "description": "A snapshot tool.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No snapshots.",
+          "type": "string"
+        },
+        {
+          "const": "snapper",
+          "description": "Snapper.",
+          "type": "string"
+        },
+        {
+          "const": "timeshift",
+          "description": "Timeshift.",
+          "type": "string"
+        }
+      ]
+    },
+    "Snapshots": {
+      "additionalProperties": false,
+      "description": "System snapshots.",
+      "properties": {
+        "boot_entries": {
+          "description": "Add snapshots to the boot menu.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapshotTool"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool that takes snapshots."
+        }
+      },
+      "type": "object"
+    },
+    "SshKeyPassphrase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SecretRef",
+          "description": "A passphrase read from a secret."
+        },
+        {
+          "$ref": "#/$defs/NoPassphrase",
+          "description": "No passphrase. Anyone who gets the key file can use it."
+        }
+      ],
+      "description": "Passphrase for a new SSH key."
+    },
+    "SshPublicKey": {
+      "description": "A public SSH key, as found in a `.pub` file.",
+      "pattern": "^(ssh-|ecdsa-|sk-)[a-z0-9@.-]+ [A-Za-z0-9+/=]+( .*)?$",
+      "type": "string"
+    },
+    "SshServer": {
+      "additionalProperties": false,
+      "description": "SSH server.",
+      "properties": {
+        "enable": {
+          "description": "Run the SSH server.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "password_login": {
+          "description": "Allow signing in with a password.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Port to listen on.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root_login": {
+          "description": "Allow signing in as root.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SubpixelOrder": {
+      "description": "Order of colors inside each pixel.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Don't use subpixels.",
+          "type": "string"
+        },
+        {
+          "const": "rgb",
+          "description": "Red, green, blue.",
+          "type": "string"
+        },
+        {
+          "const": "bgr",
+          "description": "Blue, green, red.",
+          "type": "string"
+        },
+        {
+          "const": "vrgb",
+          "description": "Vertical red, green, blue.",
+          "type": "string"
+        },
+        {
+          "const": "vbgr",
+          "description": "Vertical blue, green, red.",
+          "type": "string"
+        }
+      ]
+    },
+    "Subvolume": {
+      "additionalProperties": false,
+      "description": "A btrfs subvolume.",
+      "properties": {
+        "mount": {
+          "$ref": "#/$defs/AbsolutePath",
+          "description": "Where it appears on the new system."
+        },
+        "name": {
+          "description": "Subvolume name, such as `@home`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "mount"
+      ],
+      "type": "object"
+    },
+    "Swap": {
+      "additionalProperties": false,
+      "description": "Swap space.",
+      "properties": {
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Amount of swap. Chosen from the computer's memory when left out."
+        },
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwapKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Type of swap."
+        }
+      },
+      "type": "object"
+    },
+    "SwapKind": {
+      "description": "Type of swap.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No swap.",
+          "type": "string"
+        },
+        {
+          "const": "partition",
+          "description": "A swap partition.",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "A swap file.",
+          "type": "string"
+        },
+        {
+          "const": "zram",
+          "description": "Compressed swap in memory.",
+          "type": "string"
+        }
+      ]
+    },
+    "SystemLibs": {
+      "additionalProperties": false,
+      "description": "Core system libraries.",
+      "properties": {
+        "extra": {
+          "description": "More libraries to install.",
+          "items": {
+            "$ref": "#/$defs/CatalogId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "libc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Libc"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The C library. Fixed by the distro: musl on Alpine, glibc elsewhere."
+        }
+      },
+      "type": "object"
+    },
+    "Theme": {
+      "description": "A theme.",
+      "oneOf": [
+        {
+          "const": "catppuccin",
+          "description": "Catppuccin.",
+          "type": "string"
+        },
+        {
+          "const": "nord",
+          "description": "Nord.",
+          "type": "string"
+        },
+        {
+          "const": "dracula",
+          "description": "Dracula.",
+          "type": "string"
+        },
+        {
+          "const": "gruvbox",
+          "description": "Gruvbox.",
+          "type": "string"
+        },
+        {
+          "const": "tokyo-night",
+          "description": "Tokyo Night.",
+          "type": "string"
+        },
+        {
+          "const": "rose-pine",
+          "description": "Rosé Pine.",
+          "type": "string"
+        }
+      ]
+    },
+    "Themes": {
+      "additionalProperties": false,
+      "description": "One theme for the desktop, terminal, prompt, bar, editor and wallpaper.",
+      "properties": {
+        "flavor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatppuccinFlavor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Catppuccin flavor."
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Theme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The theme."
+        }
+      },
+      "type": "object"
+    },
+    "TorBridges": {
+      "additionalProperties": false,
+      "description": "Tor bridges.",
+      "properties": {
+        "lines": {
+          "description": "Bridge lines. Needed for obfs4.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TorTransport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the connection is disguised."
+        }
+      },
+      "type": "object"
+    },
+    "TorLevel": {
+      "description": "How much traffic goes through Tor.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Don't use Tor.",
+          "type": "string"
+        },
+        {
+          "const": "tor-available",
+          "description": "Install Tor and Tor Browser. You choose when to use them.",
+          "type": "string"
+        },
+        {
+          "const": "tor-apps",
+          "description": "Also send the apps you choose through Tor.",
+          "type": "string"
+        },
+        {
+          "const": "tor-system",
+          "description": "Send all traffic through Tor and block everything else.",
+          "type": "string"
+        }
+      ]
+    },
+    "TorTransport": {
+      "description": "How a Tor connection is disguised.",
+      "oneOf": [
+        {
+          "const": "obfs4",
+          "description": "obfs4.",
+          "type": "string"
+        },
+        {
+          "const": "snowflake",
+          "description": "Snowflake.",
+          "type": "string"
+        }
+      ]
+    },
+    "Touchpad": {
+      "additionalProperties": false,
+      "description": "Touchpad settings.",
+      "properties": {
+        "natural_scrolling": {
+          "description": "Content follows your fingers when you scroll.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tap_to_click": {
+          "description": "Tap to click.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Tpm2Pcr": {
+      "description": "A TPM2 register number, from 0 to 23.",
+      "format": "uint8",
+      "maximum": 23,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "UnlockMethod": {
+      "description": "A way to unlock an encrypted disk.",
+      "oneOf": [
+        {
+          "const": "passphrase",
+          "description": "Type a passphrase.",
+          "type": "string"
+        },
+        {
+          "const": "keyfile",
+          "description": "A key stored in a file.",
+          "type": "string"
+        },
+        {
+          "const": "tpm2",
+          "description": "The computer's TPM2 chip.",
+          "type": "string"
+        },
+        {
+          "const": "fido2",
+          "description": "A FIDO2 security key.",
+          "type": "string"
+        }
+      ]
+    },
+    "UserName": {
+      "description": "A Linux user or group name.",
+      "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+      "type": "string"
+    },
+    "Users": {
+      "additionalProperties": false,
+      "description": "User accounts.",
+      "properties": {
+        "accounts": {
+          "description": "Accounts to create.",
+          "items": {
+            "$ref": "#/$defs/Account"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "privilege_tool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrivilegeTool"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What administrators use to run commands as root."
+        }
+      },
+      "type": "object"
+    },
+    "VersionManager": {
+      "description": "What installs and switches versions of programming tools.",
+      "oneOf": [
+        {
+          "const": "mise",
+          "description": "mise: 1 tool for most languages. Recommended.",
+          "type": "string"
+        },
+        {
+          "const": "native",
+          "description": "Each language's own tool, such as rustup or uv.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Distro packages only.",
+          "type": "string"
+        }
+      ]
+    },
+    "Vpn": {
+      "additionalProperties": false,
+      "description": "A VPN connection.",
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/SecretRef",
+          "description": "The VPN's config file, which contains keys."
+        },
+        "name": {
+          "description": "Connection name.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/VpnKind",
+          "description": "VPN type."
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "config"
+      ],
+      "type": "object"
+    },
+    "VpnKind": {
+      "description": "VPN type.",
+      "oneOf": [
+        {
+          "const": "wireguard",
+          "description": "`WireGuard`.",
+          "type": "string"
+        },
+        {
+          "const": "openvpn",
+          "description": "`OpenVPN`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Wifi": {
+      "additionalProperties": false,
+      "description": "A Wi-Fi network.",
+      "properties": {
+        "hidden": {
+          "description": "The network doesn't broadcast its name.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "passphrase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Wi-Fi password."
+        },
+        "ssid": {
+          "description": "Network name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ssid"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/jo-neves/tuxsculpt/v1.0.0/schema/tuxsculpt.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Linux system described as data. Every section is optional. A complete install needs `distro`\nand `disk`, which can come from a preset or another config file.",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema for this file, used by editors.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "apple": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Apple"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Options for Apple computers."
+    },
+    "apps": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Apps"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Programs to install."
+    },
+    "audio": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Audio"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Sound."
+    },
+    "boot": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Boot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Bootloader and startup."
+    },
+    "config_management": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConfigManagement"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Tools that manage the system after the install."
+    },
+    "desktop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Desktop"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Desktops and window managers."
+    },
+    "dev_envs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DevEnvs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Programming environments."
+    },
+    "disk": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Disk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Where and how to install."
+    },
+    "distro": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Distro"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The base distro."
+    },
+    "dotfiles": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Dotfiles"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Your own dotfiles."
+    },
+    "dual_boot": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DualBoot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Installing next to Windows or macOS."
+    },
+    "encryption": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Encryption"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Disk encryption."
+    },
+    "extends": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Extends"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A preset, file or web address to start from. This config's values win."
+    },
+    "fonts": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fonts"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Fonts."
+    },
+    "gaming": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Gaming"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Gaming."
+    },
+    "graphics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Graphics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Graphics drivers."
+    },
+    "hardware": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Hardware"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Devices and power."
+    },
+    "init": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Init"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The init system."
+    },
+    "kernel": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Kernel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The kernel."
+    },
+    "locale": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Locale"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Language, time and keyboard."
+    },
+    "network": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Network"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Network."
+    },
+    "package_management": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PackageManagement"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Package managers."
+    },
+    "post_install": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PostInstall"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Your own scripts and files."
+    },
+    "printing": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Printing"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Printing and scanning."
+    },
+    "privacy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Privacy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Privacy and Tor."
+    },
+    "security": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Security"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Security."
+    },
+    "services": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Services"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "System services."
+    },
+    "shell": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Shell"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Built-in shell setup."
+    },
+    "snapshots": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Snapshots"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "System snapshots."
+    },
+    "system_libs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SystemLibs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Core system libraries."
+    },
+    "themes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Themes"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Themes."
+    },
+    "users": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Users"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "User accounts."
+    }
+  },
+  "title": "tuxsculpt config",
+  "type": "object"
+}

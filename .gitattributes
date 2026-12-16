@@ -1,0 +1,2 @@
+# The schema check compares bytes, so Windows checkouts must keep LF.
+*.json text eol=lf

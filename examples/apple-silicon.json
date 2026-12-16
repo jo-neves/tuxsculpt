@@ -1,0 +1,7 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "distro": { "name": "fedora" },
+  "apple": { "experimental": true, "fn_keys": "media" },
+  "dual_boot": { "system": "macos", "linux_size": "150G" },
+  "disk": { "target": "/dev/nvme0n1", "scheme": "dual-boot" }
+}

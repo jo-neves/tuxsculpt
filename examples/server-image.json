@@ -1,0 +1,27 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "distro": { "name": "debian", "release": "13" },
+  "disk": {
+    "target": "image",
+    "image": { "path": "out.qcow2", "format": "qcow2", "size": "20G" },
+    "filesystem": "ext4"
+  },
+  "desktop": { "environments": [] },
+  "network": { "hostname": "web-1" },
+  "users": {
+    "accounts": [
+      {
+        "name": "admin",
+        "admin": true,
+        "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample admin@example.com"]
+      }
+    ]
+  },
+  "security": {
+    "firewall": "ufw",
+    "fail2ban": true,
+    "automatic_updates": true,
+    "ssh": { "enable": true, "password_login": false, "root_login": false }
+  },
+  "services": { "cloud_init": true }
+}

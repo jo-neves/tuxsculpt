@@ -1,0 +1,85 @@
+//! Development tasks. Run them with `cargo xtask <task>`.
+
+use std::{path::Path, process::ExitCode};
+
+const SCHEMA_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../schema/tuxsculpt.schema.json"
+);
+const USAGE: &str = "Usage:
+  cargo xtask schema          Write schema/tuxsculpt.schema.json
+  cargo xtask schema --check  Check that the file is up to date";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["schema"] => write_schema(Path::new(SCHEMA_PATH)),
+        ["schema", "--check"] => check_schema(Path::new(SCHEMA_PATH)),
+        _ => Err(USAGE.to_owned()),
+    };
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes the generated schema to `path`.
+fn write_schema(path: &Path) -> Result<String, String> {
+    std::fs::write(path, schema_text())
+        .map_err(|error| format!("Couldn't write {}: {error}.", path.display()))?;
+    Ok("Schema written.".to_owned())
+}
+
+/// Fails when the file at `path` differs from the generated schema.
+fn check_schema(path: &Path) -> Result<String, String> {
+    let current = std::fs::read_to_string(path)
+        .map_err(|error| format!("Couldn't read {}: {error}.", path.display()))?;
+    if current != schema_text() {
+        return Err(
+            "The schema is out of date. Run \"cargo xtask schema\" and commit the result."
+                .to_owned(),
+        );
+    }
+    Ok("The schema is up to date.".to_owned())
+}
+
+/// Returns the generated schema as formatted JSON.
+fn schema_text() -> String {
+    format!("{:#}\n", tuxsculpt::config::schema())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn written_schema_passes_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schema.json");
+        write_schema(&path).unwrap();
+        assert_eq!(check_schema(&path).unwrap(), "The schema is up to date.");
+    }
+
+    #[test]
+    fn outdated_schema_fails_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schema.json");
+        std::fs::write(&path, "{}\n").unwrap();
+        let error = check_schema(&path).unwrap_err();
+        assert!(error.contains("Run \"cargo xtask schema\""), "{error}");
+    }
+
+    #[test]
+    fn missing_schema_fails_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = check_schema(&dir.path().join("schema.json")).unwrap_err();
+        assert!(error.contains("Couldn't read"), "{error}");
+    }
+}

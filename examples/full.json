@@ -1,0 +1,208 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "extends": "endeavouros-like",
+  "distro": { "name": "arch", "mirrors": ["https://geo.mirror.pkgbuild.com"] },
+  "kernel": { "build": "precompiled", "source": "official", "variant": "zen" },
+  "init": "systemd",
+  "system_libs": { "libc": "glibc", "extra": ["openssl"] },
+  "disk": {
+    "target": "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000",
+    "scheme": "auto",
+    "table": "gpt",
+    "filesystem": "btrfs",
+    "subvolumes": [
+      { "name": "@", "mount": "/" },
+      { "name": "@home", "mount": "/home" }
+    ],
+    "swap": { "type": "partition", "size": "16G" },
+    "lvm": false,
+    "raid": {
+      "level": "raid1",
+      "backend": "native",
+      "disks": [
+        "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000",
+        "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000001"
+      ]
+    },
+    "keep": ["/home"]
+  },
+  "encryption": {
+    "luks": true,
+    "unlock": ["passphrase", "tpm2"],
+    "passphrase": { "secret": "disk_passphrase" },
+    "tpm2_pcrs": [7],
+    "recovery_key": true,
+    "encrypted_boot": false,
+    "encrypted_swap": true,
+    "hibernation": true
+  },
+  "boot": {
+    "loader": "limine",
+    "firmware": "uefi",
+    "secure_boot": "sbctl",
+    "splash": true,
+    "timeout_seconds": 3,
+    "kernel_parameters": ["quiet"]
+  },
+  "locale": {
+    "language": "en_US.UTF-8",
+    "timezone": "Europe/Lisbon",
+    "console_keymap": "us",
+    "keyboard_layouts": ["us", "pt"],
+    "input_method": { "framework": "fcitx5", "engines": ["mozc"] },
+    "ntp": true
+  },
+  "graphics": {
+    "policy": "auto",
+    "gpus": [{ "match": "nvidia", "driver": "nvidia-open", "branch": "current" }],
+    "hybrid": "offload",
+    "video_acceleration": true,
+    "compute": ["cuda"],
+    "lib32": true
+  },
+  "hardware": {
+    "monitors": [
+      {
+        "name": "DP-1",
+        "resolution": "2560x1440",
+        "refresh_hz": 165.0,
+        "scale": 1.25,
+        "position": { "x": 0, "y": 0 },
+        "primary": true
+      }
+    ],
+    "touchpad": { "tap_to_click": true, "natural_scrolling": true },
+    "bluetooth": true,
+    "firmware_updates": true,
+    "microcode": true,
+    "power": "power-profiles-daemon",
+    "fingerprint": false,
+    "mobile_broadband": false,
+    "surface": false,
+    "guest_tools": false
+  },
+  "audio": { "server": "pipewire", "pro_audio": true },
+  "network": {
+    "hostname": "workstation",
+    "manager": "networkmanager",
+    "interfaces": [
+      { "name": "enp5s0", "dhcp": false, "addresses": ["192.168.1.10/24"], "gateway": "192.168.1.1" }
+    ],
+    "wifi": [{ "ssid": "Home", "passphrase": { "secret": "wifi_home" }, "hidden": false }],
+    "dns": ["9.9.9.9"],
+    "vpn": [{ "name": "work", "type": "wireguard", "config": { "secret": "vpn_work" } }],
+    "proxy": {
+      "http": "http://proxy.example.com:8080",
+      "https": "http://proxy.example.com:8080",
+      "socks": "socks5://proxy.example.com:1080",
+      "credentials": { "secret": "proxy_credentials" },
+      "exceptions": ["localhost"],
+      "ca_certificate": "./company-ca.pem"
+    }
+  },
+  "printing": { "cups": true, "drivers": ["gutenprint"], "scanning": true, "discovery": true },
+  "users": {
+    "privilege_tool": "sudo",
+    "accounts": [
+      {
+        "name": "me",
+        "full_name": "Ada Example",
+        "admin": true,
+        "groups": ["docker"],
+        "login_shell": "zsh",
+        "password": { "secret": "me_password" }
+      }
+    ]
+  },
+  "desktop": {
+    "environments": ["kde", "hyprland"],
+    "display_manager": "sddm",
+    "file_managers": ["dolphin", "thunar"]
+  },
+  "shell": { "profile": "modern-zsh", "desktop_shell": "waybar" },
+  "fonts": {
+    "families": ["noto", "jetbrains-mono"],
+    "rendering": { "antialiasing": true, "hinting": "slight", "subpixel": "rgb" }
+  },
+  "themes": { "theme": "catppuccin", "flavor": "mocha" },
+  "dotfiles": {
+    "repo": "https://github.com/example/dots",
+    "ref": "main",
+    "method": "stow",
+    "packages": ["nvim", "zsh"],
+    "user": "me",
+    "replace_builtin": false
+  },
+  "package_management": {
+    "aur_helper": "paru",
+    "flatpak": true,
+    "flathub": true,
+    "snap": false,
+    "homebrew": false,
+    "parallel_downloads": 5,
+    "third_party_repos": ["cachyos"]
+  },
+  "apps": {
+    "catalog": ["firefox", "neovim", "lazyvim", "ghostty", "docker", "1password", "signal", "git", "gh", "delta"],
+    "custom": { "pacman": ["htop"], "flatpak": ["org.kde.krita"] },
+    "file": "./more-apps.json",
+    "git": {
+      "user": "me",
+      "name": "Ada Example",
+      "email": "ada@example.com",
+      "default_branch": "main",
+      "editor": "nvim",
+      "pager": "delta",
+      "lfs": true,
+      "ssh_key": "generate",
+      "ssh_key_passphrase": { "secret": "git_ssh_key" },
+      "signing": "ssh",
+      "credential_helper": "gh"
+    }
+  },
+  "dev_envs": {
+    "version_manager": "mise",
+    "language_servers": true,
+    "envs": {
+      "node": { "version": "lts", "manager": "distro", "package_managers": ["pnpm"] },
+      "rust": { "toolchain": "stable", "components": ["clippy", "rust-analyzer"] },
+      "php": { "version": "8.4", "frameworks": ["laravel"] },
+      "python": { "tools": ["uv", "ruff"] }
+    }
+  },
+  "security": {
+    "firewall": "nftables",
+    "access_control": "apparmor",
+    "fail2ban": false,
+    "ssh": { "enable": true, "port": 22, "password_login": false, "root_login": false },
+    "automatic_updates": false,
+    "usbguard": false,
+    "hardened_sysctls": true
+  },
+  "gaming": {
+    "launchers": ["steam", "lutris", "heroic"],
+    "wine": true,
+    "proton_ge": true,
+    "gamemode": true,
+    "mangohud": true,
+    "controller_rules": true
+  },
+  "config_management": {
+    "ansible": { "install": true, "scaffold": true },
+    "nix": { "install": true, "home_manager": true }
+  },
+  "privacy": {
+    "tor": "tor-apps",
+    "tor_apps": ["signal"],
+    "tor_bridges": { "transport": "snowflake" },
+    "randomize_mac": true,
+    "randomize_hostname": false,
+    "amnesic": { "home": "session-user", "volatile_journal": true }
+  },
+  "services": { "cloud_init": false, "enable": ["fstrim.timer"], "disable": ["NetworkManager-wait-online.service"] },
+  "snapshots": { "tool": "snapper", "boot_entries": true },
+  "post_install": {
+    "scripts": ["./setup.sh"],
+    "files": [{ "source": "./motd", "destination": "/etc/motd", "owner": "root", "mode": "0644" }]
+  }
+}

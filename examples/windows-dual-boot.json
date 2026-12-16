@@ -1,0 +1,12 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "distro": { "name": "ubuntu", "release": "26.04" },
+  "disk": {
+    "target": "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000",
+    "scheme": "dual-boot",
+    "filesystem": "ext4"
+  },
+  "dual_boot": { "system": "windows", "linux_size": "200G", "clock": "utc" },
+  "boot": { "loader": "limine", "secure_boot": "sbctl" },
+  "desktop": { "environments": ["gnome"], "display_manager": "gdm" }
+}

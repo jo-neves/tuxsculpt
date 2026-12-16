@@ -1,0 +1,5 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "extends": "fedora-kde",
+  "disk": { "target": "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000" }
+}

@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned, so a new Rust release can't break CI with new lints. Update it deliberately.
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

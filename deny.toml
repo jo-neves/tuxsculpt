@@ -1,0 +1,15 @@
+[advisories]
+unmaintained = "all"
+
+[licenses]
+# Only licences compatible with AGPL-3.0-or-later.
+allow = ["AGPL-3.0-or-later", "Apache-2.0", "MIT", "Unicode-3.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [{ crate = "serde_yaml", reason = "Archived. tuxsculpt doesn't need YAML." }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

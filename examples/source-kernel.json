@@ -1,0 +1,22 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "distro": { "name": "arch" },
+  "kernel": {
+    "build": "source",
+    "from": "kernel.org",
+    "version": "6.12.8",
+    "config": { "base": "localmodconfig", "fragments": ["./my.config"] },
+    "patches": ["./patches/*.patch"],
+    "jobs": 8,
+    "fallback_kernel": true
+  },
+  "disk": {
+    "target": "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000",
+    "scheme": "manual",
+    "partitions": [
+      { "action": "create", "mount": "/boot", "size": "1G", "filesystem": "vfat" },
+      { "action": "create", "mount": "/", "filesystem": "xfs" },
+      { "device": "/dev/disk/by-id/ata-Example_HDD_4TB_S0000001-part1", "action": "keep", "mount": "/home" }
+    ]
+  }
+}
