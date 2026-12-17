@@ -1,0 +1,279 @@
+//! Finds the catalog entries a config chooses.
+//!
+//! Entries are named after config options, so most are found by walking the config as JSON: the
+//! value `"pipewire"` at `audio.server` chooses `audio.server.pipewire`.
+
+use serde_json::Value;
+
+use super::GraphicsDriver;
+use crate::{
+    catalog::{Availability, Catalog, Target},
+    config::{
+        Config,
+        software::CredentialHelper,
+        system::{DistroName, InputFramework, KernelBuild},
+    },
+    detect::Hardware,
+};
+
+/// Lists that only accept catalog IDs. Below `dev_envs.envs`, see [`DEV_ENV_LISTS`].
+const ID_LISTS: [&str; 4] = [
+    "apps.catalog",
+    "fonts.families",
+    "printing.drivers",
+    "system_libs.extra",
+];
+/// Lists of catalog IDs inside each programming environment.
+const DEV_ENV_LISTS: [&str; 4] = ["components", "frameworks", "package_managers", "tools"];
+const DEV_ENVS: &str = "dev_envs.envs.";
+/// Sections with their own rules, handled separately.
+const NOT_WALKED: [&str; 3] = ["graphics.gpus", "kernel", "locale.input_method.engines"];
+
+/// A catalog entry chosen by a config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// The entry's path, such as `apps.catalog.firefox`. It may not exist.
+    pub key: String,
+    /// The config field that chose it, such as `apps.catalog[0]`.
+    pub field: String,
+    /// The entry that needs it, when the config didn't choose it itself.
+    pub added_by: Option<String>,
+}
+
+pub(super) fn select(
+    config: &Config,
+    distro: DistroName,
+    graphics: &[GraphicsDriver],
+    hardware: Option<&Hardware>,
+) -> Vec<Selection> {
+    let mut selector = Selector { found: Vec::new() };
+    selector.kernel(config, distro);
+    if !super::is_image(config) {
+        selector.computer(config, distro, hardware);
+    }
+    // A config only holds text, numbers, lists and maps with text keys, which always convert.
+    let json = serde_json::to_value(config).expect("a config converts to JSON");
+    selector.walk(&json, "", "");
+    selector.input_engines(config);
+    selector.git_tools(config);
+    for driver in graphics {
+        let name = serde_json::to_value(driver.driver).expect("a driver converts to JSON");
+        if let Some(name) = name.as_str() {
+            selector.add_known(&format!("graphics.gpus.driver.{name}"), &driver.field);
+        }
+    }
+    let replaces_shell = config
+        .dotfiles
+        .as_ref()
+        .is_some_and(|dotfiles| dotfiles.replace_builtin == Some(true));
+    if replaces_shell {
+        selector
+            .found
+            .retain(|selection| !selection.key.starts_with("shell.profile."));
+    }
+    selector.requirements();
+    selector.found
+}
+
+struct Selector {
+    found: Vec<Selection>,
+}
+
+impl Selector {
+    fn add(&mut self, key: &str, field: &str) {
+        if self.found.iter().any(|selection| selection.key == key) {
+            return;
+        }
+        self.found.push(Selection {
+            key: key.to_owned(),
+            field: field.to_owned(),
+            added_by: None,
+        });
+    }
+
+    fn add_known(&mut self, key: &str, field: &str) {
+        if Catalog::get().entry(key).is_some() {
+            self.add(key, field);
+        }
+    }
+
+    /// Visits a value at `path`, which is the same for every item in a list, and at `field`, which
+    /// includes list positions.
+    fn walk(&mut self, value: &Value, path: &str, field: &str) {
+        if NOT_WALKED.contains(&path) {
+            return;
+        }
+        match value {
+            Value::Object(fields) => {
+                // A map key, such as `node` in `dev_envs.envs`.
+                self.add_known(path, field);
+                for (name, value) in fields {
+                    self.walk(value, &join(path, name), &join(field, name));
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    self.walk(item, path, &format!("{field}[{index}]"));
+                }
+            }
+            Value::Bool(true) => self.add_known(path, field),
+            Value::String(text) if is_id_list(path) => self.add(&join(path, text), field),
+            Value::String(text) => {
+                // Partitions use the same filesystems as the main disk.
+                let path = path.replace("disk.partitions.", "disk.");
+                self.add_known(&join(&path, text), field);
+            }
+            Value::Null | Value::Bool(false) | Value::Number(_) => {}
+        }
+    }
+
+    fn kernel(&mut self, config: &Config, distro: DistroName) {
+        let Some(kernel) = &config.kernel else {
+            return;
+        };
+        if kernel.build == Some(KernelBuild::Source) {
+            if kernel.fallback_kernel == Some(false) {
+                return;
+            }
+            let lts = "kernel.official.lts";
+            let key = if is_available(lts, distro) {
+                lts
+            } else {
+                "kernel.official.default"
+            };
+            self.add(key, "kernel.fallback_kernel");
+            return;
+        }
+        let source = kernel.source.as_ref().map_or("official", |id| id.as_str());
+        let variant = kernel.variant.as_ref().map_or("default", |id| id.as_str());
+        let field = if kernel.variant.is_some() {
+            "kernel.variant"
+        } else {
+            "kernel.source"
+        };
+        self.add(&format!("kernel.{source}.{variant}"), field);
+    }
+
+    /// Adds what the computer itself needs.
+    fn computer(&mut self, config: &Config, distro: DistroName, hardware: Option<&Hardware>) {
+        let options = config.hardware.as_ref();
+        let virtual_machine = hardware.and_then(|hardware| hardware.virtual_machine.as_deref());
+        if let Some(name) = virtual_machine {
+            let key = format!("hardware.guest_tools.{name}");
+            let is_wanted = options.is_none_or(|options| options.guest_tools != Some(false));
+            if is_wanted && is_available(&key, distro) {
+                self.add(&key, "hardware.guest_tools");
+            }
+            return;
+        }
+        self.add("hardware.firmware", "hardware");
+        if options.is_some_and(|options| options.microcode == Some(false)) {
+            return;
+        }
+        let vendor = hardware.and_then(|hardware| hardware.cpu.vendor.as_deref());
+        for (id, name) in [("GenuineIntel", "intel"), ("AuthenticAMD", "amd")] {
+            // An unknown processor gets both. Each one ignores the other's processors.
+            if hardware.is_none() || vendor == Some(id) {
+                self.add(&format!("hardware.microcode.{name}"), "hardware.microcode");
+            }
+        }
+    }
+
+    fn input_engines(&mut self, config: &Config) {
+        let Some(input_method) = config
+            .locale
+            .as_ref()
+            .and_then(|locale| locale.input_method.as_ref())
+        else {
+            return;
+        };
+        // Without a framework, validation asks for one.
+        let Some(framework) = input_method.framework else {
+            return;
+        };
+        let framework = match framework {
+            InputFramework::Fcitx5 => "fcitx5",
+            InputFramework::Ibus => "ibus",
+        };
+        for (index, engine) in input_method.engines.iter().flatten().enumerate() {
+            self.add(
+                &format!(
+                    "locale.input_method.engines.{framework}.{}",
+                    engine.as_str()
+                ),
+                &format!("locale.input_method.engines[{index}]"),
+            );
+        }
+    }
+
+    fn git_tools(&mut self, config: &Config) {
+        let Some(git) = config.apps.as_ref().and_then(|apps| apps.git.as_ref()) else {
+            return;
+        };
+        self.add("apps.catalog.git", "apps.git");
+        if git.lfs == Some(true) {
+            self.add("apps.catalog.git-lfs", "apps.git.lfs");
+        }
+        if git.pager.as_deref() == Some("delta") {
+            self.add("apps.catalog.delta", "apps.git.pager");
+        }
+        match git.credential_helper {
+            Some(CredentialHelper::Gh) => {
+                self.add("apps.catalog.gh", "apps.git.credential_helper");
+            }
+            Some(CredentialHelper::Glab) => {
+                self.add("apps.catalog.glab", "apps.git.credential_helper");
+            }
+            Some(CredentialHelper::None | CredentialHelper::Libsecret) | None => {}
+        }
+    }
+
+    /// Adds what the chosen entries need, and what those need.
+    fn requirements(&mut self) {
+        let mut next = 0;
+        while let Some(selection) = self.found.get(next).cloned() {
+            next += 1;
+            let Some(entry) = Catalog::get().entry(&selection.key) else {
+                continue;
+            };
+            for required in &entry.requires {
+                if self.found.iter().any(|found| &found.key == required) {
+                    continue;
+                }
+                self.found.push(Selection {
+                    key: required.clone(),
+                    field: selection.field.clone(),
+                    added_by: Some(selection.key.clone()),
+                });
+            }
+        }
+    }
+}
+
+fn is_available(key: &str, distro: DistroName) -> bool {
+    let target = Target {
+        distro,
+        release: String::new(),
+        nvidia_branch: String::new(),
+    };
+    Catalog::get()
+        .entry(key)
+        .is_some_and(|entry| matches!(entry.availability(&target), Availability::Available(_)))
+}
+
+fn is_id_list(path: &str) -> bool {
+    if let Some((_, list)) = path
+        .strip_prefix(DEV_ENVS)
+        .and_then(|rest| rest.split_once('.'))
+    {
+        return DEV_ENV_LISTS.contains(&list);
+    }
+    ID_LISTS.contains(&path)
+}
+
+fn join(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        return name.to_owned();
+    }
+    format!("{parent}.{name}")
+}

@@ -1,0 +1,18 @@
+---
+source: tests/plan.rs
+expression: "steps(&plan_for(distro, &changes))"
+---
+  preflight.check: Check the computer, the tools, and the network
+  disk.partition: Create 2 partitions on /dev/disk/by-id/nvme-Example
+  disk.format: Format 2 partitions
+  disk.mount: Mount the new system
+  system.bootstrap: Install the Ubuntu 26.04 base system
+  system.packages: Install 6 packages [linux-generic linux-firmware amd64-microcode e2fsprogs systemd-sysv sudo]
+  boot.packages: Install 3 packages [grub2-common grub-efi-amd64 efibootmgr]
+  boot.install: Install the bootloader
+  users.me: Create the user me
+  packages.native: Install 2 packages [nftables openssh-server]
+  configure.security: Set up security
+  services.enable: Turn on 2 services: nftables, ssh
+  state.write: Record what was installed
+  disk.unmount: Unmount the new system

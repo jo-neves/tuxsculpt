@@ -1,0 +1,104 @@
+//! Turns a config into the ordered steps that install it. Planning changes nothing and needs no
+//! root access.
+
+mod action;
+mod layout;
+mod packages;
+mod review;
+mod steps;
+
+use jiff::civil::Date;
+use serde::Serialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    catalog::CATALOG_VERSION, config::Config, detect::Hardware, diagnostic::Diagnostic,
+    resolve::resolve, validate::validate,
+};
+
+pub use self::action::{Action, Manager, PartitionChange, PasswordSource, Phase, PlannedPartition};
+pub use self::review::{
+    AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
+};
+
+/// Everything an install would do.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Plan {
+    /// Identifies exactly this plan. It changes when the config, the catalog, the disks or the
+    /// steps do.
+    pub plan_id: String,
+    /// Version of the package catalog.
+    pub catalog_version: u32,
+    /// Whether existing data is erased, or may be when the disk isn't known.
+    pub erases_data: bool,
+    /// The disks it changes, with what's on them now. Empty when they aren't in this computer.
+    pub disks: Vec<AffectedDisk>,
+    /// What to do, in order.
+    pub steps: Vec<Step>,
+    /// Code from outside the distro that it runs or installs.
+    pub runs_code: Vec<RunsCode>,
+    /// What to give `tuxsculpt` before it can start.
+    pub needs: Vec<Need>,
+    /// Things to know that don't stop the install.
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// One thing to do.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Step {
+    /// A stable name, such as `disk.partition`.
+    pub id: String,
+    /// When it runs.
+    pub phase: Phase,
+    /// What it does, for people.
+    pub description: String,
+    /// Whether it erases existing data.
+    pub destroys_data: bool,
+    /// What it does, for programs.
+    pub action: Action,
+}
+
+/// Plans an install. Hardware only counts when the config's target disk is in it.
+///
+/// # Errors
+///
+/// Returns every problem found, including warnings, when at least one is an error.
+pub fn plan(
+    config: &Config,
+    hardware: Option<&Hardware>,
+    today: Date,
+) -> Result<Plan, Vec<Diagnostic>> {
+    let found = validate(config, hardware, today);
+    let resolved = resolve(config, hardware);
+    let (false, Some(resolved)) = (found.iter().any(Diagnostic::is_error), resolved) else {
+        return Err(found);
+    };
+    let disks = review::affected_disks(&resolved);
+    let erases_data = review::erases_data(&resolved, &disks);
+    let steps = steps::steps(&resolved, erases_data);
+    let runs_code = review::runs_code(&resolved);
+    let needs = review::needs(&resolved, erases_data, &runs_code);
+    Ok(Plan {
+        plan_id: plan_id(&resolved.config, &disks, &steps),
+        catalog_version: CATALOG_VERSION,
+        erases_data,
+        disks,
+        steps,
+        runs_code,
+        needs,
+        warnings: found,
+    })
+}
+
+/// Hashes what the user reviews, so a plan can be applied later only if nothing changed.
+fn plan_id(config: &Config, disks: &[AffectedDisk], steps: &[Step]) -> String {
+    let reviewed = json!({
+        "tool_version": env!("CARGO_PKG_VERSION"),
+        "catalog_version": CATALOG_VERSION,
+        "config": config,
+        "disks": disks,
+        "steps": steps,
+    });
+    crate::text::hex(&Sha256::digest(reviewed.to_string()))
+}

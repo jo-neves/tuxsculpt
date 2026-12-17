@@ -1,0 +1,163 @@
+//! Chooses a driver for each GPU.
+
+use super::defaults::allows_repo;
+use crate::{
+    config::{
+        Config,
+        hardware::{Gpu as GpuConfig, GpuDriver, GraphicsPolicy},
+        system::DistroName,
+    },
+    detect::{Gpu, GpuVendor, Hardware},
+};
+
+/// The NVIDIA driver series that `current` means on distros that package several. It supports every
+/// card from GTX 900 to RTX 50.
+pub const CURRENT_NVIDIA_BRANCH: &str = "580";
+
+/// The driver for a GPU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsDriver {
+    /// The GPU. `None` when the config names one that wasn't detected.
+    pub gpu: Option<Gpu>,
+    /// The driver.
+    pub driver: GpuDriver,
+    /// The driver series.
+    pub branch: String,
+    /// The config field that chose it.
+    pub field: String,
+}
+
+impl GraphicsDriver {
+    /// Returns whether this is one of NVIDIA's own drivers.
+    #[must_use]
+    pub fn is_nvidia(&self) -> bool {
+        matches!(
+            self.driver,
+            GpuDriver::NvidiaOpen | GpuDriver::NvidiaProprietary
+        )
+    }
+}
+
+/// Which of NVIDIA's own drivers support a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvidiaGeneration {
+    /// GTX 700 and older. No current driver supports it.
+    Legacy,
+    /// GTX 900 to Volta. Needs the proprietary kernel module.
+    MaxwellToVolta,
+    /// GTX 16, RTX 20, RTX 30 and RTX 40. Works with both kernel modules.
+    TuringToAda,
+    /// RTX 50 and newer. Needs the open kernel module.
+    BlackwellOrNewer,
+}
+
+impl NvidiaGeneration {
+    /// Reads the generation from a PCI ID such as `10de:2684`. NVIDIA numbers its cards in order.
+    #[must_use]
+    pub fn from_pci_id(pci_id: &str) -> Option<Self> {
+        let device = u16::from_str_radix(pci_id.strip_prefix("10de:")?, 16).ok()?;
+        Some(match device {
+            0..0x1340 => Self::Legacy,
+            0x1340..0x1e00 => Self::MaxwellToVolta,
+            0x1e00..0x2b00 => Self::TuringToAda,
+            0x2b00.. => Self::BlackwellOrNewer,
+        })
+    }
+}
+
+pub(super) fn drivers(
+    config: &Config,
+    distro: DistroName,
+    hardware: Option<&Hardware>,
+) -> Vec<GraphicsDriver> {
+    let Some(graphics) = &config.graphics else {
+        return Vec::new();
+    };
+    let chosen = graphics.gpus.as_deref().unwrap_or_default();
+    let Some(hardware) = hardware else {
+        return chosen
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| from_config(index, choice, None))
+            .collect();
+    };
+    let policy = graphics.policy.unwrap_or(GraphicsPolicy::Auto);
+    let detected = hardware.gpus.iter().map(|gpu| {
+        choice_for(gpu, chosen).map_or_else(
+            || GraphicsDriver {
+                gpu: Some(gpu.clone()),
+                driver: from_policy(gpu, policy, distro, config),
+                branch: CURRENT_NVIDIA_BRANCH.to_owned(),
+                field: "graphics.policy".to_owned(),
+            },
+            |(index, choice)| from_config(index, choice, Some(gpu.clone())),
+        )
+    });
+    detected.collect()
+}
+
+/// Returns the config's choice for a GPU. An exact PCI ID wins over a vendor name.
+fn choice_for<'a>(gpu: &Gpu, choices: &'a [GpuConfig]) -> Option<(usize, &'a GpuConfig)> {
+    let find = |name: &str| {
+        choices
+            .iter()
+            .enumerate()
+            .find(|(_, choice)| choice.matches.as_str() == name)
+    };
+    find(&gpu.pci_id).or_else(|| find(vendor_name(gpu.vendor)?))
+}
+
+fn vendor_name(vendor: GpuVendor) -> Option<&'static str> {
+    match vendor {
+        GpuVendor::Amd => Some("amd"),
+        GpuVendor::Intel => Some("intel"),
+        GpuVendor::Nvidia => Some("nvidia"),
+        GpuVendor::Other => None,
+    }
+}
+
+fn from_config(index: usize, choice: &GpuConfig, gpu: Option<Gpu>) -> GraphicsDriver {
+    let branch = choice
+        .branch
+        .as_deref()
+        .filter(|&branch| branch != "current")
+        .unwrap_or(CURRENT_NVIDIA_BRANCH);
+    GraphicsDriver {
+        gpu,
+        driver: choice.driver,
+        branch: branch.to_owned(),
+        field: format!("graphics.gpus[{index}].driver"),
+    }
+}
+
+fn from_policy(
+    gpu: &Gpu,
+    policy: GraphicsPolicy,
+    distro: DistroName,
+    config: &Config,
+) -> GpuDriver {
+    if gpu.vendor != GpuVendor::Nvidia {
+        return GpuDriver::Mesa;
+    }
+    let can_use_nvidia = match distro {
+        DistroName::Alpine => false,
+        DistroName::Fedora => allows_repo(config, "rpmfusion"),
+        DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => true,
+    };
+    let use_nvidia = match policy {
+        GraphicsPolicy::OpenSource => false,
+        GraphicsPolicy::Auto => can_use_nvidia,
+        // Validation explains it when the distro can't.
+        GraphicsPolicy::Proprietary => true,
+    };
+    if !use_nvidia {
+        return GpuDriver::Nouveau;
+    }
+    match NvidiaGeneration::from_pci_id(&gpu.pci_id) {
+        Some(NvidiaGeneration::TuringToAda | NvidiaGeneration::BlackwellOrNewer) => {
+            GpuDriver::NvidiaOpen
+        }
+        Some(NvidiaGeneration::MaxwellToVolta) => GpuDriver::NvidiaProprietary,
+        Some(NvidiaGeneration::Legacy) | None => GpuDriver::Nouveau,
+    }
+}

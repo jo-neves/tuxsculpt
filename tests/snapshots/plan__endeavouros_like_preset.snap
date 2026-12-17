@@ -1,0 +1,27 @@
+---
+source: tests/plan.rs
+expression: steps(&plan)
+---
+  preflight.check: Check the computer, the tools, and the network
+  disk.partition: Create 2 partitions on /dev/disk/by-id/nvme-Example
+  disk.format: Format 2 partitions
+  disk.mount: Mount the new system
+  system.bootstrap: Install the Arch base system
+  configure.package_management: Set up the package managers
+  system.packages: Install 8 packages [linux linux-headers linux-firmware amd-ucode e2fsprogs systemd networkmanager sudo]
+  configure.network: Set up the network
+  boot.packages: Install 2 packages [grub efibootmgr]
+  boot.install: Install the bootloader
+  users.me: Create the user me
+  packages.native: Install 11 packages [firefox pipewire wireplumber pipewire-pulse bluez bluez-utils firewalld nvidia-open-dkms nvidia-utils base-devel git]
+  packages.aur: Install 1 package from the Arch User Repository [yay]
+  configure.hardware: Set up devices
+  configure.graphics: Set up graphics
+  configure.audio: Set up sound
+  configure.security: Set up security
+  desktop.packages: Install 5 packages [sddm plasma-meta konsole noto-fonts noto-fonts-emoji]
+  configure.desktop: Set up the desktop
+  configure.fonts: Set up fonts
+  services.enable: Turn on 4 services: sddm, bluetooth, NetworkManager, firewalld
+  state.write: Record what was installed
+  disk.unmount: Unmount the new system

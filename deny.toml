@@ -3,7 +3,18 @@ unmaintained = "all"
 
 [licenses]
 # Only licences compatible with AGPL-3.0-or-later.
-allow = ["AGPL-3.0-or-later", "Apache-2.0", "MIT", "Unicode-3.0"]
+allow = [
+  "AGPL-3.0-or-later",
+  "Apache-2.0",
+  "BSD-3-Clause",
+  # Mozilla's list of trusted certificates, which is data.
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "Unicode-3.0",
+  "Zlib",
+]
 
 [bans]
 multiple-versions = "warn"

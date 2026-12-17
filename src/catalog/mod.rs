@@ -1,0 +1,352 @@
+//! What can be installed: package names for each distro, repos, releases and help texts.
+//!
+//! The data lives in `catalog/*.toml`. Entries are named after the config option they belong to,
+//! such as `audio.server.pipewire` or `apps.catalog.firefox`, so the config, the help texts and the
+//! planner all use the same names.
+
+mod explain;
+mod options;
+
+use std::{collections::BTreeMap, sync::LazyLock};
+
+use jiff::civil::Date;
+use serde::Deserialize;
+
+use crate::config::system::DistroName;
+
+pub use self::explain::{ExplainError, Explanation, ValueHelp, explain};
+pub use self::options::option_paths;
+
+/// Changes when packages are renamed, replaced or dropped, so installed systems can be migrated.
+pub const CATALOG_VERSION: u32 = 1;
+
+const ENTRY_FILES: [&str; 5] = [
+    include_str!("../../catalog/system.toml"),
+    include_str!("../../catalog/desktop.toml"),
+    include_str!("../../catalog/hardware.toml"),
+    include_str!("../../catalog/apps.toml"),
+    include_str!("../../catalog/dev.toml"),
+];
+const REPOS_FILE: &str = include_str!("../../catalog/repos.toml");
+const RELEASES_FILE: &str = include_str!("../../catalog/releases.toml");
+
+/// Everything in `catalog/*.toml`.
+#[derive(Debug)]
+pub struct Catalog {
+    entries: BTreeMap<String, Entry>,
+    repos: BTreeMap<String, Repo>,
+    releases: BTreeMap<String, Releases>,
+}
+
+impl Catalog {
+    /// Returns the catalog built into this program.
+    #[must_use]
+    pub fn get() -> &'static Self {
+        static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+            let entries = ENTRY_FILES
+                .iter()
+                .flat_map(|file| {
+                    toml::from_str::<BTreeMap<String, Entry>>(file)
+                        .expect("built-in catalog entries are valid")
+                })
+                .collect();
+            Catalog {
+                entries,
+                repos: toml::from_str(REPOS_FILE).expect("built-in repos are valid"),
+                releases: toml::from_str(RELEASES_FILE).expect("built-in releases are valid"),
+            }
+        });
+        &CATALOG
+    }
+
+    /// Returns the entry for an option, such as `apps.catalog.firefox`.
+    #[must_use]
+    pub fn entry(&self, path: &str) -> Option<&Entry> {
+        self.entries.get(path)
+    }
+
+    /// Returns every entry with its path.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &Entry)> {
+        self.entries
+            .iter()
+            .map(|(path, entry)| (path.as_str(), entry))
+    }
+
+    /// Returns the entries directly below `parent`, by their last name.
+    pub fn children<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = (&'a str, &'a Entry)> {
+        self.entries().filter_map(move |(path, entry)| {
+            let id = path.strip_prefix(parent)?.strip_prefix('.')?;
+            (!id.contains('.')).then_some((id, entry))
+        })
+    }
+
+    /// Returns an extra package repo.
+    #[must_use]
+    pub fn repo(&self, id: &str) -> Option<&Repo> {
+        self.repos.get(id)
+    }
+
+    /// Returns every extra package repo with its ID.
+    pub fn repos(&self) -> impl Iterator<Item = (&str, &Repo)> {
+        self.repos.iter().map(|(id, repo)| (id.as_str(), repo))
+    }
+
+    /// Returns a distro's releases. Arch has none.
+    #[must_use]
+    pub fn releases(&self, distro: DistroName) -> Option<&Releases> {
+        self.releases.get(&distro.to_string().to_lowercase())
+    }
+}
+
+/// One option: how to install it and how to explain it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// Group shown in lists.
+    pub category: Option<String>,
+    /// What it is. Config fields and values use their description in the schema instead.
+    pub summary: Option<String>,
+    /// More about it.
+    pub details: Option<String>,
+    /// Who should pick it.
+    pub pick_if: Option<String>,
+    /// Something to know before picking it.
+    pub warning: Option<String>,
+    /// Paths of other entries it needs.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// For kernels: older versions stay available, so a version can be pinned.
+    #[serde(default)]
+    pub keeps_old_versions: bool,
+    /// Distros where installing it compiles a kernel module, which needs the kernel's headers.
+    /// Fedora isn't listed, because akmods installs them itself.
+    #[serde(default)]
+    pub builds_modules: Vec<DistroName>,
+    #[serde(default)]
+    unsupported: PerDistro<String>,
+    #[serde(default)]
+    install: PerDistro<Vec<String>>,
+    #[serde(default)]
+    services: PerDistro<Vec<String>>,
+    #[serde(default)]
+    headers: PerDistro<Vec<String>>,
+}
+
+impl Entry {
+    /// Returns what to install on `target`, or why it isn't available there.
+    #[must_use]
+    pub fn availability(&self, target: &Target) -> Availability {
+        if let Some(reason) = self.unsupported.for_distro(target.distro) {
+            return Availability::Unavailable(Some(reason.clone()));
+        }
+        if self.install.is_empty() {
+            return Availability::Available(Vec::new());
+        }
+        let Some(sources) = self.install.for_distro(target.distro) else {
+            return Availability::Unavailable(None);
+        };
+        Availability::Available(
+            sources
+                .iter()
+                .map(|source| Source::parse(&target.fill_in(source)))
+                .collect(),
+        )
+    }
+
+    /// Returns the distros it can be installed on.
+    #[must_use]
+    pub fn distros(&self) -> Vec<DistroName> {
+        DistroName::ALL
+            .into_iter()
+            .filter(|&distro| {
+                self.unsupported.for_distro(distro).is_none()
+                    && (self.install.is_empty() || self.install.for_distro(distro).is_some())
+            })
+            .collect()
+    }
+
+    /// For kernels: returns what drivers need to compile a module for it.
+    #[must_use]
+    pub fn headers(&self, distro: DistroName) -> Vec<Source> {
+        self.headers
+            .for_distro(distro)
+            .into_iter()
+            .flatten()
+            .map(|source| Source::parse(source))
+            .collect()
+    }
+
+    /// Returns the services to turn on.
+    #[must_use]
+    pub fn services(&self, distro: DistroName) -> &[String] {
+        self.services.for_distro(distro).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The system an entry is installed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The distro.
+    pub distro: DistroName,
+    /// Its release. Empty on Arch.
+    pub release: String,
+    /// NVIDIA driver series, for distros that package several.
+    pub nvidia_branch: String,
+}
+
+impl Target {
+    fn fill_in(&self, source: &str) -> String {
+        source
+            .replace("{release}", &self.release)
+            .replace("{nvidia}", &self.nvidia_branch)
+    }
+}
+
+/// Whether an entry can be installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Availability {
+    /// It can, from these sources. Empty when there's nothing to install.
+    Available(Vec<Source>),
+    /// It can't, with the reason if there's a specific one.
+    Unavailable(Option<String>),
+}
+
+/// Where something is installed from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// The distro's own packages.
+    Package(String),
+    /// An extra package repo.
+    Repo {
+        /// The repo's ID.
+        repo: String,
+        /// The package.
+        package: String,
+    },
+    /// The Arch User Repository.
+    Aur(String),
+    /// Flathub.
+    Flatpak(String),
+    /// The Snap Store.
+    Snap(String),
+    /// npm.
+    Npm(String),
+    /// The vendor's install script.
+    Script(String),
+    /// A download from the project's site.
+    Release(String),
+    /// A Git repository to clone.
+    Git(String),
+}
+
+impl Source {
+    /// Reads the catalog's short form, such as `aur:paru` or `repo:docker/docker-ce`. Text with no
+    /// known prefix is a distro package.
+    fn parse(text: &str) -> Self {
+        let Some((kind, value)) = text.split_once(':') else {
+            return Self::Package(text.to_owned());
+        };
+        let value = value.to_owned();
+        match kind {
+            "repo" => {
+                let (repo, package) = value
+                    .split_once('/')
+                    .expect("repo sources have a repo and a package");
+                Self::Repo {
+                    repo: repo.to_owned(),
+                    package: package.to_owned(),
+                }
+            }
+            "aur" => Self::Aur(value),
+            "flatpak" => Self::Flatpak(value),
+            "snap" => Self::Snap(value),
+            "npm" => Self::Npm(value),
+            "script" => Self::Script(value),
+            "release" => Self::Release(value),
+            "git" => Self::Git(value),
+            _ => Self::Package(text.to_owned()),
+        }
+    }
+}
+
+/// An extra package repo.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repo {
+    /// Its name.
+    pub name: String,
+    /// Who runs it.
+    pub owner: RepoOwner,
+    /// A page about it.
+    pub homepage: String,
+}
+
+/// Who runs a package repo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RepoOwner {
+    /// The distro.
+    Official,
+    /// The company that makes the app.
+    Vendor,
+    /// A community. These must be allowed in the config.
+    Community,
+}
+
+/// A distro's releases.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Releases {
+    /// The release to use when the config doesn't set one.
+    pub default: String,
+    /// The last day each release gets updates.
+    pub ends: BTreeMap<String, Date>,
+}
+
+/// A value for each distro, or one for all of them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PerDistro<T> {
+    any: Option<T>,
+    arch: Option<T>,
+    debian: Option<T>,
+    ubuntu: Option<T>,
+    fedora: Option<T>,
+    alpine: Option<T>,
+}
+
+// Derived `Default` would need `T: Default`.
+impl<T> Default for PerDistro<T> {
+    fn default() -> Self {
+        Self {
+            any: None,
+            arch: None,
+            debian: None,
+            ubuntu: None,
+            fedora: None,
+            alpine: None,
+        }
+    }
+}
+
+impl<T> PerDistro<T> {
+    fn own(&self, distro: DistroName) -> Option<&T> {
+        match distro {
+            DistroName::Arch => self.arch.as_ref(),
+            DistroName::Debian => self.debian.as_ref(),
+            DistroName::Ubuntu => self.ubuntu.as_ref(),
+            DistroName::Fedora => self.fedora.as_ref(),
+            DistroName::Alpine => self.alpine.as_ref(),
+        }
+    }
+
+    fn for_distro(&self, distro: DistroName) -> Option<&T> {
+        self.own(distro).or(self.any.as_ref())
+    }
+
+    fn is_empty(&self) -> bool {
+        DistroName::ALL
+            .into_iter()
+            .all(|distro| self.for_distro(distro).is_none())
+    }
+}

@@ -1,0 +1,227 @@
+# Programming environments: dev_envs.envs.<env>, and their extras: dev_envs.envs.<env>.<list>.<id>.
+# "install" lists the distro's own packages, used when no version manager is chosen.
+
+["dev_envs.version_manager.mise"]
+details = "1 tool that installs and switches versions for most languages, without root."
+pick_if = "You use several languages, or need different versions for different projects."
+install.any = ["script:https://mise.run"]
+install.arch = ["mise"]
+install.alpine = ["mise"]
+
+["dev_envs.version_manager.native"]
+details = "Each language keeps the tool its own community uses, so guides for that language apply."
+
+["dev_envs.version_manager.none"]
+details = "The simplest choice, but you get the version your distro ships, which may be old."
+
+["dev_envs.envs.node"]
+pick_if = "You build websites or run JavaScript tools."
+install.any = ["nodejs", "npm"]
+install.fedora = ["nodejs", "nodejs-npm"]
+
+["dev_envs.envs.node.package_managers.npm"]
+summary = "The package manager that comes with Node.js."
+
+["dev_envs.envs.node.package_managers.pnpm"]
+summary = "Fast, and shares packages between projects to save space."
+
+["dev_envs.envs.node.package_managers.yarn"]
+summary = "An alternative to npm."
+
+["dev_envs.envs.bun"]
+pick_if = "You want a fast all-in-one JavaScript runtime, bundler and test runner."
+install.arch = ["bun"]
+
+["dev_envs.envs.deno"]
+pick_if = "You want TypeScript without setup, and programs that ask before using files or the network."
+install.arch = ["deno"]
+install.alpine = ["deno"]
+
+["dev_envs.envs.php"]
+pick_if = "You build websites with Laravel, Symfony or WordPress."
+install.any = ["php", "composer"]
+
+["dev_envs.envs.php.frameworks.laravel"]
+summary = "A web framework with many built-in features."
+
+["dev_envs.envs.php.frameworks.symfony"]
+summary = "A web framework made of reusable parts."
+
+["dev_envs.envs.python"]
+pick_if = "You work with data, AI or scripts, or you're learning to program."
+install.any = ["python3"]
+install.arch = ["python"]
+
+["dev_envs.envs.python.tools.uv"]
+summary = "Installs Python versions and packages, fast."
+
+["dev_envs.envs.python.tools.ruff"]
+summary = "Checks and formats Python code."
+
+["dev_envs.envs.python.tools.poetry"]
+summary = "Manages a project's packages."
+
+["dev_envs.envs.python.tools.jupyter"]
+summary = "Interactive notebooks."
+
+["dev_envs.envs.rust"]
+pick_if = "You want fast programs that avoid memory bugs."
+install.any = ["rustup"]
+
+["dev_envs.envs.rust.components.clippy"]
+summary = "Finds common mistakes."
+
+["dev_envs.envs.rust.components.rust-analyzer"]
+summary = "Code completion for your editor."
+
+["dev_envs.envs.rust.components.rustfmt"]
+summary = "Formats Rust code."
+
+["dev_envs.envs.rust.tools.cargo-binstall"]
+summary = "Installs Rust programs without compiling them."
+
+["dev_envs.envs.go"]
+pick_if = "You build network services or command-line tools."
+install.any = ["go"]
+install.debian = ["golang"]
+install.ubuntu = ["golang"]
+install.fedora = ["golang"]
+
+["dev_envs.envs.go.tools.gopls"]
+summary = "Code completion for your editor."
+
+["dev_envs.envs.java"]
+pick_if = "You build business software or Android apps."
+install.arch = ["jdk-openjdk"]
+install.debian = ["default-jdk"]
+install.ubuntu = ["default-jdk"]
+install.fedora = ["java-latest-openjdk-devel"]
+install.alpine = ["openjdk21"]
+
+["dev_envs.envs.java.tools.maven"]
+summary = "Builds Java projects."
+
+["dev_envs.envs.java.tools.gradle"]
+summary = "Builds Java and Kotlin projects."
+
+["dev_envs.envs.kotlin"]
+pick_if = "You build Android apps, or want a more concise language than Java."
+install.arch = ["kotlin"]
+install.debian = ["kotlin"]
+install.ubuntu = ["kotlin"]
+
+["dev_envs.envs.kotlin.tools.maven"]
+summary = "Builds Java projects."
+
+["dev_envs.envs.kotlin.tools.gradle"]
+summary = "Builds Java and Kotlin projects."
+
+["dev_envs.envs.scala"]
+pick_if = "You work with Spark, or want functional programming on the Java platform."
+install.debian = ["scala"]
+install.ubuntu = ["scala"]
+
+["dev_envs.envs.scala.tools.sbt"]
+summary = "Builds Scala projects."
+
+["dev_envs.envs.clojure"]
+pick_if = "You want a Lisp on the Java platform."
+install.any = ["clojure"]
+
+["dev_envs.envs.clojure.tools.leiningen"]
+summary = "Builds Clojure projects."
+
+["dev_envs.envs.elixir"]
+pick_if = "You build services that handle many connections at once."
+install.any = ["elixir"]
+
+["dev_envs.envs.elixir.frameworks.phoenix"]
+summary = "A web framework for live, interactive sites."
+
+["dev_envs.envs.dotnet"]
+pick_if = "You write C# or F#."
+install.arch = ["dotnet-sdk"]
+install.ubuntu = ["dotnet-sdk-10.0"]
+install.fedora = ["dotnet-sdk-10.0"]
+install.alpine = ["dotnet10-sdk"]
+
+["dev_envs.envs.ocaml"]
+pick_if = "You want a functional language with strong types."
+install.any = ["ocaml", "opam"]
+
+["dev_envs.envs.ocaml.tools.dune"]
+summary = "Builds OCaml projects."
+
+["dev_envs.envs.ocaml.tools.ocaml-lsp"]
+summary = "Code completion for your editor."
+
+["dev_envs.envs.zig"]
+pick_if = "You want low-level control with a simpler language than C++."
+install.arch = ["zig"]
+install.ubuntu = ["zig"]
+install.fedora = ["zig"]
+install.alpine = ["zig"]
+
+["dev_envs.envs.zig.tools.zls"]
+summary = "Code completion for your editor."
+
+["dev_envs.envs.cpp"]
+pick_if = "You write system software or games, or compile programs from source."
+install.any = ["gcc", "make"]
+install.debian = ["build-essential"]
+install.ubuntu = ["build-essential"]
+install.arch = ["base-devel"]
+
+["dev_envs.envs.cpp.tools.gcc"]
+summary = "The GNU compiler."
+
+["dev_envs.envs.cpp.tools.clang"]
+summary = "The LLVM compiler, with clear error messages."
+
+["dev_envs.envs.cpp.tools.cmake"]
+summary = "Sets up builds for many platforms."
+
+["dev_envs.envs.cpp.tools.meson"]
+summary = "A fast, simpler alternative to CMake."
+
+["dev_envs.envs.cpp.tools.ninja"]
+summary = "Runs builds fast. Used by CMake and Meson."
+
+["dev_envs.envs.cpp.tools.gdb"]
+summary = "The GNU debugger."
+
+["dev_envs.envs.cpp.tools.lldb"]
+summary = "The LLVM debugger."
+
+["dev_envs.envs.lua"]
+pick_if = "You write Neovim plugins or game scripts."
+install.any = ["lua"]
+install.debian = ["lua5.4"]
+install.ubuntu = ["lua5.4"]
+install.alpine = ["lua5.4"]
+
+["dev_envs.envs.lua.tools.luarocks"]
+summary = "Installs Lua packages."
+
+["dev_envs.envs.ruby"]
+pick_if = "You build websites with Rails."
+install.any = ["ruby"]
+
+["dev_envs.envs.ruby.tools.bundler"]
+summary = "Manages a project's packages."
+
+["dev_envs.envs.ruby.frameworks.rails"]
+summary = "A web framework with many built-in features."
+
+["dev_envs.envs.haskell"]
+pick_if = "You want to learn or use pure functional programming."
+install.any = ["ghc"]
+
+["dev_envs.envs.haskell.tools.cabal"]
+summary = "Builds Haskell projects."
+
+["dev_envs.envs.haskell.tools.stack"]
+summary = "Builds Haskell projects with a fixed set of packages."
+
+["dev_envs.envs.haskell.tools.hls"]
+summary = "Code completion for your editor."

@@ -8,7 +8,7 @@ use super::text::{CatalogId, GpuMatch, Hostname, IpAddress, ProxyUrl, Resolution
 
 /// Graphics drivers.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Graphics {
     /// Driver policy for the whole system.

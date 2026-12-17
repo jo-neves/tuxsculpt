@@ -127,6 +127,25 @@ pattern_string!(
     r"^[1-9][0-9]*[MGT]$",
     "Use a whole number and a unit (M, G, or T), like \"20G\"."
 );
+
+impl Size {
+    /// Returns the size in bytes. Units are powers of 1024, as in `sfdisk` and `qemu-img`.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        let (number, unit) = self.0.split_at(self.0.len() - 1);
+        let shift = match unit {
+            "T" => 40,
+            "G" => 30,
+            _ => 20,
+        };
+        // A number too large for `u64` is larger than any disk.
+        number
+            .parse::<u64>()
+            .unwrap_or(u64::MAX)
+            .saturating_mul(1 << shift)
+    }
+}
+
 pattern_string!(
     /// The computer's name on the network.
     Hostname,

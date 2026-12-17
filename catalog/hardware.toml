@@ -1,0 +1,396 @@
+# Graphics, devices, sound, network, printing, security, gaming and privacy.
+
+["graphics.policy.auto"]
+details = "Mesa for AMD and Intel. On NVIDIA, its own driver where your distro supports the card, otherwise Nouveau."
+pick_if = "You're not sure."
+
+["graphics.policy.open-source"]
+details = "Uses Nouveau on NVIDIA, which is slower and doesn't support CUDA. Graphics cards still need closed firmware."
+pick_if = "You want open-source drivers and don't need CUDA or top NVIDIA gaming speed."
+
+["graphics.policy.proprietary"]
+details = "AMD and Intel still use Mesa, because AMD dropped its own drivers in favor of it."
+pick_if = "You need CUDA or the best NVIDIA performance."
+
+["graphics.gpus.driver.mesa"]
+install.arch = ["mesa", "vulkan-radeon", "vulkan-intel"]
+install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
+install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
+install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
+install.alpine = ["mesa-dri-gallium", "mesa-vulkan-ati", "mesa-vulkan-intel"]
+
+["graphics.gpus.driver.nouveau"]
+details = "Best on GTX 16, RTX 20 and newer. GTX 900 to Volta cards run at low speed."
+pick_if = "You want an open-source driver for NVIDIA, or use Alpine."
+install.arch = ["mesa", "vulkan-nouveau"]
+install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
+install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
+install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
+install.alpine = ["mesa-dri-gallium", "mesa-vulkan-nouveau"]
+
+["graphics.gpus.driver.nvidia-open"]
+details = "Only the kernel module is open source. The OpenGL and Vulkan libraries are proprietary. Needs GTX 16, RTX 20 or newer."
+pick_if = "You have an RTX card and want the best performance."
+install.arch = ["nvidia-open-dkms", "nvidia-utils"]
+install.debian = ["repo:debian-contrib/nvidia-open-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
+install.ubuntu = ["nvidia-driver-{nvidia}-open"]
+install.fedora = ["repo:rpmfusion/akmod-nvidia"]
+unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
+builds_modules = ["arch", "debian"]
+
+["graphics.gpus.driver.nvidia-proprietary"]
+details = "For GTX 900 to Volta cards. Driver 580 is the last one that supports them."
+install.arch = ["aur:nvidia-580xx-dkms", "aur:nvidia-580xx-utils"]
+install.debian = ["repo:debian-non-free/nvidia-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
+install.ubuntu = ["nvidia-driver-{nvidia}"]
+install.fedora = ["repo:rpmfusion/akmod-nvidia-580xx"]
+unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
+builds_modules = ["arch", "debian"]
+
+["graphics.compute.cuda"]
+details = "Only works with NVIDIA's own driver."
+install.arch = ["cuda"]
+install.debian = ["repo:debian-non-free/nvidia-cuda-toolkit"]
+install.ubuntu = ["nvidia-cuda-toolkit"]
+install.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-cuda"]
+unsupported.alpine = "CUDA needs glibc, and Alpine uses musl."
+
+["graphics.compute.rocm"]
+install.arch = ["rocm-hip-runtime"]
+install.fedora = ["rocm-hip", "rocm-opencl"]
+
+["graphics.compute.oneapi"]
+install.arch = ["intel-oneapi-basekit"]
+
+["graphics.compute.opencl"]
+install.arch = ["ocl-icd", "opencl-mesa"]
+install.debian = ["mesa-opencl-icd"]
+install.ubuntu = ["mesa-opencl-icd"]
+install.fedora = ["ocl-icd", "mesa-libOpenCL"]
+
+["hardware.bluetooth"]
+install.any = ["bluez"]
+install.arch = ["bluez", "bluez-utils"]
+services.any = ["bluetooth"]
+
+["hardware.firmware_updates"]
+install.any = ["fwupd"]
+
+["hardware.power.power-profiles-daemon"]
+pick_if = "You want to switch power modes from your desktop's menu."
+install.any = ["power-profiles-daemon"]
+services.any = ["power-profiles-daemon"]
+
+["hardware.power.tlp"]
+details = "Saves more battery with no interaction, with many settings in a text file."
+install.any = ["tlp"]
+services.any = ["tlp"]
+
+["hardware.fingerprint"]
+install.arch = ["fprintd"]
+install.debian = ["fprintd", "libpam-fprintd"]
+install.ubuntu = ["fprintd", "libpam-fprintd"]
+install.fedora = ["fprintd", "fprintd-pam"]
+install.alpine = ["fprintd", "fprintd-pam"]
+
+["hardware.mobile_broadband"]
+install.any = ["modemmanager"]
+install.fedora = ["ModemManager"]
+services.any = ["ModemManager"]
+services.alpine = ["modemmanager"]
+
+["hardware.surface"]
+details = "Adds touch, pen and camera support on many Surface models."
+install.arch = ["repo:linux-surface/linux-surface"]
+install.debian = ["repo:linux-surface/linux-image-surface"]
+install.ubuntu = ["repo:linux-surface/linux-image-surface"]
+install.fedora = ["repo:linux-surface/kernel-surface"]
+
+# Chosen from the detected hardware, not from a config value.
+["hardware.firmware"]
+summary = "Firmware that Wi-Fi, graphics and other devices need to work. Not added in virtual machines."
+install.any = ["linux-firmware"]
+install.debian = ["repo:debian-non-free-firmware/firmware-linux"]
+
+["hardware.microcode.intel"]
+summary = "Intel's fixes for its processors."
+install.arch = ["intel-ucode"]
+install.debian = ["repo:debian-non-free-firmware/intel-microcode"]
+install.ubuntu = ["intel-microcode"]
+install.fedora = ["microcode_ctl"]
+install.alpine = ["intel-ucode"]
+
+["hardware.microcode.amd"]
+summary = "AMD's fixes for its processors."
+install.arch = ["amd-ucode"]
+install.debian = ["repo:debian-non-free-firmware/amd64-microcode"]
+install.ubuntu = ["amd64-microcode"]
+install.fedora = ["amd-ucode-firmware"]
+install.alpine = ["amd-ucode"]
+
+["hardware.guest_tools.qemu"]
+summary = "Lets QEMU shut the virtual machine down cleanly and share the clipboard."
+install.any = ["qemu-guest-agent", "spice-vdagent"]
+services.any = ["qemu-guest-agent"]
+
+["hardware.guest_tools.vmware"]
+summary = "Lets VMware resize the screen and share the clipboard."
+install.any = ["open-vm-tools"]
+services.any = ["vmtoolsd"]
+services.debian = ["open-vm-tools"]
+services.ubuntu = ["open-vm-tools"]
+services.alpine = ["open-vm-tools"]
+
+["hardware.guest_tools.virtualbox"]
+summary = "Lets VirtualBox resize the screen and share the clipboard."
+install.arch = ["virtualbox-guest-utils"]
+install.ubuntu = ["virtualbox-guest-utils"]
+install.fedora = ["virtualbox-guest-additions"]
+install.alpine = ["virtualbox-guest-additions"]
+services.any = ["vboxservice"]
+services.ubuntu = ["virtualbox-guest-utils"]
+services.alpine = ["virtualbox-guest-additions"]
+
+["hardware.guest_tools.hyper-v"]
+summary = "Lets Hyper-V shut the virtual machine down cleanly."
+install.arch = ["hyperv"]
+install.debian = ["hyperv-daemons"]
+install.fedora = ["hyperv-daemons"]
+
+["audio.server.pipewire"]
+details = "The default on most distros. Also runs apps made for PulseAudio and JACK."
+pick_if = "You're not sure. This is the right choice for almost everyone."
+install.any = ["pipewire", "wireplumber", "pipewire-pulse"]
+install.fedora = ["pipewire", "wireplumber", "pipewire-pulseaudio"]
+
+["audio.server.pulseaudio"]
+details = "The older sound server. Pick it only if PipeWire doesn't work with your hardware."
+install.any = ["pulseaudio"]
+
+["audio.pro_audio"]
+details = "Gives audio apps priority over other programs and adds JACK support."
+pick_if = "You record or produce music. Skip it otherwise."
+install.arch = ["pipewire-jack", "realtime-privileges"]
+install.debian = ["pipewire-jack", "rtkit"]
+install.ubuntu = ["pipewire-jack", "rtkit"]
+install.fedora = ["pipewire-jack-audio-connection-kit", "realtime-setup"]
+install.alpine = ["pipewire-jack", "rtkit"]
+
+["network.manager.networkmanager"]
+pick_if = "You use a desktop or a laptop."
+install.arch = ["networkmanager"]
+install.debian = ["network-manager"]
+install.ubuntu = ["network-manager"]
+install.fedora = ["NetworkManager", "NetworkManager-wifi"]
+install.alpine = ["networkmanager", "networkmanager-wifi"]
+services.any = ["NetworkManager"]
+services.alpine = ["networkmanager"]
+
+["network.manager.systemd-networkd"]
+pick_if = "You run a server with a wired connection."
+install.arch = ["systemd"]
+install.debian = ["systemd"]
+install.ubuntu = ["systemd"]
+install.fedora = ["systemd-networkd"]
+services.any = ["systemd-networkd"]
+
+["network.manager.iwd"]
+details = "A small Wi-Fi manager that can also get an address for the connection."
+install.any = ["iwd"]
+services.any = ["iwd"]
+
+["network.manager.connman"]
+install.arch = ["connman"]
+install.debian = ["connman"]
+install.ubuntu = ["connman"]
+install.alpine = ["connman"]
+services.any = ["connman"]
+
+["network.vpn.type.wireguard"]
+install.any = ["wireguard-tools"]
+["network.vpn.type.openvpn"]
+install.any = ["openvpn"]
+
+["printing.cups"]
+install.any = ["cups", "cups-filters"]
+services.any = ["cups"]
+services.alpine = ["cupsd"]
+
+["printing.scanning"]
+install.arch = ["sane"]
+install.debian = ["sane-utils"]
+install.ubuntu = ["sane-utils"]
+install.fedora = ["sane-backends"]
+install.alpine = ["sane-backends"]
+
+["printing.discovery"]
+install.arch = ["avahi", "nss-mdns"]
+install.debian = ["avahi-daemon", "libnss-mdns"]
+install.ubuntu = ["avahi-daemon", "libnss-mdns"]
+install.fedora = ["avahi", "nss-mdns"]
+install.alpine = ["avahi"]
+services.any = ["avahi-daemon"]
+
+["printing.drivers.gutenprint"]
+summary = "Drivers for many Canon, Epson and other photo printers."
+install.any = ["gutenprint"]
+install.debian = ["printer-driver-gutenprint"]
+install.ubuntu = ["printer-driver-gutenprint"]
+install.fedora = ["gutenprint-cups"]
+install.alpine = ["gutenprint-cups"]
+
+["printing.drivers.hplip"]
+summary = "Drivers for HP printers."
+install.any = ["hplip"]
+
+["printing.drivers.brlaser"]
+summary = "Drivers for many Brother laser printers."
+install.arch = ["aur:brlaser"]
+install.debian = ["printer-driver-brlaser"]
+install.ubuntu = ["printer-driver-brlaser"]
+install.fedora = ["printer-driver-brlaser"]
+install.alpine = ["brlaser"]
+
+["security.firewall.ufw"]
+details = "Simple commands, such as \"ufw allow ssh\"."
+pick_if = "You want a firewall that's easy to manage."
+install.any = ["ufw"]
+services.any = ["ufw"]
+
+["security.firewall.firewalld"]
+details = "Uses different rules for home, work and public networks."
+pick_if = "You use Fedora, or move between networks."
+install.any = ["firewalld"]
+services.any = ["firewalld"]
+
+["security.firewall.nftables"]
+details = "Linux's own firewall. You write the rules yourself."
+pick_if = "You know firewalls well, or use Tor for all traffic."
+install.any = ["nftables"]
+services.any = ["nftables"]
+
+["security.access_control.apparmor"]
+details = "The default on Debian and Ubuntu."
+pick_if = "You use Arch, Debian, Ubuntu or Alpine."
+install.arch = ["apparmor"]
+install.debian = ["apparmor", "apparmor-utils"]
+install.ubuntu = ["apparmor", "apparmor-utils"]
+install.alpine = ["apparmor", "apparmor-utils"]
+services.any = ["apparmor"]
+
+["security.access_control.selinux"]
+details = "The default on Fedora. Stricter than AppArmor and harder to adjust."
+pick_if = "You use Fedora."
+install.debian = ["selinux-basics", "selinux-policy-default", "auditd"]
+install.ubuntu = ["selinux-basics", "selinux-policy-default", "auditd"]
+install.fedora = ["selinux-policy-targeted"]
+
+["security.fail2ban"]
+pick_if = "Your SSH server can be reached from the internet."
+install.any = ["fail2ban"]
+services.any = ["fail2ban"]
+
+["security.ssh.enable"]
+pick_if = "You want to manage this computer from another one."
+install.any = ["openssh-server"]
+install.arch = ["openssh"]
+install.alpine = ["openssh"]
+services.any = ["sshd"]
+services.debian = ["ssh"]
+services.ubuntu = ["ssh"]
+
+["security.automatic_updates"]
+pick_if = "You run a server, or forget to update."
+install.debian = ["unattended-upgrades"]
+install.ubuntu = ["unattended-upgrades"]
+install.fedora = ["dnf5-plugin-automatic"]
+services.fedora = ["dnf5-automatic.timer"]
+services.debian = ["unattended-upgrades"]
+services.ubuntu = ["unattended-upgrades"]
+unsupported.arch = "Arch updates can need manual steps, so installing them automatically isn't safe."
+unsupported.alpine = "Alpine has no tool for this."
+
+["security.usbguard"]
+details = "New USB devices, including keyboards, stay blocked until you allow them."
+install.any = ["usbguard"]
+services.any = ["usbguard"]
+
+["gaming.launchers.steam"]
+details = "Also needs 32-bit graphics libraries, which are added for you."
+install.arch = ["repo:multilib/steam"]
+install.debian = ["repo:debian-contrib/steam-installer"]
+install.ubuntu = ["steam-installer"]
+install.fedora = ["repo:rpmfusion/steam"]
+install.alpine = ["flatpak:com.valvesoftware.Steam"]
+
+["gaming.launchers.lutris"]
+install.any = ["lutris"]
+install.alpine = ["flatpak:net.lutris.Lutris"]
+
+["gaming.launchers.heroic"]
+details = "Plays games from Epic, GOG and Amazon."
+install.any = ["flatpak:com.heroicgameslauncher.hgl"]
+
+["gaming.wine"]
+install.any = ["wine"]
+
+["gaming.proton_ge"]
+install.any = ["release:https://github.com/GloriousEggroll/proton-ge-custom"]
+
+["gaming.gamemode"]
+install.any = ["gamemode"]
+
+["gaming.mangohud"]
+install.any = ["mangohud"]
+
+["gaming.controller_rules"]
+install.any = ["steam-devices"]
+
+["config_management.ansible.install"]
+install.any = ["ansible"]
+
+["config_management.nix.install"]
+install.any = ["nix"]
+install.debian = ["nix-bin", "nix-setup-systemd"]
+install.ubuntu = ["nix-bin", "nix-setup-systemd"]
+
+["privacy.tor.tor-available"]
+pick_if = "You want to use Tor sometimes."
+install.arch = ["tor", "torbrowser-launcher"]
+install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher"]
+install.ubuntu = ["tor", "torbrowser-launcher"]
+install.fedora = ["tor", "torbrowser-launcher"]
+install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher"]
+services.any = ["tor"]
+
+["privacy.tor.tor-apps"]
+pick_if = "You want certain apps to always use Tor."
+install.arch = ["tor", "torbrowser-launcher", "torsocks"]
+install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher", "torsocks"]
+install.ubuntu = ["tor", "torbrowser-launcher", "torsocks"]
+install.fedora = ["tor", "torbrowser-launcher", "torsocks"]
+install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher", "torsocks"]
+services.any = ["tor"]
+
+["privacy.tor.tor-system"]
+details = "Apps that need UDP stop working, including games and many video calls, and updates are slower. This isn't the same as Tails, which leaves no trace on the computer. If your safety depends on anonymity, use Tails."
+pick_if = "You need every connection to go through Tor and accept that some apps won't work."
+install.arch = ["tor", "torbrowser-launcher", "torsocks", "nftables"]
+install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher", "torsocks", "nftables"]
+install.ubuntu = ["tor", "torbrowser-launcher", "torsocks", "nftables"]
+install.fedora = ["tor", "torbrowser-launcher", "torsocks", "nftables"]
+install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher", "torsocks", "nftables"]
+services.any = ["tor", "nftables"]
+
+["privacy.tor_bridges.transport.obfs4"]
+install.debian = ["obfs4proxy"]
+install.ubuntu = ["obfs4proxy"]
+install.fedora = ["obfs4"]
+install.alpine = ["lyrebird"]
+install.arch = ["aur:obfs4proxy"]
+
+["privacy.tor_bridges.transport.snowflake"]
+install.debian = ["snowflake-client"]
+install.ubuntu = ["snowflake-client"]
+install.alpine = ["snowflake-client"]
+install.arch = ["aur:snowflake-pt-client"]

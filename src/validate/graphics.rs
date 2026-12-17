@@ -1,0 +1,221 @@
+//! Graphics drivers.
+
+use super::Checker;
+use crate::{
+    config::{
+        hardware::{ComputePlatform, GpuDriver, Graphics, GraphicsPolicy},
+        system::DistroName,
+    },
+    detect::{Gpu, GpuVendor, Hardware},
+    diagnostic::Diagnostic,
+    resolve::{CURRENT_NVIDIA_BRANCH, GraphicsDriver, NvidiaGeneration},
+};
+
+impl Checker<'_> {
+    pub(super) fn graphics(&mut self) {
+        let Some(graphics) = &self.config.graphics else {
+            return;
+        };
+        self.gpu_choices(graphics);
+        for driver in &self.resolved.graphics {
+            self.driver(driver);
+        }
+        if graphics.policy == Some(GraphicsPolicy::OpenSource) {
+            self.open_source_only(graphics);
+        } else {
+            self.compute(graphics);
+        }
+        if self.resolved.hardware.is_none() && graphics.gpus.is_none() {
+            self.report(
+                Diagnostic::warning(
+                    "graphics_not_detected",
+                    "graphics",
+                    "The plan has no graphics drivers, because the target computer's graphics card isn't known.".to_owned(),
+                )
+                .fix("Run tuxsculpt on that computer, or choose a driver in \"graphics.gpus\"."),
+            );
+        }
+    }
+
+    /// Checks that each choice matches a card, and that no card is chosen twice.
+    fn gpu_choices(&mut self, graphics: &Graphics) {
+        let choices = graphics.gpus.as_deref().unwrap_or_default();
+        for (index, choice) in choices.iter().enumerate() {
+            let path = format!("graphics.gpus[{index}].match");
+            let name = choice.matches.as_str();
+            if choices[..index]
+                .iter()
+                .any(|other| other.matches == choice.matches)
+            {
+                self.report(
+                    Diagnostic::error(
+                        "duplicate_gpu",
+                        &path,
+                        format!("2 drivers are set for \"{name}\"."),
+                    )
+                    .fix("Keep one of them."),
+                );
+            }
+            if let Some(hardware) = &self.resolved.hardware
+                && !hardware.gpus.iter().any(|gpu| matches(gpu, name))
+            {
+                self.report(
+                    Diagnostic::error(
+                        "gpu_not_found",
+                        &path,
+                        format!("This computer has no \"{name}\" graphics card."),
+                    )
+                    .fix(found_cards(hardware)),
+                );
+            }
+        }
+    }
+
+    fn driver(&mut self, driver: &GraphicsDriver) {
+        // Only Ubuntu packages more than the current series.
+        if driver.is_nvidia()
+            && driver.branch != CURRENT_NVIDIA_BRANCH
+            && self.distro != DistroName::Ubuntu
+        {
+            self.report(
+                Diagnostic::error(
+                    "branch_unavailable",
+                    &driver.field.replace(".driver", ".branch"),
+                    format!(
+                        "{} doesn't package NVIDIA driver {}.",
+                        self.distro, driver.branch
+                    ),
+                )
+                .fix("Use \"current\"."),
+            );
+        }
+        let Some(gpu) = &driver.gpu else {
+            return;
+        };
+        if let Some(instead) = self.better_driver(gpu, driver.driver) {
+            self.report(
+                Diagnostic::error(
+                    "driver_does_not_support_gpu",
+                    &driver.field,
+                    format!(
+                        "The chosen driver doesn't support the graphics card {}.",
+                        gpu.pci_id
+                    ),
+                )
+                .fix(format!(
+                    "Set the driver to \"{instead}\" for this card in \"graphics.gpus\"."
+                )),
+            );
+        }
+    }
+
+    /// Returns the driver to use instead, when `driver` doesn't support the GPU.
+    fn better_driver(&self, gpu: &Gpu, driver: GpuDriver) -> Option<&'static str> {
+        if driver == GpuDriver::None {
+            return None;
+        }
+        if gpu.vendor != GpuVendor::Nvidia {
+            return (driver != GpuDriver::Mesa).then_some("mesa");
+        }
+        let generation = NvidiaGeneration::from_pci_id(&gpu.pci_id);
+        // Debian 13 ships driver 550, which is older than RTX 50.
+        let is_too_new = self.distro == DistroName::Debian
+            && generation == Some(NvidiaGeneration::BlackwellOrNewer);
+        match (driver, generation?) {
+            (GpuDriver::Mesa, _)
+            | (GpuDriver::NvidiaOpen | GpuDriver::NvidiaProprietary, NvidiaGeneration::Legacy) => {
+                Some("nouveau")
+            }
+            (GpuDriver::NvidiaOpen | GpuDriver::NvidiaProprietary, _) if is_too_new => {
+                Some("nouveau")
+            }
+            (GpuDriver::NvidiaOpen, NvidiaGeneration::MaxwellToVolta) => Some("nvidia-proprietary"),
+            (GpuDriver::NvidiaProprietary, NvidiaGeneration::BlackwellOrNewer) => {
+                Some("nvidia-open")
+            }
+            _ => None,
+        }
+    }
+
+    fn open_source_only(&mut self, graphics: &Graphics) {
+        if graphics
+            .compute
+            .iter()
+            .flatten()
+            .any(|&platform| platform == ComputePlatform::Cuda)
+        {
+            self.report(
+                Diagnostic::error(
+                    "not_open_source",
+                    "graphics.compute",
+                    "CUDA needs NVIDIA's own driver, and the policy only allows open-source ones."
+                        .to_owned(),
+                )
+                .fix("Remove \"cuda\", or set \"policy\" to \"proprietary\"."),
+            );
+        }
+        for driver in &self.resolved.graphics {
+            if driver.is_nvidia() {
+                self.report(
+                    Diagnostic::error(
+                        "not_open_source",
+                        &driver.field,
+                        "This driver has proprietary parts, and the policy only allows open-source ones.".to_owned(),
+                    )
+                    .fix("Use \"nouveau\", or set \"policy\" to \"auto\"."),
+                );
+            }
+        }
+    }
+
+    fn compute(&mut self, graphics: &Graphics) {
+        let Some(hardware) = &self.resolved.hardware else {
+            return;
+        };
+        let has_vendor = |vendor| hardware.gpus.iter().any(|gpu| gpu.vendor == vendor);
+        for platform in graphics.compute.iter().flatten() {
+            let (is_supported, needs) = match platform {
+                ComputePlatform::Cuda => (
+                    self.resolved.graphics.iter().any(GraphicsDriver::is_nvidia),
+                    "CUDA needs an NVIDIA card with NVIDIA's own driver.",
+                ),
+                ComputePlatform::Rocm => (has_vendor(GpuVendor::Amd), "ROCm needs an AMD card."),
+                ComputePlatform::Oneapi => {
+                    (has_vendor(GpuVendor::Intel), "oneAPI needs an Intel card.")
+                }
+                ComputePlatform::Opencl => (true, ""),
+            };
+            if !is_supported {
+                self.report(
+                    Diagnostic::error("compute_needs_gpu", "graphics.compute", needs.to_owned())
+                        .fix(format!(
+                            "Remove it from the list. {}",
+                            found_cards(hardware)
+                        )),
+                );
+            }
+        }
+    }
+}
+
+fn matches(gpu: &Gpu, name: &str) -> bool {
+    gpu.pci_id == name
+        || match gpu.vendor {
+            GpuVendor::Amd => name == "amd",
+            GpuVendor::Intel => name == "intel",
+            GpuVendor::Nvidia => name == "nvidia",
+            GpuVendor::Other => false,
+        }
+}
+
+fn found_cards(hardware: &Hardware) -> String {
+    if hardware.gpus.is_empty() {
+        return "This computer has no graphics card.".to_owned();
+    }
+    let ids: Vec<_> = hardware
+        .gpus
+        .iter()
+        .map(|gpu| gpu.pci_id.as_str())
+        .collect();
+    format!("This computer has {}.", ids.join(", "))
+}

@@ -1,0 +1,386 @@
+//! The command line, as people and programs use it.
+
+mod common;
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use common::{DISK, computer, windows_computer};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tuxsculpt::detect::Hardware;
+
+struct Output {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Output {
+    #[track_caller]
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {:?} {:?}", self.stdout, self.stderr))
+    }
+}
+
+fn run(args: &[&str]) -> Output {
+    run_with_input(args, "")
+}
+
+fn run_with_input(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tuxsculpt"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A command that doesn't read its input may have closed it already.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    Output {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// A folder with a config and a hardware report.
+struct Files {
+    folder: TempDir,
+}
+
+impl Files {
+    fn new(config: &Value, hardware: &Hardware) -> Self {
+        let files = Self {
+            folder: TempDir::new().unwrap(),
+        };
+        fs::write(files.path("config.json"), config.to_string()).unwrap();
+        fs::write(
+            files.path("hardware.json"),
+            serde_json::to_string(hardware).unwrap(),
+        )
+        .unwrap();
+        files
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    /// Runs a command with the config and the hardware report.
+    fn run(&self, command: &str, more: &[&str]) -> Output {
+        let (config, hardware) = (self.path("config.json"), self.path("hardware.json"));
+        let mut args = vec![command, "-c", text(&config), "--hardware", text(&hardware)];
+        args.extend(more);
+        run(&args)
+    }
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn valid() -> Value {
+    json!({
+        "distro": { "name": "arch" },
+        "disk": { "target": DISK },
+        "users": { "accounts": [{ "name": "me", "admin": true, "password": { "secret": "me" } }] },
+    })
+}
+
+#[test]
+fn validate_accepts_a_good_config() {
+    let files = Files::new(&valid(), &computer(&[]));
+    let output = files.run("validate", &[]);
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert_eq!(output.stdout, "The config is valid.\n");
+    assert_eq!(output.stderr, "");
+
+    let output = files.run("validate", &["--json"]);
+    assert_eq!(output.code, 0);
+    assert_eq!(
+        output.json(),
+        json!({ "valid": true, "problems": [], "runs_code": [] })
+    );
+}
+
+#[test]
+fn validate_reports_problems_with_their_fix() {
+    let mut config = valid();
+    config["distro"]["name"] = json!("alpine");
+    config["init"] = json!("systemd");
+    let files = Files::new(&config, &computer(&[]));
+    let output = files.run("validate", &["--json"]);
+    assert_eq!(output.code, 2);
+    let report = output.json();
+    assert_eq!(report["valid"], false);
+    let problem = &report["problems"][0];
+    assert_eq!(problem["code"], "unavailable");
+    assert_eq!(problem["severity"], "error");
+    assert_eq!(problem["path"], "init");
+    assert!(problem["fix"].is_string());
+
+    let output = files.run("validate", &[]);
+    assert_eq!(output.code, 2);
+    assert!(output.stdout.contains("init: "), "{}", output.stdout);
+}
+
+#[test]
+fn validate_lists_the_code_a_config_runs() {
+    let mut config = valid();
+    config["post_install"] = json!({ "scripts": ["./setup.sh"] });
+    let files = Files::new(&config, &computer(&[]));
+    let report = files.run("validate", &["--json"]).json();
+    assert_eq!(report["runs_code"][0]["kind"], "script");
+    let text = files.run("validate", &[]).stdout;
+    assert!(text.contains("This config runs code"), "{text}");
+    assert!(text.contains("setup.sh"), "{text}");
+}
+
+#[test]
+fn unreadable_configs_use_the_same_format() {
+    let output = run(&["validate", "-c", "missing.json", "--json"]);
+    assert_eq!(output.code, 2);
+    let report = output.json();
+    assert_eq!(report["valid"], false);
+    assert_eq!(report["problems"][0]["code"], "unreadable_file");
+    let output = run(&["plan", "-c", "missing.json", "--json"]);
+    assert_eq!(output.code, 2);
+    assert_eq!(output.json()["problems"][0]["code"], "unreadable_file");
+}
+
+#[test]
+fn layers_and_single_values_are_merged() {
+    let files = Files::new(&valid(), &computer(&[]));
+    fs::write(
+        files.path("more.json"),
+        json!({ "distro": { "name": "debian" } }).to_string(),
+    )
+    .unwrap();
+    let more = files.path("more.json");
+    let plan = files
+        .run(
+            "plan",
+            &["-c", text(&more), "--set", "distro.release=13", "--json"],
+        )
+        .json();
+    let step = plan["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"] == "system.bootstrap")
+        .unwrap();
+    assert_eq!(step["action"]["distro"], "debian");
+}
+
+#[test]
+fn reads_a_config_from_standard_input() {
+    let files = Files::new(&valid(), &computer(&[]));
+    let hardware = files.path("hardware.json");
+    let args = ["validate", "-c", "-", "--hardware", text(&hardware)];
+    let output = run_with_input(&args, &valid().to_string());
+    assert_eq!(output.code, 0, "{}", output.stdout);
+    assert_eq!(output.stdout, "The config is valid.\n");
+    assert_eq!(run_with_input(&args, "{}").code, 2);
+}
+
+#[test]
+fn plan_is_complete_as_json() {
+    let files = Files::new(&valid(), &windows_computer("ntfs"));
+    let output = files.run("plan", &["--json"]);
+    assert_eq!(output.code, 0, "{}", output.stdout);
+    let plan = output.json();
+    assert_eq!(plan["plan_id"].as_str().unwrap().len(), 64);
+    assert_eq!(plan["erases_data"], true);
+    assert_eq!(plan["disks"][0]["partitions"][1]["label"], "Windows");
+    assert_eq!(plan["needs"][0]["provide_with"], "--i-understand-data-risk");
+    assert_eq!(plan["steps"][0]["id"], "preflight.check");
+    let again = files.run("plan", &["--json"]);
+    assert_eq!(output.stdout, again.stdout);
+}
+
+#[test]
+fn plan_shows_what_it_erases_to_people() {
+    let files = Files::new(&valid(), &windows_computer("ntfs"));
+    let mut output = files.run("plan", &[]);
+    assert_eq!(output.code, 0);
+    // The ID covers the tool's version, so it changes with each release.
+    output.stdout = output
+        .stdout
+        .lines()
+        .filter(|line| !line.starts_with("Plan ID: "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(output.stdout);
+}
+
+#[test]
+fn a_plan_for_an_invalid_config_has_the_problems() {
+    let files = Files::new(&json!({}), &computer(&[]));
+    let output = files.run("plan", &["--json"]);
+    assert_eq!(output.code, 2);
+    assert_eq!(output.json()["problems"][0]["path"], "distro.name");
+}
+
+#[test]
+fn explain_describes_an_option() {
+    let output = run(&["explain", "audio.server", "--json"]);
+    assert_eq!(output.code, 0);
+    assert_eq!(output.json()["path"], "audio.server");
+    let text = run(&["explain", "audio.server"]).stdout;
+    assert!(text.contains("pipewire"), "{text}");
+    assert!(text.starts_with("audio.server\n"), "{text}");
+}
+
+#[test]
+fn explain_says_what_cannot_change_later() {
+    let text = run(&["explain", "disk.filesystem"]).stdout;
+    assert!(text.contains("can't be changed after install"), "{text}");
+}
+
+#[test]
+fn explain_suggests_a_close_option() {
+    let output = run(&["explain", "audio.sever", "--json"]);
+    assert_eq!(output.code, 2);
+    let problem = &output.json()["problems"][0];
+    assert_eq!(problem["code"], "unknown_option");
+    assert!(problem["fix"].as_str().unwrap().contains("audio.server"));
+}
+
+#[test]
+fn catalog_search_finds_apps_for_a_distro() {
+    let output = run(&["catalog", "search", "firefox", "--json"]);
+    assert_eq!(output.code, 0);
+    let found = output.json();
+    let firefox = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "apps.catalog.firefox")
+        .unwrap()
+        .clone();
+    assert!(firefox["summary"].is_string());
+
+    let all = run(&["catalog", "list", "--json"]).json();
+    let alpine = run(&["catalog", "list", "--distro", "alpine", "--json"]).json();
+    assert!(alpine.as_array().unwrap().len() < all.as_array().unwrap().len());
+    assert!(
+        alpine
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["path"] != "init.systemd")
+    );
+}
+
+#[test]
+fn a_search_without_results_says_so() {
+    let output = run(&["catalog", "search", "qqqq"]);
+    assert_eq!(output.code, 0);
+    assert_eq!(output.stdout, "Nothing in the catalog matches \"qqqq\".\n");
+    let output = run(&["catalog", "search", "qqqq", "--json"]);
+    assert_eq!(output.json(), json!([]));
+}
+
+#[test]
+fn presets_can_be_listed_and_shown() {
+    let names = run(&["presets", "list", "--json"]).json();
+    assert!(names.as_array().unwrap().contains(&json!("fedora-kde")));
+    let preset = run(&["presets", "show", "fedora-kde"]);
+    assert_eq!(preset.json()["distro"]["name"], "fedora");
+    let unknown = run(&["presets", "show", "fedora-kd", "--json"]);
+    assert_eq!(unknown.code, 2);
+    assert_eq!(unknown.json()["problems"][0]["code"], "unknown_preset");
+}
+
+#[test]
+fn suggestions_are_only_made_for_typing_mistakes() {
+    let fix = |name| {
+        let problem = run(&["presets", "show", name, "--json"]).json()["problems"][0].clone();
+        assert!(problem["path"].is_null(), "{problem}");
+        problem["fix"].as_str().unwrap().to_owned()
+    };
+    assert!(fix("fedora-kd").contains("Did you mean \"fedora-kde\"?"));
+    assert!(!fix("nope").contains("Did you mean"));
+}
+
+#[test]
+fn help_is_plain_text() {
+    let text = run(&["catalog", "list"]).stdout + &run(&["explain", "audio.server"]).stdout;
+    assert!(!text.contains('`'), "{text}");
+}
+
+#[test]
+fn plan_names_the_packages_it_installs() {
+    let text = Files::new(&valid(), &computer(&[])).run("plan", &[]).stdout;
+    assert!(text.contains("linux-firmware"), "{text}");
+}
+
+/// Returns the first JSON example in a document, which people and agents copy.
+fn documented_config(document: &str) -> Value {
+    // Git may check files out with Windows line endings.
+    let document = document.replace('\r', "");
+    let (_, after) = document.split_once("```json\n").unwrap();
+    serde_json::from_str(after.split_once("```").unwrap().0).unwrap()
+}
+
+#[test]
+fn documented_config_is_valid() {
+    let mut hardware = computer(&[]);
+    hardware.disks[0].path = "/dev/nvme0n1".to_owned();
+    let config = documented_config(include_str!("../AGENTS.md"));
+    let output = Files::new(&config, &hardware).run("validate", &[]);
+    assert_eq!(output.code, 0, "{}", output.stdout);
+    assert!(!output.stdout.contains("Nobody can sign in"));
+}
+
+#[test]
+fn schema_is_printed() {
+    assert!(run(&["schema"]).json()["properties"]["distro"].is_object());
+}
+
+#[test]
+fn wrong_usage_is_json_when_asked_for() {
+    let output = run(&["validate", "--nope", "--json"]);
+    assert_eq!(output.code, 2);
+    assert_eq!(output.json()["problems"][0]["code"], "usage");
+    let output = run(&["validate", "--nope"]);
+    assert_eq!(output.code, 2);
+    assert_eq!(output.stdout, "");
+    assert!(output.stderr.contains("--nope"));
+}
+
+#[test]
+fn help_and_version_succeed() {
+    for args in [["--help"], ["--version"]] {
+        let output = run(&args);
+        assert_eq!(output.code, 0);
+        assert!(output.stdout.contains("tuxsculpt"));
+    }
+}
+
+#[test]
+fn an_unreadable_hardware_report_is_an_error() {
+    let files = Files::new(&valid(), &computer(&[]));
+    fs::write(files.path("hardware.json"), "{}").unwrap();
+    let output = files.run("validate", &["--json"]);
+    assert_eq!(output.code, 2);
+    assert_eq!(
+        output.json()["problems"][0]["code"],
+        "invalid_hardware_report"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn detect_needs_linux() {
+    let output = run(&["detect", "--json"]);
+    assert_eq!(output.code, 7);
+    assert_eq!(output.json()["problems"][0]["code"], "unsupported_host");
+}

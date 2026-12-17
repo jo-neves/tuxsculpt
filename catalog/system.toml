@@ -1,0 +1,331 @@
+# Base system: kernel, init, disks, boot, users and services.
+
+# --- Kernels: kernel.<source>.<variant> ---
+["kernel.official.default"]
+summary = "The distro's standard kernel."
+pick_if = "You're not sure. It's tested with everything else in the distro."
+install.arch = ["linux"]
+install.debian = ["linux-image-amd64"]
+install.ubuntu = ["linux-generic"]
+install.fedora = ["kernel"]
+install.alpine = ["linux-lts"]
+headers.arch = ["linux-headers"]
+headers.debian = ["linux-headers-amd64"]
+
+["kernel.official.lts"]
+summary = "A long-term support kernel. It changes less often."
+pick_if = "You want fewer surprises after updates, or use ZFS or out-of-tree drivers."
+install.arch = ["linux-lts"]
+install.alpine = ["linux-lts"]
+headers.arch = ["linux-lts-headers"]
+
+["kernel.official.zen"]
+summary = "A kernel tuned for desktop responsiveness."
+pick_if = "You want a snappier desktop or play games."
+install.arch = ["linux-zen"]
+headers.arch = ["linux-zen-headers"]
+
+["kernel.official.hardened"]
+summary = "A kernel with extra security protections. Some apps may run slower or not at all."
+pick_if = "Security matters more to you than speed."
+install.arch = ["linux-hardened"]
+headers.arch = ["linux-hardened-headers"]
+
+["kernel.official.virt"]
+summary = "A small kernel for virtual machines."
+pick_if = "You're installing in a virtual machine."
+install.alpine = ["linux-virt"]
+
+["kernel.official.hwe"]
+summary = "A newer kernel for an Ubuntu LTS release, for recent hardware."
+pick_if = "Your computer is newer than your Ubuntu LTS release."
+install.ubuntu = ["linux-generic-hwe-{release}"]
+
+["kernel.backports.default"]
+summary = "A newer kernel, rebuilt by Debian for its stable release."
+pick_if = "Debian's standard kernel doesn't support your hardware yet."
+install.debian = ["repo:debian-backports/linux-image-amd64"]
+headers.debian = ["repo:debian-backports/linux-headers-amd64"]
+
+["kernel.cachyos.default"]
+summary = "CachyOS's kernel, tuned for speed. It's unofficial."
+install.arch = ["repo:cachyos/linux-cachyos"]
+headers.arch = ["repo:cachyos/linux-cachyos-headers"]
+
+["kernel.xanmod.default"]
+summary = "A kernel tuned for desktops and games. It's unofficial."
+install.debian = ["repo:xanmod/linux-xanmod-x64v3"]
+install.ubuntu = ["repo:xanmod/linux-xanmod-x64v3"]
+# The kernel package brings its headers. Naming it again keeps that explicit.
+headers.debian = ["repo:xanmod/linux-xanmod-x64v3"]
+
+["kernel.liquorix.default"]
+summary = "A kernel tuned for desktops and audio work. It's unofficial."
+install.debian = ["repo:liquorix/linux-image-liquorix-amd64"]
+install.ubuntu = ["repo:liquorix/linux-image-liquorix-amd64"]
+headers.debian = ["repo:liquorix/linux-headers-liquorix-amd64"]
+
+["kernel.kernel-vanilla.default"]
+summary = "Unmodified kernels built for Fedora. They're unofficial."
+install.fedora = ["repo:kernel-vanilla/kernel"]
+
+["kernel.mainline.default"]
+summary = "Unmodified kernels built by Ubuntu for testing. They get no security updates."
+keeps_old_versions = true
+install.ubuntu = ["release:https://kernel.ubuntu.com/mainline/"]
+
+# --- Init systems ---
+["init.systemd"]
+details = "The default on Arch, Debian, Ubuntu and Fedora. Alpine doesn't support it."
+pick_if = "You're not sure, and you aren't using Alpine."
+install.arch = ["systemd"]
+install.debian = ["systemd-sysv"]
+install.ubuntu = ["systemd-sysv"]
+install.fedora = ["systemd"]
+
+["init.openrc"]
+details = "Some features need systemd and won't work: systemd-boot, TPM2 unlock, systemd-networkd and systemd-homed."
+pick_if = "You use Alpine, or you want to avoid systemd."
+install.arch = ["repo:artix/openrc"]
+install.debian = ["openrc", "sysvinit-core"]
+install.alpine = ["openrc"]
+
+["init.runit"]
+details = "Experimental. Some features need systemd and won't work."
+install.arch = ["repo:artix/runit"]
+install.debian = ["runit-init"]
+install.alpine = ["runit"]
+
+["init.s6"]
+details = "Experimental. Some features need systemd and won't work."
+install.arch = ["repo:artix/s6"]
+install.alpine = ["s6-linux-init", "s6-rc"]
+
+["init.dinit"]
+details = "Experimental. Some features need systemd and won't work."
+install.arch = ["repo:artix/dinit"]
+
+["system_libs.extra.openssl"]
+summary = "OpenSSL, used by many programs for secure connections."
+install.any = ["openssl"]
+
+# --- Disks ---
+["disk.filesystem.ext4"]
+details = "The most widely used Linux filesystem. It has no built-in snapshots."
+pick_if = "You want the simplest, most proven option."
+install.any = ["e2fsprogs"]
+
+["disk.filesystem.btrfs"]
+details = "Supports snapshots, so you can go back after a bad update. Also compresses data and checks it for damage."
+pick_if = "You want to undo system changes with snapshots."
+install.any = ["btrfs-progs"]
+
+["disk.filesystem.xfs"]
+details = "Fast with large files. A partition can grow but not shrink."
+pick_if = "You run a server with large files."
+install.any = ["xfsprogs"]
+
+["disk.filesystem.f2fs"]
+details = "Designed for flash storage."
+pick_if = "You're installing to an SD card or eMMC storage."
+install.any = ["f2fs-tools"]
+
+["disk.filesystem.zfs"]
+details = "Snapshots, checksums and its own RAID. Its kernel module isn't part of Linux, so a kernel update can break it."
+pick_if = "You already know ZFS and want its features."
+install.arch = ["aur:zfs-dkms"]
+install.debian = ["repo:debian-contrib/zfs-dkms", "repo:debian-contrib/zfsutils-linux", "repo:debian-contrib/zfs-initramfs"]
+install.ubuntu = ["zfsutils-linux", "zfs-initramfs"]
+install.alpine = ["zfs", "zfs-lts"]
+builds_modules = ["arch", "debian"]
+
+["disk.filesystem.vfat"]
+install.any = ["dosfstools"]
+
+["disk.lvm"]
+details = "Lets you resize and move volumes later. Btrfs and ZFS already do this themselves."
+install.any = ["lvm2"]
+
+["disk.raid.backend.mdadm"]
+details = "Works with every filesystem."
+install.any = ["mdadm"]
+
+["disk.swap.type.zram"]
+details = "Keeps less-used memory compressed instead of writing it to disk. It can't be used for hibernation."
+pick_if = "You want swap without using disk space."
+install.arch = ["zram-generator"]
+install.debian = ["systemd-zram-generator"]
+install.ubuntu = ["systemd-zram-generator"]
+install.fedora = ["zram-generator"]
+install.alpine = ["zram-init"]
+
+["encryption.luks"]
+details = "Everything on the disk is unreadable without your passphrase or key. If you lose them all, your data can't be recovered."
+pick_if = "Your computer could be lost or stolen."
+install.any = ["cryptsetup"]
+
+["encryption.unlock.tpm2"]
+details = "The disk unlocks by itself on this computer, as long as its startup files haven't changed. Keep a passphrase as a backup."
+pick_if = "You want encryption without typing a passphrase each time."
+install.arch = ["tpm2-tss"]
+install.debian = ["tpm2-tools", "systemd-cryptsetup"]
+install.ubuntu = ["tpm2-tss", "systemd-cryptsetup"]
+install.fedora = ["tpm2-tss"]
+
+["encryption.unlock.fido2"]
+details = "Plug in your security key to unlock the disk. Keep a passphrase as a backup."
+install.arch = ["libfido2"]
+install.debian = ["libfido2-1", "systemd-cryptsetup"]
+install.ubuntu = ["libfido2-1", "systemd-cryptsetup"]
+install.fedora = ["libfido2"]
+
+["encryption.home.fscrypt"]
+install.arch = ["fscrypt"]
+install.debian = ["fscrypt", "libpam-fscrypt"]
+install.ubuntu = ["fscrypt", "libpam-fscrypt"]
+install.fedora = ["fscrypt"]
+install.alpine = ["fscrypt"]
+
+["encryption.home.systemd-homed"]
+install.arch = ["systemd"]
+install.debian = ["systemd-homed"]
+install.ubuntu = ["systemd-homed"]
+install.fedora = ["systemd"]
+
+# --- Boot ---
+["boot.loader.grub"]
+details = "Works with UEFI, BIOS, encrypted /boot, Windows dual-boot and every init system."
+pick_if = "You're not sure, or you need BIOS or an encrypted /boot."
+install.arch = ["grub", "efibootmgr"]
+install.debian = ["grub2-common", "grub-efi-amd64", "efibootmgr"]
+install.ubuntu = ["grub2-common", "grub-efi-amd64", "efibootmgr"]
+install.fedora = ["grub2-common", "grub2-efi-x64", "efibootmgr"]
+install.alpine = ["grub", "grub-efi", "efibootmgr"]
+
+["boot.loader.systemd-boot"]
+details = "Needs UEFI and systemd. It can't read an encrypted /boot."
+pick_if = "You use UEFI and systemd, and want a simple boot menu."
+install.arch = ["systemd"]
+install.debian = ["systemd-boot"]
+install.ubuntu = ["systemd-boot"]
+install.fedora = ["systemd-boot-unsigned"]
+unsupported.alpine = "systemd-boot needs systemd, which Alpine doesn't have."
+
+["boot.loader.limine"]
+details = "Works with UEFI and BIOS, and can start Windows. It can't read encrypted disks, so /boot stays unencrypted."
+pick_if = "You want a small, modern bootloader for dual-boot or btrfs snapshots."
+install.arch = ["limine", "efibootmgr"]
+install.debian = ["release:https://github.com/limine-bootloader/limine", "efibootmgr"]
+install.ubuntu = ["release:https://github.com/limine-bootloader/limine", "efibootmgr"]
+install.fedora = ["release:https://github.com/limine-bootloader/limine", "efibootmgr"]
+install.alpine = ["limine", "efibootmgr"]
+
+["boot.loader.refind"]
+details = "Needs UEFI. Finds other systems by itself and shows them as icons."
+pick_if = "You start several systems, or use an Intel Mac."
+install.arch = ["refind", "efibootmgr"]
+install.debian = ["refind", "efibootmgr"]
+install.ubuntu = ["refind", "efibootmgr"]
+install.fedora = ["rEFInd", "efibootmgr"]
+
+["boot.loader.efi-stub"]
+details = "Needs UEFI. There's no boot menu, so it's harder to recover from a kernel that doesn't start."
+pick_if = "You only start one system and know your firmware well."
+install.any = ["efibootmgr"]
+
+["boot.secure_boot.sbctl"]
+details = "Creates your own signing keys and adds them to the firmware. You turn on Secure Boot's setup mode first."
+install.arch = ["sbctl"]
+install.debian = ["release:https://github.com/Foxboron/sbctl"]
+install.ubuntu = ["release:https://github.com/Foxboron/sbctl"]
+install.fedora = ["release:https://github.com/Foxboron/sbctl"]
+install.alpine = ["sbctl"]
+
+["boot.secure_boot.shim"]
+details = "Uses the startup files your distro already signed. Nothing to change in the firmware."
+pick_if = "You want Secure Boot with the least effort."
+install.debian = ["shim-signed"]
+install.ubuntu = ["shim-signed"]
+install.fedora = ["shim-x64"]
+
+["boot.splash"]
+install.any = ["plymouth"]
+
+["snapshots.tool.snapper"]
+details = "Takes btrfs snapshots automatically, including before and after updates."
+install.arch = ["snapper"]
+install.debian = ["snapper"]
+install.ubuntu = ["snapper"]
+install.fedora = ["snapper"]
+
+["snapshots.tool.timeshift"]
+details = "Works with btrfs snapshots, or with file copies on other filesystems."
+pick_if = "You want a simple app to restore your system."
+install.arch = ["timeshift"]
+install.debian = ["timeshift"]
+install.ubuntu = ["timeshift"]
+install.fedora = ["timeshift"]
+
+# --- Users, services and dotfiles ---
+["users.privilege_tool.sudo"]
+pick_if = "You're not sure."
+install.any = ["sudo"]
+
+["users.privilege_tool.doas"]
+details = "A smaller alternative to sudo. Some scripts expect sudo."
+install.arch = ["opendoas"]
+install.debian = ["opendoas"]
+install.ubuntu = ["opendoas"]
+install.fedora = ["opendoas"]
+install.alpine = ["doas"]
+
+["users.accounts.login_shell.bash"]
+pick_if = "You're not sure. Most guides assume it."
+install.any = ["bash"]
+
+["users.accounts.login_shell.zsh"]
+details = "Similar to Bash, with better completion."
+install.any = ["zsh"]
+
+["users.accounts.login_shell.fish"]
+details = "Suggestions and highlighting work without setup. Bash scripts still run, but its own syntax is different."
+install.any = ["fish"]
+
+["users.accounts.login_shell.nushell"]
+details = "Treats output as tables of data. Its syntax is very different from Bash."
+install.arch = ["nushell"]
+install.fedora = ["nushell"]
+install.alpine = ["nushell"]
+
+["services.cloud_init"]
+details = "Reads settings such as the hostname, users and SSH keys from your cloud provider on first start."
+install.any = ["cloud-init"]
+services.any = ["cloud-init"]
+
+["dotfiles.method.stow"]
+details = "The repository has 1 folder per app, and stow links the files into your home folder."
+install.any = ["stow", "git"]
+
+["dotfiles.method.chezmoi"]
+details = "Supports templates and secrets, so 1 repository can work on several computers."
+install.arch = ["chezmoi", "git"]
+install.debian = ["script:https://get.chezmoi.io", "git"]
+install.ubuntu = ["script:https://get.chezmoi.io", "git"]
+install.fedora = ["chezmoi", "git"]
+install.alpine = ["chezmoi", "git"]
+
+["dotfiles.method.yadm"]
+install.arch = ["yadm", "git"]
+install.debian = ["yadm", "git"]
+install.ubuntu = ["yadm", "git"]
+install.fedora = ["release:https://github.com/yadm-dev/yadm", "git"]
+install.alpine = ["yadm", "git"]
+
+["dotfiles.method.auto"]
+install.any = ["git"]
+["dotfiles.method.bare"]
+install.any = ["git"]
+["dotfiles.method.copy"]
+install.any = ["git"]
+["dotfiles.method.script"]
+install.any = ["git"]

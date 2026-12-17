@@ -1,0 +1,99 @@
+# Package repos that aren't on by default.
+# "official" repos belong to the distro. "vendor" repos belong to the company that makes the app, so
+# choosing the app is enough. "community" repos must be listed in
+# "package_management.third_party_repos".
+
+[multilib]
+name = "Arch multilib (32-bit packages)"
+owner = "official"
+homepage = "https://wiki.archlinux.org/title/Official_repositories"
+
+[debian-contrib]
+name = "Debian contrib"
+owner = "official"
+homepage = "https://www.debian.org/doc/debian-policy/ch-archive.html"
+
+[debian-non-free]
+name = "Debian non-free"
+owner = "official"
+homepage = "https://www.debian.org/doc/debian-policy/ch-archive.html"
+
+[debian-non-free-firmware]
+name = "Debian non-free firmware"
+owner = "official"
+homepage = "https://www.debian.org/doc/debian-policy/ch-archive.html"
+
+[debian-backports]
+name = "Debian backports"
+owner = "official"
+homepage = "https://backports.debian.org"
+
+[docker]
+name = "Docker"
+owner = "vendor"
+homepage = "https://docs.docker.com/engine/install/"
+
+[google-chrome]
+name = "Google Chrome"
+owner = "vendor"
+homepage = "https://www.google.com/linuxrepositories/"
+
+[brave]
+name = "Brave"
+owner = "vendor"
+homepage = "https://brave.com/linux/"
+
+[vscode]
+name = "Visual Studio Code"
+owner = "vendor"
+homepage = "https://code.visualstudio.com/docs/setup/linux"
+
+[1password]
+name = "1Password"
+owner = "vendor"
+homepage = "https://support.1password.com/install-linux/"
+
+[signal]
+name = "Signal"
+owner = "vendor"
+homepage = "https://signal.org/download/linux/"
+
+[mise]
+name = "mise"
+owner = "vendor"
+homepage = "https://mise.jdx.dev"
+
+[rpmfusion]
+name = "RPM Fusion"
+owner = "community"
+homepage = "https://rpmfusion.org"
+
+[cachyos]
+name = "CachyOS"
+owner = "community"
+homepage = "https://cachyos.org"
+
+[xanmod]
+name = "XanMod"
+owner = "community"
+homepage = "https://xanmod.org"
+
+[liquorix]
+name = "Liquorix"
+owner = "community"
+homepage = "https://liquorix.net"
+
+[kernel-vanilla]
+name = "Fedora kernel-vanilla (COPR)"
+owner = "community"
+homepage = "https://fedoraproject.org/wiki/Kernel_Vanilla_Repositories"
+
+[artix]
+name = "Artix Linux"
+owner = "community"
+homepage = "https://artixlinux.org"
+
+[linux-surface]
+name = "linux-surface"
+owner = "community"
+homepage = "https://github.com/linux-surface/linux-surface"

@@ -1,0 +1,336 @@
+# End-user software: apps.catalog.<id>.
+
+# --- Browsers ---
+["apps.catalog.firefox"]
+category = "Browsers"
+summary = "Mozilla's open-source browser."
+pick_if = "You want an open-source browser with strong privacy settings."
+install.any = ["firefox"]
+install.debian = ["firefox-esr"]
+
+["apps.catalog.chrome"]
+category = "Browsers"
+summary = "Google's browser."
+install.arch = ["aur:google-chrome"]
+install.debian = ["repo:google-chrome/google-chrome-stable"]
+install.ubuntu = ["repo:google-chrome/google-chrome-stable"]
+install.fedora = ["repo:google-chrome/google-chrome-stable"]
+install.alpine = ["flatpak:com.google.Chrome"]
+
+["apps.catalog.chromium"]
+category = "Browsers"
+summary = "The open-source browser Chrome is built from."
+install.any = ["chromium"]
+install.ubuntu = ["snap:chromium"]
+
+["apps.catalog.brave"]
+category = "Browsers"
+summary = "A Chromium browser with built-in ad blocking."
+install.arch = ["aur:brave-bin"]
+install.debian = ["repo:brave/brave-browser"]
+install.ubuntu = ["repo:brave/brave-browser"]
+install.fedora = ["repo:brave/brave-browser"]
+install.alpine = ["flatpak:com.brave.Browser"]
+
+["apps.catalog.torbrowser"]
+category = "Browsers"
+summary = "Browses the web through Tor."
+pick_if = "You want to hide which sites you visit."
+install.any = ["torbrowser-launcher"]
+install.debian = ["repo:debian-contrib/torbrowser-launcher"]
+install.alpine = ["flatpak:org.torproject.torbrowser-launcher"]
+
+# --- Office and notes ---
+["apps.catalog.libreoffice"]
+category = "Office and notes"
+summary = "Documents, spreadsheets and presentations."
+install.any = ["libreoffice"]
+install.arch = ["libreoffice-fresh"]
+
+["apps.catalog.onlyoffice"]
+category = "Office and notes"
+summary = "An office suite that stays close to Microsoft Office files."
+install.any = ["flatpak:org.onlyoffice.desktopeditors"]
+
+["apps.catalog.obsidian"]
+category = "Office and notes"
+summary = "Notes stored as Markdown files on your computer."
+install.any = ["flatpak:md.obsidian.Obsidian"]
+install.arch = ["obsidian"]
+
+["apps.catalog.okular"]
+category = "Documents and PDF"
+summary = "Reads and annotates PDFs and e-books."
+install.any = ["okular"]
+
+# --- Graphics and media ---
+["apps.catalog.gimp"]
+category = "Graphics"
+summary = "Edits photos and images."
+install.any = ["gimp"]
+
+["apps.catalog.inkscape"]
+category = "Graphics"
+summary = "Draws vector graphics, such as logos and icons."
+install.any = ["inkscape"]
+
+["apps.catalog.vlc"]
+category = "Media"
+summary = "Plays almost any video or audio file."
+install.any = ["vlc"]
+
+["apps.catalog.mpv"]
+category = "Media"
+summary = "A minimal video player you control from the keyboard."
+install.any = ["mpv"]
+
+["apps.catalog.obs-studio"]
+category = "Media"
+summary = "Records and streams your screen."
+install.any = ["obs-studio"]
+
+# --- Communication and security ---
+["apps.catalog.signal"]
+category = "Communication and security"
+summary = "Private messages and calls. Needs Signal on your phone."
+install.arch = ["signal-desktop"]
+install.debian = ["repo:signal/signal-desktop"]
+install.ubuntu = ["repo:signal/signal-desktop"]
+install.fedora = ["flatpak:org.signal.Signal"]
+install.alpine = ["flatpak:org.signal.Signal"]
+
+["apps.catalog.bitwarden"]
+category = "Communication and security"
+summary = "An open-source password manager."
+install.any = ["flatpak:com.bitwarden.desktop"]
+install.arch = ["bitwarden"]
+
+["apps.catalog.1password"]
+category = "Communication and security"
+summary = "A password manager. Needs a paid account."
+install.arch = ["aur:1password"]
+install.debian = ["repo:1password/1password"]
+install.ubuntu = ["repo:1password/1password"]
+install.fedora = ["repo:1password/1password"]
+install.alpine = ["flatpak:com.onepassword.OnePassword"]
+
+# --- Editors ---
+["apps.catalog.vscode"]
+category = "Editors and IDEs"
+summary = "Microsoft's code editor, with a large extension store."
+pick_if = "You're not sure. It works for almost every language."
+install.arch = ["aur:visual-studio-code-bin"]
+install.debian = ["repo:vscode/code"]
+install.ubuntu = ["repo:vscode/code"]
+install.fedora = ["repo:vscode/code"]
+install.alpine = ["flatpak:com.visualstudio.code"]
+
+["apps.catalog.zed"]
+category = "Editors and IDEs"
+summary = "A fast code editor with built-in collaboration."
+install.arch = ["zed"]
+install.any = ["flatpak:dev.zed.Zed"]
+
+["apps.catalog.neovim"]
+category = "Editors and IDEs"
+summary = "A terminal text editor based on Vim."
+install.any = ["neovim"]
+
+["apps.catalog.neovide"]
+category = "Editors and IDEs"
+summary = "Shows Neovim in its own window, with animations."
+requires = ["apps.catalog.neovim"]
+install.arch = ["neovide"]
+install.alpine = ["neovide"]
+install.any = ["flatpak:dev.neovide.neovide"]
+
+["apps.catalog.lazyvim"]
+category = "Neovim distributions"
+summary = "A ready-made Neovim setup that's easy to extend."
+pick_if = "You want a complete Neovim setup you can still change."
+requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
+install.any = ["ripgrep", "gcc", "git:https://github.com/LazyVim/starter"]
+
+["apps.catalog.nvchad"]
+category = "Neovim distributions"
+summary = "A ready-made Neovim setup focused on speed and looks."
+requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
+install.any = ["ripgrep", "gcc", "git:https://github.com/NvChad/starter"]
+
+["apps.catalog.astronvim"]
+category = "Neovim distributions"
+summary = "A ready-made Neovim setup with many built-in features."
+requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
+install.any = ["ripgrep", "gcc", "git:https://github.com/AstroNvim/template"]
+
+["apps.catalog.lunarvim"]
+category = "Neovim distributions"
+summary = "A ready-made Neovim setup."
+warning = "LunarVim has had no updates since June 2025. LazyVim, NvChad and AstroNvim are maintained."
+requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
+install.any = ["ripgrep", "gcc", "git:https://github.com/LunarVim/LunarVim"]
+
+# --- Terminals ---
+["apps.catalog.wezterm"]
+category = "Terminals"
+summary = "A terminal you set up with Lua, with tabs and split panes."
+install.arch = ["wezterm"]
+install.alpine = ["wezterm"]
+install.any = ["flatpak:org.wezfurlong.wezterm"]
+
+["apps.catalog.alacritty"]
+category = "Terminals"
+summary = "A fast, minimal terminal. It has no tabs."
+install.any = ["alacritty"]
+
+["apps.catalog.ghostty"]
+category = "Terminals"
+summary = "A fast terminal with tabs, split panes and good defaults."
+pick_if = "You want a modern terminal that needs little setup."
+install.arch = ["ghostty"]
+install.ubuntu = ["ghostty"]
+
+["apps.catalog.kitty"]
+category = "Terminals"
+summary = "A fast terminal that can show images."
+install.any = ["kitty"]
+
+["apps.catalog.rio"]
+category = "Terminals"
+summary = "A terminal written in Rust that draws on the GPU."
+install.arch = ["rio"]
+
+# --- Terminal tools ---
+["apps.catalog.yazi"]
+category = "Terminal tools"
+summary = "A file manager for the terminal."
+install.arch = ["yazi"]
+install.alpine = ["yazi"]
+install.debian = ["release:https://github.com/sxyazi/yazi"]
+install.ubuntu = ["release:https://github.com/sxyazi/yazi"]
+install.fedora = ["release:https://github.com/sxyazi/yazi"]
+
+["apps.catalog.lazygit"]
+category = "Terminal tools"
+summary = "A visual way to use Git in the terminal."
+requires = ["apps.catalog.git"]
+install.any = ["lazygit"]
+install.fedora = ["release:https://github.com/jesseduffield/lazygit"]
+
+["apps.catalog.lazydocker"]
+category = "Terminal tools"
+summary = "A visual way to manage Docker in the terminal."
+requires = ["apps.catalog.docker"]
+install.arch = ["lazydocker"]
+install.alpine = ["lazydocker"]
+install.debian = ["release:https://github.com/jesseduffield/lazydocker"]
+install.ubuntu = ["release:https://github.com/jesseduffield/lazydocker"]
+install.fedora = ["release:https://github.com/jesseduffield/lazydocker"]
+
+["apps.catalog.tmux"]
+category = "Terminal tools"
+summary = "Splits a terminal and keeps sessions running after you disconnect."
+install.any = ["tmux"]
+
+["apps.catalog.zellij"]
+category = "Terminal tools"
+summary = "Like tmux, with on-screen hints for its keys."
+install.arch = ["zellij"]
+install.alpine = ["zellij"]
+install.debian = ["release:https://github.com/zellij-org/zellij"]
+install.ubuntu = ["release:https://github.com/zellij-org/zellij"]
+install.fedora = ["release:https://github.com/zellij-org/zellij"]
+
+["apps.catalog.btop"]
+category = "Terminal tools"
+summary = "Shows processor, memory, disk and network use."
+install.any = ["btop"]
+
+# --- Git ---
+["apps.catalog.git"]
+category = "Git"
+summary = "Tracks changes to code and other files."
+install.any = ["git"]
+
+["apps.catalog.git-lfs"]
+category = "Git"
+summary = "Stores large files outside a Git repository."
+requires = ["apps.catalog.git"]
+install.any = ["git-lfs"]
+
+["apps.catalog.gh"]
+category = "Git"
+summary = "GitHub from the terminal."
+requires = ["apps.catalog.git"]
+install.any = ["gh"]
+install.arch = ["github-cli"]
+install.alpine = ["github-cli"]
+
+["apps.catalog.glab"]
+category = "Git"
+summary = "GitLab from the terminal."
+requires = ["apps.catalog.git"]
+install.any = ["glab"]
+
+["apps.catalog.delta"]
+category = "Git"
+summary = "Shows Git changes with colors and line numbers."
+requires = ["apps.catalog.git"]
+install.any = ["git-delta"]
+install.alpine = ["delta"]
+
+# --- Containers ---
+["apps.catalog.docker"]
+category = "Containers"
+summary = "Runs apps in containers."
+warning = "Users in the \"docker\" group can get full control of the computer."
+install.arch = ["docker"]
+install.alpine = ["docker"]
+install.any = ["repo:docker/docker-ce", "repo:docker/docker-ce-cli", "repo:docker/containerd.io"]
+services.any = ["docker"]
+
+["apps.catalog.docker-compose"]
+category = "Containers"
+summary = "Starts several containers from 1 file."
+requires = ["apps.catalog.docker"]
+install.arch = ["docker-compose"]
+install.alpine = ["docker-cli-compose"]
+install.any = ["repo:docker/docker-compose-plugin"]
+
+["apps.catalog.docker-desktop"]
+category = "Containers"
+summary = "Docker with a graphical app. Larger companies need a paid plan."
+install.arch = ["aur:docker-desktop"]
+install.debian = ["release:https://docs.docker.com/desktop/setup/install/linux/debian/"]
+install.ubuntu = ["release:https://docs.docker.com/desktop/setup/install/linux/ubuntu/"]
+install.fedora = ["release:https://docs.docker.com/desktop/setup/install/linux/fedora/"]
+unsupported.alpine = "Docker Desktop doesn't support Alpine. Use \"docker\" instead."
+
+["apps.catalog.podman"]
+category = "Containers"
+summary = "Runs containers without a background service or root access."
+pick_if = "You want containers without Docker's root access."
+install.any = ["podman"]
+
+# --- AI coding agents ---
+["apps.catalog.opencode"]
+category = "AI coding agents"
+summary = "An open-source coding agent that works with many AI models."
+install.any = ["script:https://opencode.ai/install"]
+install.arch = ["opencode"]
+
+["apps.catalog.claude-code"]
+category = "AI coding agents"
+summary = "Anthropic's coding agent. Needs an account."
+install.any = ["script:https://claude.ai/install.sh"]
+
+["apps.catalog.codex"]
+category = "AI coding agents"
+summary = "OpenAI's coding agent. Needs an account."
+install.any = ["npm:@openai/codex"]
+requires = ["dev_envs.envs.node"]
+
+["apps.catalog.grok-cli"]
+category = "AI coding agents"
+summary = "xAI's coding agent. Needs an account."
+install.any = ["script:https://x.ai/cli/install.sh"]

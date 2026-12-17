@@ -39,9 +39,32 @@ pub enum DistroName {
     Alpine,
 }
 
+impl DistroName {
+    /// Every supported distro.
+    pub const ALL: [Self; 5] = [
+        Self::Arch,
+        Self::Debian,
+        Self::Ubuntu,
+        Self::Fedora,
+        Self::Alpine,
+    ];
+}
+
+impl std::fmt::Display for DistroName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Arch => "Arch",
+            Self::Debian => "Debian",
+            Self::Ubuntu => "Ubuntu",
+            Self::Fedora => "Fedora",
+            Self::Alpine => "Alpine",
+        })
+    }
+}
+
 /// The kernel. `build` selects which other fields are allowed.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = kernel_rules)]
 pub struct Kernel {
@@ -173,7 +196,7 @@ pub enum Libc {
 
 /// How the computer starts.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Boot {
     /// The bootloader. GRUB unless you or a preset choose another.

@@ -1,0 +1,351 @@
+//! Results as text for people.
+
+use std::fmt::Write as _;
+
+use crate::{
+    catalog::Explanation,
+    detect::{Disk, Hardware},
+    diagnostic::{Diagnostic, Severity},
+    plan::{Action, AffectedDisk, CodeKind, Need, PartitionFate, Plan, RunsCode},
+    text::{count, size},
+};
+
+// Writing to a string can't fail, so the results of `write!` are ignored below.
+
+pub(super) fn problems(problems: &[Diagnostic]) -> String {
+    problems.iter().fold(String::new(), |mut text, problem| {
+        let kind = match problem.severity {
+            Severity::Error => "Error",
+            Severity::Warning => "Warning",
+        };
+        let place = [problem.file.as_deref(), problem.path.as_deref()];
+        let place: Vec<_> = place.into_iter().flatten().collect();
+        let place = if place.is_empty() {
+            String::new()
+        } else {
+            format!(" in {}", place.join(", "))
+        };
+        let _ = writeln!(text, "{kind}{place}: {}", problem.message);
+        if let Some(fix) = &problem.fix {
+            let _ = writeln!(text, "  {fix}");
+        }
+        text
+    })
+}
+
+pub(super) fn validation(is_valid: bool, found: &[Diagnostic], code: &[RunsCode]) -> String {
+    let mut text = problems(found);
+    if !found.is_empty() {
+        text.push('\n');
+    }
+    if !code.is_empty() {
+        text.push_str(&runs_code(code));
+        text.push('\n');
+    }
+    let errors = found.iter().filter(|problem| problem.is_error()).count();
+    let warnings = found.len() - errors;
+    let _ = match (is_valid, warnings) {
+        (true, 0) => writeln!(text, "The config is valid."),
+        (true, _) => writeln!(
+            text,
+            "The config is valid, with {}.",
+            count(warnings, "warning")
+        ),
+        (false, _) => writeln!(text, "The config has {}.", count(errors, "error")),
+    };
+    text
+}
+
+pub(super) fn plan(plan: &Plan) -> String {
+    let mut text = String::new();
+    if !plan.warnings.is_empty() {
+        let _ = writeln!(text, "{}", problems(&plan.warnings));
+    }
+    if !plan.disks.is_empty() {
+        text.push_str("Disks it changes:\n");
+        for disk in &plan.disks {
+            affected_disk(&mut text, disk);
+        }
+        text.push('\n');
+    }
+    text.push_str("Steps:\n");
+    for (index, step) in plan.steps.iter().enumerate() {
+        let mark = if step.destroys_data {
+            " (changes existing data)"
+        } else {
+            ""
+        };
+        let _ = writeln!(text, "{:>4}. {}{mark}", index + 1, step.description);
+        if let Action::InstallPackages { packages, .. } = &step.action {
+            let _ = writeln!(text, "      {}", packages.join(" "));
+        }
+    }
+    text.push('\n');
+    if !plan.runs_code.is_empty() {
+        let _ = writeln!(text, "{}", runs_code(&plan.runs_code));
+    }
+    if !plan.needs.is_empty() {
+        text.push_str("What it needs from you:\n");
+        for need in &plan.needs {
+            let _ = writeln!(text, "  {}", need_line(need));
+        }
+        text.push('\n');
+    }
+    let _ = writeln!(text, "Plan ID: {}", plan.plan_id);
+    text.push_str("Nothing has been changed.\n");
+    text
+}
+
+fn affected_disk(text: &mut String, disk: &AffectedDisk) {
+    let details = [
+        disk.model.clone(),
+        Some(size(disk.size_bytes)),
+        disk.serial
+            .as_ref()
+            .map(|serial| format!("serial {serial}")),
+    ];
+    let details: Vec<_> = details.into_iter().flatten().collect();
+    let _ = writeln!(text, "  {} ({})", disk.path, details.join(", "));
+    let _ = match &disk.filesystem {
+        Some(filesystem) => writeln!(text, "    Erase  the {filesystem} filesystem on it"),
+        None if disk.partitions.is_empty() => writeln!(text, "    No partitions."),
+        None => Ok(()),
+    };
+    for partition in &disk.partitions {
+        let fate = match partition.fate {
+            PartitionFate::Erase => "Erase ",
+            PartitionFate::Keep => "Keep  ",
+            PartitionFate::Shrink => "Shrink",
+        };
+        let label = partition.label.as_ref().map(|label| format!("\"{label}\""));
+        let used = partition
+            .used_bytes
+            .map(|bytes| format!("{} used", size(bytes)));
+        let details = [
+            Some(size(partition.size_bytes)),
+            partition.filesystem.clone(),
+            label,
+            used,
+        ];
+        let details: Vec<_> = details.into_iter().flatten().collect();
+        let _ = writeln!(
+            text,
+            "    {fate} {} ({})",
+            partition.path,
+            details.join(", ")
+        );
+    }
+}
+
+fn runs_code(code: &[RunsCode]) -> String {
+    let mut text = "This config runs code from outside the distro:\n".to_owned();
+    for code in code {
+        let kind = match code.kind {
+            CodeKind::Script => "Script",
+            CodeKind::DotfilesScript => "Dotfiles",
+            CodeKind::KernelPatch => "Kernel patch",
+            CodeKind::ThirdPartyRepo => "Package repo",
+            CodeKind::AurPackage => "AUR package",
+            CodeKind::InstallScript => "Install script",
+            CodeKind::NpmPackage => "npm package",
+            CodeKind::Download => "Download",
+            CodeKind::Repository => "Git repository",
+            CodeKind::CustomPackage => "Package not in the catalog",
+        };
+        let _ = writeln!(text, "  {kind}: {} (as {})", code.source, code.user);
+    }
+    text
+}
+
+fn need_line(need: &Need) -> String {
+    match (&need.provide_with, &need.path) {
+        (Some(with), _) => format!("{with}: {}", need.reason),
+        (None, Some(path)) => format!(
+            "{path}: {} Name a secret for it in the config.",
+            need.reason
+        ),
+        (None, None) => need.reason.clone(),
+    }
+}
+
+pub(super) fn explanation(help: &Explanation) -> String {
+    let mut text = format!("{}\n{}\n", help.path, help.summary);
+    if let Some(details) = &help.details {
+        let _ = writeln!(text, "{details}");
+    }
+    if let Some(pick_if) = &help.pick_if {
+        let _ = writeln!(text, "\nWhen to pick it: {pick_if}");
+    }
+    if let Some(warning) = &help.warning {
+        let _ = writeln!(text, "\nWarning: {warning}");
+    }
+    if help.fixed_after_install {
+        text.push_str("\nWarning: This can't be changed after install.\n");
+    }
+    if help.risky_to_change {
+        text.push_str("\nWarning: Changing this later is risky. The system may not start.\n");
+    }
+    if let Some(distros) = &help.distros {
+        let names: Vec<_> = distros.iter().map(ToString::to_string).collect();
+        let _ = writeln!(text, "\nAvailable on: {}", names.join(", "));
+    }
+    if !help.values.is_empty() {
+        text.push_str("\nValues:\n");
+        let rows = help
+            .values
+            .iter()
+            .map(|value| (value.value.as_str(), value.summary.as_str()));
+        text.push_str(&table(&rows.collect::<Vec<_>>()));
+    }
+    text
+}
+
+pub(super) fn catalog(entries: &[Explanation]) -> String {
+    let rows = entries
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.summary.as_str()));
+    table(&rows.collect::<Vec<_>>())
+}
+
+/// Writes names and descriptions in 2 columns.
+fn table(rows: &[(&str, &str)]) -> String {
+    let width = rows
+        .iter()
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or_default();
+    rows.iter()
+        .fold(String::new(), |mut text, (name, summary)| {
+            let line = format!("  {name:width$}  {summary}");
+            let _ = writeln!(text, "{}", line.trim_end());
+            text
+        })
+}
+
+pub(super) fn hardware(hardware: &Hardware) -> String {
+    let mut text = String::new();
+    let mut line = |name: &str, value: &str| {
+        let _ = writeln!(text, "{name}: {value}");
+    };
+    let yes_or_no = |value| if value { "yes" } else { "no" };
+    if let Some(product) = &hardware.product {
+        line("Computer", product);
+    }
+    if let Some(virtual_machine) = &hardware.virtual_machine {
+        line("Virtual machine", virtual_machine);
+    }
+    let cpu = &hardware.cpu;
+    line(
+        "Processor",
+        &format!("{}, {}", cpu.architecture, count(cpu.threads, "thread")),
+    );
+    if let Some(memory) = hardware.memory_bytes {
+        line("Memory", &size(memory));
+    }
+    line(
+        "Firmware",
+        &format!("{:?}", hardware.firmware).to_uppercase(),
+    );
+    if let Some(secure_boot) = hardware.secure_boot {
+        line("Secure Boot", yes_or_no(secure_boot));
+    }
+    line("TPM2 chip", yes_or_no(hardware.tpm2));
+    for gpu in &hardware.gpus {
+        line("Graphics card", &format!("{:?} {}", gpu.vendor, gpu.pci_id));
+    }
+    for disk in &hardware.disks {
+        line("Disk", &disk_line(disk));
+    }
+    text
+}
+
+/// Describes a disk, with the name to use in a config first.
+fn disk_line(disk: &Disk) -> String {
+    let name = disk.ids.first().unwrap_or(&disk.path);
+    let details = [
+        (name != &disk.path).then(|| disk.path.clone()),
+        disk.model.clone(),
+        Some(size(disk.size_bytes)),
+        disk.removable.then(|| "removable".to_owned()),
+    ];
+    let details: Vec<_> = details.into_iter().flatten().collect();
+    format!("{name} ({})", details.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::system::Firmware,
+        detect::{Cpu, Gpu, GpuVendor},
+        plan::NeedKind,
+    };
+
+    #[test]
+    fn problems_name_the_file_and_the_field() {
+        let problem = Diagnostic::error("x", "disk.target", "It's wrong.".to_owned())
+            .in_file("a.json")
+            .fix("Change it.");
+        assert_eq!(
+            problems(&[problem]),
+            "Error in a.json, disk.target: It's wrong.\n  Change it.\n"
+        );
+        let general = Diagnostic::general("x", "It's wrong.".to_owned());
+        assert_eq!(problems(&[general]), "Error: It's wrong.\n");
+    }
+
+    #[test]
+    fn a_secret_without_a_name_says_what_to_do() {
+        let need = Need {
+            kind: NeedKind::Secret,
+            path: Some("encryption.passphrase".to_owned()),
+            reason: "The disk needs a passphrase.".to_owned(),
+            provide_with: None,
+        };
+        assert_eq!(
+            need_line(&need),
+            "encryption.passphrase: The disk needs a passphrase. Name a secret for it in the config."
+        );
+    }
+
+    #[test]
+    fn hardware_shows_the_disk_name_to_use_in_a_config() {
+        let report = hardware(&Hardware {
+            product: None,
+            virtual_machine: None,
+            cpu: Cpu {
+                vendor: None,
+                architecture: "x86_64".to_owned(),
+                threads: 1,
+            },
+            memory_bytes: None,
+            firmware: Firmware::Uefi,
+            secure_boot: Some(true),
+            tpm2: false,
+            apple_t2: false,
+            gpus: vec![Gpu {
+                vendor: GpuVendor::Amd,
+                pci_id: "1002:744c".to_owned(),
+            }],
+            disks: vec![Disk {
+                path: "/dev/sda".to_owned(),
+                ids: vec!["/dev/disk/by-id/usb-x".to_owned()],
+                model: None,
+                serial: None,
+                size_bytes: 32_000_000_000,
+                removable: true,
+                filesystem: None,
+                partitions: Vec::new(),
+            }],
+        });
+        assert_eq!(
+            report,
+            "Processor: x86_64, 1 thread\n\
+             Firmware: UEFI\n\
+             Secure Boot: yes\n\
+             TPM2 chip: no\n\
+             Graphics card: Amd 1002:744c\n\
+             Disk: /dev/disk/by-id/usb-x (/dev/sda, 32 GB, removable)\n"
+        );
+    }
+}

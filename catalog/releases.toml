@@ -1,0 +1,18 @@
+# Distro releases and the last day each one gets updates. Source: https://endoflife.date
+# "default" is used when a config doesn't set "distro.release". Arch has no releases.
+
+[debian]
+default = "13"
+ends = { "13" = "2030-06-30", "12" = "2028-06-30", "11" = "2026-08-31" }
+
+[ubuntu]
+default = "26.04"
+ends = { "26.10" = "2027-07-15", "26.04" = "2031-05-29", "25.10" = "2026-07-09", "24.04" = "2029-05-31" }
+
+[fedora]
+default = "45"
+ends = { "45" = "2027-12-08", "44" = "2027-06-02", "43" = "2026-12-02" }
+
+[alpine]
+default = "3.25"
+ends = { "3.25" = "2028-11-01", "3.24" = "2028-06-01", "3.23" = "2027-11-01", "3.22" = "2027-05-01", "3.21" = "2026-11-01" }

@@ -1,0 +1,14 @@
+{
+  "distro": { "name": "fedora" },
+  "disk": { "scheme": "auto", "filesystem": "btrfs", "swap": { "type": "zram" } },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto" },
+  "audio": { "server": "pipewire" },
+  "hardware": { "bluetooth": true, "firmware_updates": true },
+  "printing": { "cups": true, "discovery": true },
+  "desktop": { "environments": ["kde"], "display_manager": "sddm" },
+  "fonts": { "families": ["noto", "noto-emoji"] },
+  "package_management": { "flatpak": true, "flathub": true },
+  "security": { "firewall": "firewalld", "access_control": "selinux" },
+  "apps": { "catalog": ["firefox"] }
+}

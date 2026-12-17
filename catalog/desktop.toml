@@ -1,0 +1,279 @@
+# Desktops, sign-in screens, file managers, shells, fonts and input methods.
+
+["desktop.environments.kde"]
+details = "A full desktop that looks familiar to Windows users, with many settings."
+pick_if = "You want a complete desktop you can customize in detail."
+install.arch = ["plasma-meta", "konsole"]
+install.debian = ["kde-plasma-desktop"]
+install.ubuntu = ["kde-plasma-desktop"]
+install.fedora = ["plasma-desktop", "plasma-workspace", "konsole"]
+install.alpine = ["plasma-desktop", "plasma-workspace", "konsole"]
+
+["desktop.environments.gnome"]
+details = "A full desktop with a simple layout and few settings. The default on Ubuntu and Fedora Workstation."
+pick_if = "You want a clean desktop that works without much setup."
+install.arch = ["gnome"]
+install.debian = ["gnome-core"]
+install.ubuntu = ["gnome-core"]
+install.fedora = ["gnome-shell", "gnome-session", "gnome-terminal"]
+install.alpine = ["gnome"]
+
+["desktop.environments.xfce"]
+details = "A light, traditional desktop."
+pick_if = "Your computer is old or has little memory."
+install.arch = ["xfce4"]
+install.debian = ["xfce4"]
+install.ubuntu = ["xfce4"]
+install.fedora = ["xfce4-session", "xfdesktop", "xfce4-panel", "xfce4-terminal"]
+install.alpine = ["xfce4", "xfce4-terminal"]
+
+["desktop.environments.lxqt"]
+details = "A very light desktop."
+install.arch = ["lxqt"]
+install.debian = ["lxqt"]
+install.ubuntu = ["lxqt"]
+install.fedora = ["lxqt-session", "lxqt-panel", "qterminal"]
+install.alpine = ["lxqt-desktop"]
+
+["desktop.environments.cinnamon"]
+details = "A traditional desktop with a start menu, made by Linux Mint."
+pick_if = "You want a layout close to Windows with little to learn."
+install.arch = ["cinnamon"]
+install.debian = ["cinnamon"]
+install.ubuntu = ["cinnamon"]
+install.fedora = ["cinnamon"]
+
+["desktop.environments.mate"]
+details = "Continues the classic GNOME 2 desktop."
+install.arch = ["mate"]
+install.debian = ["mate-desktop-environment"]
+install.ubuntu = ["mate-desktop-environment"]
+install.fedora = ["mate-session-manager", "mate-panel", "mate-terminal"]
+install.alpine = ["mate-desktop-environment"]
+
+["desktop.environments.budgie"]
+install.arch = ["budgie-desktop"]
+install.debian = ["budgie-desktop"]
+install.ubuntu = ["budgie-desktop"]
+install.fedora = ["budgie-desktop"]
+
+["desktop.environments.cosmic"]
+details = "A new desktop by System76, with built-in window tiling."
+install.arch = ["cosmic"]
+install.fedora = ["cosmic-session"]
+install.alpine = ["cosmic-session"]
+
+["desktop.environments.hyprland"]
+details = "A tiling window manager with animations. You set it up in a text file."
+pick_if = "You like building your own desktop and working from the keyboard."
+install.arch = ["hyprland"]
+install.ubuntu = ["hyprland"]
+install.alpine = ["hyprland"]
+
+["desktop.environments.sway"]
+details = "A tiling window manager for Wayland that uses i3's config format."
+install.any = ["sway"]
+
+["desktop.environments.niri"]
+details = "Arranges windows in a strip you scroll through."
+install.arch = ["niri"]
+install.fedora = ["niri"]
+install.alpine = ["niri"]
+
+["desktop.environments.i3"]
+details = "A tiling window manager for X11."
+install.arch = ["i3-wm"]
+install.debian = ["i3"]
+install.ubuntu = ["i3"]
+install.fedora = ["i3"]
+install.alpine = ["i3wm"]
+
+["desktop.environments.bspwm"]
+install.any = ["bspwm", "sxhkd"]
+
+["desktop.environments.river"]
+install.arch = ["river"]
+install.fedora = ["river"]
+install.alpine = ["river"]
+
+["desktop.display_manager.sddm"]
+pick_if = "You use KDE Plasma or LXQt."
+install.any = ["sddm"]
+services.any = ["sddm"]
+
+["desktop.display_manager.gdm"]
+pick_if = "You use GNOME."
+install.arch = ["gdm"]
+install.debian = ["gdm3"]
+install.ubuntu = ["gdm3"]
+install.fedora = ["gdm"]
+install.alpine = ["gdm"]
+services.any = ["gdm"]
+services.debian = ["gdm3"]
+services.ubuntu = ["gdm3"]
+
+["desktop.display_manager.lightdm"]
+pick_if = "You use Xfce, Cinnamon, MATE or Budgie."
+install.arch = ["lightdm", "lightdm-gtk-greeter"]
+install.debian = ["lightdm"]
+install.ubuntu = ["lightdm"]
+install.fedora = ["lightdm", "lightdm-gtk"]
+install.alpine = ["lightdm", "lightdm-gtk-greeter"]
+services.any = ["lightdm"]
+
+["desktop.display_manager.greetd"]
+pick_if = "You use a window manager such as Hyprland or Sway."
+install.any = ["greetd"]
+services.any = ["greetd"]
+
+["desktop.file_managers.dolphin"]
+install.any = ["dolphin"]
+["desktop.file_managers.nautilus"]
+install.any = ["nautilus"]
+["desktop.file_managers.nemo"]
+install.any = ["nemo"]
+["desktop.file_managers.thunar"]
+install.any = ["thunar"]
+install.fedora = ["Thunar"]
+["desktop.file_managers.pcmanfm-qt"]
+install.any = ["pcmanfm-qt"]
+["desktop.file_managers.xplorer"]
+warning = "Xplorer gets few updates."
+install.any = ["release:https://github.com/kimlimjustin/xplorer"]
+["desktop.file_managers.sigma-file-manager"]
+install.any = ["release:https://github.com/aleksey-hoffman/sigma-file-manager"]
+
+["shell.profile.minimal"]
+pick_if = "You want a plain terminal, or run a server."
+install.any = ["bash"]
+
+["shell.profile.modern-zsh"]
+details = "Adds suggestions, highlighting, fuzzy search and modern versions of common tools."
+pick_if = "You want a helpful terminal that still works like Bash."
+install.any = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "starship", "fzf", "zoxide", "eza", "bat"]
+install.fedora = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "script:https://starship.rs/install.sh", "fzf", "zoxide", "eza", "bat"]
+
+["shell.profile.fish-friendly"]
+pick_if = "You're new to the terminal and don't need Bash syntax."
+install.any = ["fish", "starship", "fzf", "zoxide", "eza", "bat"]
+install.fedora = ["fish", "script:https://starship.rs/install.sh", "fzf", "zoxide", "eza", "bat"]
+
+["shell.profile.nushell"]
+install.arch = ["nushell", "starship"]
+install.fedora = ["nushell", "script:https://starship.rs/install.sh"]
+install.alpine = ["nushell", "starship"]
+
+["shell.desktop_shell.quickshell"]
+details = "Builds bars and panels with QML."
+install.arch = ["quickshell"]
+install.debian = ["repo:debian-backports/quickshell"]
+install.fedora = ["quickshell"]
+
+["shell.desktop_shell.waybar"]
+pick_if = "You use Hyprland, Sway, niri or river and want a simple bar."
+install.any = ["waybar"]
+
+["shell.desktop_shell.eww"]
+install.arch = ["aur:eww"]
+
+["fonts.families.noto"]
+summary = "Covers almost every language."
+pick_if = "You're not sure. It avoids missing characters."
+install.arch = ["noto-fonts"]
+install.debian = ["fonts-noto"]
+install.ubuntu = ["fonts-noto"]
+install.fedora = ["google-noto-sans-fonts"]
+install.alpine = ["font-noto"]
+
+["fonts.families.noto-cjk"]
+summary = "Chinese, Japanese and Korean characters."
+pick_if = "You read Chinese, Japanese or Korean."
+install.arch = ["noto-fonts-cjk"]
+install.debian = ["fonts-noto-cjk"]
+install.ubuntu = ["fonts-noto-cjk"]
+install.fedora = ["google-noto-sans-cjk-fonts"]
+install.alpine = ["font-noto-cjk"]
+
+["fonts.families.noto-emoji"]
+summary = "Color emoji."
+install.arch = ["noto-fonts-emoji"]
+install.debian = ["fonts-noto-color-emoji"]
+install.ubuntu = ["fonts-noto-color-emoji"]
+install.fedora = ["google-noto-color-emoji-fonts"]
+install.alpine = ["font-noto-emoji"]
+
+["fonts.families.jetbrains-mono"]
+summary = "A clear monospaced font for code."
+install.arch = ["ttf-jetbrains-mono"]
+install.debian = ["fonts-jetbrains-mono"]
+install.ubuntu = ["fonts-jetbrains-mono"]
+install.fedora = ["jetbrains-mono-fonts"]
+install.alpine = ["font-jetbrains-mono"]
+
+["fonts.families.jetbrains-mono-nerd"]
+summary = "JetBrains Mono with extra icons, used by many terminal tools."
+pick_if = "You use Starship, Yazi or a Neovim distribution."
+install.arch = ["ttf-jetbrains-mono-nerd"]
+install.debian = ["release:https://github.com/ryanoasis/nerd-fonts"]
+install.ubuntu = ["release:https://github.com/ryanoasis/nerd-fonts"]
+install.fedora = ["release:https://github.com/ryanoasis/nerd-fonts"]
+install.alpine = ["font-jetbrains-mono-nerd"]
+
+["fonts.families.inter"]
+summary = "A clean font for menus and text."
+install.arch = ["inter-font"]
+install.debian = ["fonts-inter"]
+install.ubuntu = ["fonts-inter"]
+install.fedora = ["rsms-inter-fonts"]
+install.alpine = ["font-inter"]
+
+["locale.input_method.framework.fcitx5"]
+pick_if = "You use KDE Plasma or a window manager."
+install.any = ["fcitx5"]
+
+["locale.input_method.framework.ibus"]
+pick_if = "You use GNOME."
+install.any = ["ibus"]
+
+# --- Input method engines: locale.input_method.engines.<framework>.<engine> ---
+["locale.input_method.engines.fcitx5.mozc"]
+summary = "Japanese input."
+install.arch = ["fcitx5-mozc"]
+install.debian = ["fcitx5-mozc"]
+install.ubuntu = ["fcitx5-mozc"]
+install.fedora = ["fcitx5-mozc"]
+["locale.input_method.engines.fcitx5.anthy"]
+summary = "Japanese input. Simpler than Mozc."
+install.any = ["fcitx5-anthy"]
+["locale.input_method.engines.fcitx5.pinyin"]
+summary = "Chinese input with Pinyin."
+install.any = ["fcitx5-chinese-addons"]
+["locale.input_method.engines.fcitx5.rime"]
+summary = "Chinese input with many schemes you can customize."
+install.any = ["fcitx5-rime"]
+["locale.input_method.engines.fcitx5.chewing"]
+summary = "Chinese input with Zhuyin."
+install.any = ["fcitx5-chewing"]
+["locale.input_method.engines.fcitx5.hangul"]
+summary = "Korean input."
+install.any = ["fcitx5-hangul"]
+["locale.input_method.engines.fcitx5.unikey"]
+summary = "Vietnamese input."
+install.any = ["fcitx5-unikey"]
+["locale.input_method.engines.ibus.mozc"]
+summary = "Japanese input."
+install.debian = ["ibus-mozc"]
+install.ubuntu = ["ibus-mozc"]
+install.fedora = ["ibus-mozc"]
+["locale.input_method.engines.ibus.anthy"]
+summary = "Japanese input. Simpler than Mozc."
+install.any = ["ibus-anthy"]
+["locale.input_method.engines.ibus.pinyin"]
+summary = "Chinese input with Pinyin."
+install.any = ["ibus-libpinyin"]
+["locale.input_method.engines.ibus.rime"]
+summary = "Chinese input with many schemes you can customize."
+install.any = ["ibus-rime"]
+["locale.input_method.engines.ibus.hangul"]
+summary = "Korean input."
+install.any = ["ibus-hangul"]

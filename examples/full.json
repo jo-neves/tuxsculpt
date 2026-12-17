@@ -143,9 +143,9 @@
     "third_party_repos": ["cachyos"]
   },
   "apps": {
-    "catalog": ["firefox", "neovim", "lazyvim", "ghostty", "docker", "1password", "signal", "git", "gh", "delta"],
+    "catalog": ["firefox", "neovim", "ghostty", "docker", "1password", "signal", "git", "gh", "delta"],
     "custom": { "pacman": ["htop"], "flatpak": ["org.kde.krita"] },
-    "file": "./more-apps.json",
+    "file": "./lists/more-apps.json",
     "git": {
       "user": "me",
       "name": "Ada Example",

@@ -1,0 +1,29 @@
+---
+source: tests/cli.rs
+expression: output.stdout
+---
+Disks it changes:
+  /dev/disk/by-id/nvme-Example (Example SSD, 1 TB, serial S0000000)
+    Erase  /dev/nvme0n1p1 (104.9 MB, vfat, "ESP")
+    Erase  /dev/nvme0n1p2 (966.4 GB, ntfs, "Windows")
+
+Steps:
+   1. Check the computer, the tools, and the network
+   2. Erase /dev/disk/by-id/nvme-Example and create 2 partitions (changes existing data)
+   3. Format 2 partitions
+   4. Mount the new system
+   5. Install the Arch base system
+   6. Install 6 packages
+      linux linux-firmware amd-ucode e2fsprogs systemd sudo
+   7. Install 2 packages
+      grub efibootmgr
+   8. Install the bootloader
+   9. Create the user me
+  10. Record what was installed
+  11. Unmount the new system
+
+What it needs from you:
+  --i-understand-data-risk: It changes disks that hold data, or may hold data. Erased data can't be recovered.
+  tuxsculpt_me: The config uses the secret "me".
+
+Nothing has been changed.

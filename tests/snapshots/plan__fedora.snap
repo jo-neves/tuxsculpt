@@ -1,0 +1,18 @@
+---
+source: tests/plan.rs
+expression: "steps(&plan_for(distro, &changes))"
+---
+  preflight.check: Check the computer, the tools, and the network
+  disk.partition: Create 2 partitions on /dev/disk/by-id/nvme-Example
+  disk.format: Format 2 partitions
+  disk.mount: Mount the new system
+  system.bootstrap: Install the Fedora 45 base system
+  system.packages: Install 6 packages [kernel linux-firmware amd-ucode-firmware e2fsprogs systemd sudo]
+  boot.packages: Install 3 packages [grub2-common grub2-efi-x64 efibootmgr]
+  boot.install: Install the bootloader
+  users.me: Create the user me
+  packages.native: Install 2 packages [nftables openssh-server]
+  configure.security: Set up security
+  services.enable: Turn on 2 services: nftables, sshd
+  state.write: Record what was installed
+  disk.unmount: Unmount the new system

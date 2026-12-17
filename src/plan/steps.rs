@@ -1,0 +1,710 @@
+//! Builds the steps, phase by phase.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::{
+    Step,
+    action::{Action, Manager, PartitionChange, PasswordSource, Phase, PlannedPartition},
+    layout,
+    packages::{self, Group},
+};
+use crate::{
+    catalog::Catalog,
+    config::{
+        desktop::DotfilesMethod,
+        security::Account,
+        storage::{
+            Disk, DiskScheme, Filesystem, ImageFormat, PartitionTable, SwapKind, UnlockMethod,
+        },
+        system::KernelBuild,
+    },
+    resolve::Resolved,
+    text::count,
+};
+
+/// Sections that only need their settings written, with the phase they belong to.
+const SECTIONS: [(&str, Phase, &str); 15] = [
+    (
+        "locale",
+        Phase::Configure,
+        "Set the language, time zone, and keyboard",
+    ),
+    ("network", Phase::Configure, "Set up the network"),
+    ("dual_boot", Phase::Configure, "Set up dual-boot"),
+    ("apple", Phase::Packages, "Set up Apple hardware"),
+    ("hardware", Phase::Packages, "Set up devices"),
+    ("graphics", Phase::Packages, "Set up graphics"),
+    ("audio", Phase::Packages, "Set up sound"),
+    ("security", Phase::Packages, "Set up security"),
+    ("privacy", Phase::Packages, "Set up privacy"),
+    ("snapshots", Phase::Packages, "Set up snapshots"),
+    (
+        "dev_envs",
+        Phase::Packages,
+        "Set up programming environments",
+    ),
+    ("desktop", Phase::Desktop, "Set up the desktop"),
+    ("shell", Phase::Desktop, "Set up the shell"),
+    ("fonts", Phase::Desktop, "Set up fonts"),
+    ("themes", Phase::Desktop, "Apply the theme"),
+];
+
+pub(super) fn steps(resolved: &Resolved, erases_data: bool) -> Vec<Step> {
+    let mut builder = Builder {
+        resolved,
+        // A config only holds text, numbers, lists and maps with text keys, which always convert.
+        json: serde_json::to_value(&resolved.config).expect("a config converts to JSON"),
+        groups: packages::groups(resolved),
+        steps: Vec::new(),
+    };
+    builder.add(
+        Phase::Preflight,
+        "preflight.check",
+        "Check the computer, the tools, and the network",
+        Action::Check,
+    );
+    if let Some(disk) = &resolved.config.disk {
+        builder.storage(disk, erases_data);
+    }
+    builder.base_system();
+    builder.bootloader();
+    builder.apps();
+    builder.desktop();
+    builder.services();
+    builder.config_management();
+    builder.post_install();
+    builder.finish();
+    builder.steps
+}
+
+struct Builder<'a> {
+    resolved: &'a Resolved,
+    json: Value,
+    groups: BTreeMap<Phase, Group>,
+    steps: Vec<Step>,
+}
+
+impl Builder<'_> {
+    fn add(&mut self, phase: Phase, id: &str, description: &str, action: Action) {
+        self.steps.push(Step {
+            id: id.to_owned(),
+            phase,
+            description: description.to_owned(),
+            destroys_data: false,
+            action,
+        });
+    }
+
+    /// Returns the config's values at `path`, such as `apps.git`.
+    fn settings(&self, path: &str) -> Value {
+        let pointer = format!("/{}", path.replace('.', "/"));
+        self.json.pointer(&pointer).cloned().unwrap_or_default()
+    }
+
+    /// Adds steps for the sections of a phase that the config sets.
+    fn sections(&mut self, phase: Phase) {
+        for (section, section_phase, description) in SECTIONS {
+            let settings = self.settings(section);
+            let is_empty = settings.as_object().is_none_or(serde_json::Map::is_empty);
+            if section_phase == phase && !is_empty {
+                self.configure(phase, section, description);
+            }
+        }
+    }
+
+    fn configure(&mut self, phase: Phase, section: &str, description: &str) {
+        let action = Action::Configure {
+            section: section.to_owned(),
+            settings: self.settings(section),
+        };
+        self.add(phase, &format!("configure.{section}"), description, action);
+    }
+
+    fn storage(&mut self, disk: &Disk, erases_data: bool) {
+        let resolved = self.resolved;
+        let partitions = layout::partitions(resolved, disk);
+        let target = disk
+            .target
+            .as_ref()
+            .map_or_default(|target| target.as_str().to_owned());
+        let is_image = resolved.is_image();
+        if let Some(image) = disk.image.as_ref().filter(|_| is_image) {
+            let path = image.path.clone().unwrap_or_default();
+            let size = image.size.clone().map_or_default(String::from);
+            self.add(
+                Phase::Partition,
+                "image.create",
+                &format!("Create a {size} disk image"),
+                Action::CreateImage { path, size },
+            );
+        }
+        let free = resolved
+            .config
+            .dual_boot
+            .as_ref()
+            .and_then(|dual_boot| dual_boot.linux_size.clone())
+            .map(String::from);
+        if let Some(free) = free.filter(|_| disk.scheme == Some(DiskScheme::DualBoot)) {
+            self.add(
+                Phase::Partition,
+                "disk.shrink",
+                &format!("Shrink the other system to free {free}"),
+                Action::Shrink {
+                    disk: target.clone(),
+                    free,
+                },
+            );
+            self.mark_destructive();
+        }
+        let raid_disks: Option<Vec<String>> = disk
+            .raid
+            .as_ref()
+            .and_then(|raid| raid.disks.as_ref())
+            .map(|disks| {
+                disks
+                    .as_slice()
+                    .iter()
+                    .map(|disk| disk.as_str().to_owned())
+                    .collect()
+            });
+        let disks = raid_disks.clone().unwrap_or_else(|| vec![target]);
+        let erase_disk = matches!(disk.scheme, Some(DiskScheme::Auto) | None) && !is_image;
+        let place = if is_image {
+            "the disk image".to_owned()
+        } else {
+            disks.join(" and ")
+        };
+        let changes = partitions
+            .iter()
+            .filter(|partition| partition.change != PartitionChange::Keep)
+            .count();
+        let description = if erase_disk && erases_data {
+            format!("Erase {place} and create {}", count(changes, "partition"))
+        } else if disk.scheme == Some(DiskScheme::Manual) {
+            format!("Change {} on {place}", count(changes, "partition"))
+        } else {
+            format!("Create {} on {place}", count(changes, "partition"))
+        };
+        self.add(
+            Phase::Partition,
+            "disk.partition",
+            &description,
+            Action::Partition {
+                disks,
+                table: disk.table.unwrap_or(PartitionTable::Gpt),
+                erase_disk,
+                partitions: partitions.clone(),
+            },
+        );
+        if erases_data && disk.scheme != Some(DiskScheme::DualBoot) {
+            self.mark_destructive();
+        }
+        self.volumes(disk, &partitions, raid_disks);
+        self.filesystems(&partitions, erases_data);
+    }
+
+    /// Adds RAID, encryption and LVM.
+    fn volumes(
+        &mut self,
+        disk: &Disk,
+        partitions: &[PlannedPartition],
+        raid_disks: Option<Vec<String>>,
+    ) {
+        if let Some(raid) = &disk.raid
+            && let (Some(level), Some(backend), Some(disks)) =
+                (raid.level, raid.backend, raid_disks)
+        {
+            self.add(
+                Phase::Partition,
+                "disk.raid",
+                &format!("Combine {}", count(disks.len(), "disk")),
+                Action::Raid {
+                    level,
+                    backend,
+                    disks,
+                },
+            );
+        }
+        let encryption = self.resolved.config.encryption.as_ref();
+        let encrypts_swap =
+            encryption.is_none_or(|encryption| encryption.encrypted_swap != Some(false));
+        let protected: Vec<String> = partitions
+            .iter()
+            .filter(|partition| holds_private_data(partition, encrypts_swap))
+            .map(|partition| partition.name.clone())
+            .collect();
+        if layout::is_encrypted(encryption) {
+            let unlock = encryption
+                .and_then(|encryption| encryption.unlock.clone())
+                .unwrap_or_else(|| vec![UnlockMethod::Passphrase]);
+            let action = Action::Encrypt {
+                partitions: protected.clone(),
+                unlock,
+                settings: self.settings("encryption"),
+            };
+            let description = format!("Encrypt {}", count(protected.len(), "partition"));
+            self.add(Phase::Encrypt, "disk.encrypt", &description, action);
+        }
+        if disk.lvm == Some(true) {
+            self.add(
+                Phase::Encrypt,
+                "disk.volumes",
+                "Create LVM volumes",
+                Action::CreateVolumes {
+                    partitions: protected,
+                },
+            );
+        }
+    }
+
+    fn filesystems(&mut self, partitions: &[PlannedPartition], erases_data: bool) {
+        let formatted: Vec<_> = partitions
+            .iter()
+            .filter(|partition| {
+                matches!(
+                    partition.change,
+                    PartitionChange::Create | PartitionChange::Format
+                ) && (partition.filesystem.is_some() || partition.name == "swap")
+            })
+            .cloned()
+            .collect();
+        let formats_existing = formatted
+            .iter()
+            .any(|partition| partition.change == PartitionChange::Format);
+        let description = format!("Format {}", count(formatted.len(), "partition"));
+        let action = Action::Format {
+            partitions: formatted,
+            subvolumes: self.settings("disk.subvolumes"),
+        };
+        self.add(Phase::Format, "disk.format", &description, action);
+        if formats_existing && erases_data {
+            self.mark_destructive();
+        }
+        self.add(
+            Phase::Mount,
+            "disk.mount",
+            "Mount the new system",
+            Action::Mount,
+        );
+    }
+
+    fn mark_destructive(&mut self) {
+        if let Some(step) = self.steps.last_mut() {
+            step.destroys_data = true;
+        }
+    }
+
+    fn base_system(&mut self) {
+        let resolved = self.resolved;
+        let target = &resolved.target;
+        let release = (!target.release.is_empty()).then(|| target.release.clone());
+        let name = release.as_ref().map_or_else(
+            || target.distro.to_string(),
+            |release| format!("{} {release}", target.distro),
+        );
+        let mirrors = resolved
+            .config
+            .distro
+            .as_ref()
+            .and_then(|distro| distro.mirrors.as_ref());
+        self.add(
+            Phase::Bootstrap,
+            "system.bootstrap",
+            &format!("Install the {name} base system"),
+            Action::Bootstrap {
+                distro: target.distro,
+                release,
+                mirrors: mirrors
+                    .into_iter()
+                    .flatten()
+                    .map(|mirror| mirror.as_str().to_owned())
+                    .collect(),
+            },
+        );
+        // These decide where packages come from, so they're first. Other settings come after the
+        // packages, which would otherwise replace them or refuse to install.
+        if resolved.config.package_management.is_some() {
+            self.configure(
+                Phase::Configure,
+                "package_management",
+                "Set up the package managers",
+            );
+        }
+        self.repos();
+        self.packages(Phase::Configure, "system");
+        self.sections(Phase::Configure);
+        let swap = resolved
+            .config
+            .disk
+            .as_ref()
+            .and_then(|disk| disk.swap.as_ref())
+            .and_then(|swap| swap.kind);
+        if matches!(swap, Some(SwapKind::File | SwapKind::Zram)) {
+            self.configure(Phase::Configure, "disk.swap", "Set up swap");
+        }
+        let kernel = resolved.config.kernel.as_ref();
+        if kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source)) {
+            let version = kernel.and_then(|kernel| kernel.version.as_deref());
+            let description = format!("Compile Linux {}", version.unwrap_or_default());
+            let action = Action::BuildKernel {
+                settings: self.settings("kernel"),
+            };
+            self.add(Phase::Configure, "kernel.build", &description, action);
+        }
+    }
+
+    /// Adds every repo the packages come from, and the ones the config allows, because custom
+    /// packages may come from those.
+    fn repos(&mut self) {
+        let allowed = self
+            .resolved
+            .config
+            .package_management
+            .as_ref()
+            .and_then(|packages| packages.third_party_repos.as_ref());
+        let ids: BTreeSet<String> = self
+            .groups
+            .values()
+            .flat_map(|group| group.repos.keys().cloned())
+            .chain(allowed.into_iter().flatten().cloned().map(String::from))
+            .collect();
+        for id in ids {
+            let Some(repo) = Catalog::get().repo(&id) else {
+                continue;
+            };
+            self.add(
+                Phase::Configure,
+                &format!("repo.{id}"),
+                &format!("Add the {} repo", repo.name),
+                Action::AddRepo {
+                    repo: id,
+                    homepage: repo.homepage.clone(),
+                },
+            );
+        }
+    }
+
+    /// Adds the steps that install a phase's packages. `prefix` starts their IDs.
+    fn packages(&mut self, phase: Phase, prefix: &str) {
+        let Some(group) = self.groups.remove(&phase) else {
+            return;
+        };
+        for (manager, packages) in group.packages {
+            if manager == Manager::Flatpak {
+                self.flathub(phase);
+            }
+            let (id, from) = match manager {
+                Manager::Native if phase == Phase::Packages => ("native", ""),
+                Manager::Native => ("packages", ""),
+                Manager::Aur => ("aur", " from the Arch User Repository"),
+                Manager::Flatpak => ("flatpak", " from Flathub"),
+                Manager::Snap => ("snap", " from the Snap Store"),
+                Manager::Homebrew => ("homebrew", " with Homebrew"),
+                Manager::Nix => ("nix", " with Nix"),
+                Manager::Npm => ("npm", " with npm"),
+            };
+            let description = format!("Install {}{from}", count(packages.len(), "package"));
+            self.add(
+                phase,
+                &format!("{prefix}.{id}"),
+                &description,
+                Action::InstallPackages { manager, packages },
+            );
+        }
+        for (repo, packages) in group.repos {
+            let name = Catalog::get()
+                .repo(&repo)
+                .map_or(repo.as_str(), |repo| repo.name.as_str());
+            let description = format!("Install {} from {name}", count(packages.len(), "package"));
+            self.add(
+                phase,
+                &format!("{prefix}.repo.{repo}"),
+                &description,
+                Action::InstallPackages {
+                    manager: Manager::Native,
+                    packages,
+                },
+            );
+        }
+        for (index, url) in group.installers.into_iter().enumerate() {
+            self.add(
+                phase,
+                &format!("{prefix}.installer.{}", index + 1),
+                &format!("Run the installer from {url}"),
+                Action::RunInstaller { url },
+            );
+        }
+        for (index, url) in group.releases.into_iter().enumerate() {
+            self.add(
+                phase,
+                &format!("{prefix}.release.{}", index + 1),
+                &format!("Install the latest release from {url}"),
+                Action::InstallRelease { url },
+            );
+        }
+        for (index, url) in group.repositories.into_iter().enumerate() {
+            self.add(
+                phase,
+                &format!("{prefix}.repository.{}", index + 1),
+                &format!("Copy the settings from {url}"),
+                Action::CloneRepository { url },
+            );
+        }
+    }
+
+    fn flathub(&mut self, phase: Phase) {
+        self.add(
+            phase,
+            "packages.flathub",
+            "Add Flathub",
+            Action::AddRepo {
+                repo: "flathub".to_owned(),
+                homepage: "https://flathub.org".to_owned(),
+            },
+        );
+    }
+
+    fn bootloader(&mut self) {
+        self.packages(Phase::Bootloader, "boot");
+        let action = Action::InstallBootloader {
+            loader: self.resolved.loader,
+            firmware: self.resolved.firmware,
+            settings: self.settings("boot"),
+        };
+        self.add(
+            Phase::Bootloader,
+            "boot.install",
+            "Install the bootloader",
+            action,
+        );
+    }
+
+    fn apps(&mut self) {
+        let has_flatpak_apps = self
+            .groups
+            .get(&Phase::Packages)
+            .is_some_and(|group| group.packages.contains_key(&Manager::Flatpak));
+        let users = self.resolved.config.users.as_ref();
+        for account in users
+            .and_then(|users| users.accounts.as_ref())
+            .into_iter()
+            .flatten()
+        {
+            self.user(account);
+        }
+        self.packages(Phase::Packages, "packages");
+        self.sections(Phase::Packages);
+        let wants_flathub = self
+            .resolved
+            .config
+            .package_management
+            .as_ref()
+            .is_some_and(|packages| packages.flathub == Some(true));
+        if wants_flathub && !has_flatpak_apps {
+            self.flathub(Phase::Packages);
+        }
+        let git = self
+            .resolved
+            .config
+            .apps
+            .as_ref()
+            .and_then(|apps| apps.git.as_ref());
+        if let Some(user) = git.and_then(|git| git.user.as_ref()) {
+            let description = format!("Set up Git for {}", user.as_str());
+            self.configure(Phase::Packages, "apps.git", &description);
+        }
+    }
+
+    fn user(&mut self, account: &Account) {
+        let name = account.name.as_str();
+        self.add(
+            Phase::Packages,
+            &format!("users.{name}"),
+            &format!("Create the user {name}"),
+            Action::CreateUser {
+                name: name.to_owned(),
+                admin: account.admin == Some(true),
+                groups: account
+                    .groups
+                    .iter()
+                    .flatten()
+                    .map(|group| group.as_str().to_owned())
+                    .collect(),
+                password: match (&account.password, &account.password_hash) {
+                    (Some(_), _) => PasswordSource::Secret,
+                    (None, Some(_)) => PasswordSource::Hash,
+                    (None, None) => PasswordSource::None,
+                },
+                ssh_keys: account.ssh_keys.as_ref().map_or(0, Vec::len),
+            },
+        );
+    }
+
+    fn desktop(&mut self) {
+        self.packages(Phase::Desktop, "desktop");
+        self.sections(Phase::Desktop);
+        let Some(dotfiles) = &self.resolved.config.dotfiles else {
+            return;
+        };
+        let (Some(repo), Some(user)) = (&dotfiles.repo, &dotfiles.user) else {
+            return;
+        };
+        let description = format!("Apply the dotfiles for {}", user.as_str());
+        self.add(
+            Phase::Desktop,
+            "dotfiles.apply",
+            &description,
+            Action::ApplyDotfiles {
+                repo: repo.as_str().to_owned(),
+                reference: dotfiles.reference.clone().map(String::from),
+                method: dotfiles.method.unwrap_or(DotfilesMethod::Auto),
+                user: user.as_str().to_owned(),
+            },
+        );
+    }
+
+    fn services(&mut self) {
+        let resolved = self.resolved;
+        let options = resolved.config.services.as_ref();
+        let chosen = options.and_then(|services| services.enable.as_ref());
+        let mut enable: Vec<String> = Vec::new();
+        let from_catalog = resolved
+            .selections
+            .iter()
+            .filter_map(|selection| Catalog::get().entry(&selection.key))
+            .flat_map(|entry| entry.services(resolved.target.distro).iter().cloned());
+        let from_config = chosen
+            .into_iter()
+            .flatten()
+            .map(|service| service.as_str().to_owned());
+        for service in from_catalog.chain(from_config) {
+            if !enable.contains(&service) {
+                enable.push(service);
+            }
+        }
+        if !enable.is_empty() {
+            self.add(
+                Phase::Services,
+                "services.enable",
+                &format!(
+                    "Turn on {}: {}",
+                    count(enable.len(), "service"),
+                    enable.join(", ")
+                ),
+                Action::EnableServices { services: enable },
+            );
+        }
+        let disable: Vec<String> = options
+            .and_then(|services| services.disable.as_ref())
+            .into_iter()
+            .flatten()
+            .map(|service| service.as_str().to_owned())
+            .collect();
+        if !disable.is_empty() {
+            self.add(
+                Phase::Services,
+                "services.disable",
+                &format!(
+                    "Turn off {}: {}",
+                    count(disable.len(), "service"),
+                    disable.join(", ")
+                ),
+                Action::DisableServices { services: disable },
+            );
+        }
+    }
+
+    fn config_management(&mut self) {
+        self.packages(Phase::ConfigManagement, "config_management");
+        if self.resolved.config.config_management.is_some() {
+            self.configure(
+                Phase::ConfigManagement,
+                "config_management",
+                "Set up config management",
+            );
+        }
+    }
+
+    fn post_install(&mut self) {
+        let Some(post_install) = &self.resolved.config.post_install else {
+            return;
+        };
+        for (index, file) in post_install.files.iter().flatten().enumerate() {
+            let destination = file.destination.as_str();
+            self.add(
+                Phase::PostInstall,
+                &format!("post_install.file.{}", index + 1),
+                &format!("Copy {} to {destination}", file.source),
+                Action::CopyFile {
+                    source: file.source.clone(),
+                    destination: destination.to_owned(),
+                },
+            );
+        }
+        for (index, script) in post_install.scripts.iter().flatten().enumerate() {
+            self.add(
+                Phase::PostInstall,
+                &format!("post_install.script.{}", index + 1),
+                &format!("Run {script} as root"),
+                Action::RunScript {
+                    path: script.clone(),
+                },
+            );
+        }
+    }
+
+    fn finish(&mut self) {
+        self.add(
+            Phase::State,
+            "state.write",
+            "Record what was installed",
+            Action::WriteState,
+        );
+        self.add(
+            Phase::Unmount,
+            "disk.unmount",
+            "Unmount the new system",
+            Action::Unmount,
+        );
+        let image = self
+            .resolved
+            .config
+            .disk
+            .as_ref()
+            .and_then(|disk| disk.image.as_ref());
+        let Some(image) = image.filter(|_| self.resolved.is_image()) else {
+            return;
+        };
+        let path = image.path.clone().unwrap_or_default();
+        self.add(
+            Phase::Unmount,
+            "image.finish",
+            &format!("Write the disk image to {path}"),
+            Action::FinishImage {
+                path,
+                format: image.format.unwrap_or(ImageFormat::Raw),
+            },
+        );
+    }
+}
+
+/// Returns whether a partition is encrypted when the config asks for encryption.
+fn holds_private_data(partition: &PlannedPartition, encrypts_swap: bool) -> bool {
+    const STARTUP: [&str; 3] = ["/boot", "/boot/efi", "/efi"];
+    if !matches!(
+        partition.change,
+        PartitionChange::Create | PartitionChange::Format
+    ) {
+        return false;
+    }
+    if partition.name == "swap" {
+        return encrypts_swap;
+    }
+    partition.filesystem != Some(Filesystem::Vfat)
+        && partition
+            .mount
+            .as_deref()
+            .is_some_and(|mount| !STARTUP.contains(&mount))
+}

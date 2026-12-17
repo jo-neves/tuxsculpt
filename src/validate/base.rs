@@ -1,0 +1,430 @@
+//! Distro, init system, kernel, bootloader and the computer itself.
+
+use jiff::ToSpan;
+
+use super::Checker;
+use crate::{
+    catalog::Catalog,
+    config::{
+        hardware::NetworkManager,
+        security::TorLevel,
+        software::GameLauncher,
+        storage::{HomeEncryption, UnlockMethod},
+        system::{Bootloader, DistroName, Firmware, Init, KernelBuild, Libc, SecureBoot},
+    },
+    diagnostic::Diagnostic,
+};
+
+const KERNEL_CONFIG_BASES: [&str; 3] = ["distro", "defconfig", "localmodconfig"];
+const GIB: u64 = 1 << 30;
+
+impl Checker<'_> {
+    pub(super) fn distro(&mut self) {
+        self.release();
+        let musl = self.distro == DistroName::Alpine;
+        let libc = self.config.system_libs.as_ref().and_then(|libs| libs.libc);
+        let is_wrong = match libc {
+            Some(Libc::Glibc) => musl,
+            Some(Libc::Musl) => !musl,
+            None => false,
+        };
+        if is_wrong {
+            let libc = if musl { "musl" } else { "glibc" };
+            self.report(
+                Diagnostic::error(
+                    "wrong_libc",
+                    "system_libs.libc",
+                    format!("{} always uses {libc}.", self.distro),
+                )
+                .fix(format!("Remove \"libc\", or set it to \"{libc}\".")),
+            );
+        }
+    }
+
+    fn release(&mut self) {
+        const PATH: &str = "distro.release";
+        let release = &self.resolved.target.release;
+        let distro = self.distro;
+        let Some(releases) = Catalog::get().releases(distro) else {
+            if !release.is_empty() {
+                self.report(
+                    Diagnostic::error(
+                        "unknown_release",
+                        PATH,
+                        format!(
+                            "{distro} has no releases. It always installs the latest packages."
+                        ),
+                    )
+                    .fix("Remove \"release\"."),
+                );
+            }
+            return;
+        };
+        let supported: Vec<_> = releases
+            .ends
+            .iter()
+            .filter(|&(_, &end)| end >= self.today)
+            .map(|(name, _)| format!("\"{name}\""))
+            .collect();
+        let use_supported = format!("Use {}.", super::or(&supported));
+        let Some(&end) = releases.ends.get(release) else {
+            self.report(
+                Diagnostic::error(
+                    "unknown_release",
+                    PATH,
+                    format!("{distro} {release} isn't a release tuxsculpt can install."),
+                )
+                .fix(use_supported),
+            );
+            return;
+        };
+        if end < self.today {
+            let message = format!("{distro} {release} stopped getting updates on {end}.");
+            let is_allowed = self
+                .config
+                .distro
+                .as_ref()
+                .is_some_and(|distro| distro.allow_unsupported == Some(true));
+            self.report(if is_allowed {
+                Diagnostic::warning("release_ended", PATH, message).fix(use_supported)
+            } else {
+                Diagnostic::error("release_ended", PATH, message).fix(format!(
+                    "{use_supported} To install it anyway, set \"allow_unsupported\" to true."
+                ))
+            });
+            return;
+        }
+        if end < self.today.saturating_add(6.months()) {
+            self.report(
+                Diagnostic::warning(
+                    "release_ends_soon",
+                    PATH,
+                    format!("{distro} {release} stops getting updates on {end}."),
+                )
+                .fix("Use a newer release, or plan to upgrade before then."),
+            );
+        }
+    }
+
+    pub(super) fn init(&mut self) {
+        let init = self.resolved.init;
+        if init == Init::Systemd {
+            return;
+        }
+        let is_default = self.distro == DistroName::Alpine && init == Init::Openrc;
+        if !is_default {
+            self.report(
+                Diagnostic::warning(
+                    "experimental",
+                    "init",
+                    format!("This init system is experimental on {}.", self.distro),
+                )
+                .fix("Expect some services to need manual setup, or remove \"init\" to use the default."),
+            );
+        }
+        self.needs_systemd();
+    }
+
+    fn needs_systemd(&mut self) {
+        let encryption = self.config.encryption.as_ref();
+        let unlocks_with = |method| {
+            encryption
+                .and_then(|encryption| encryption.unlock.as_ref())
+                .is_some_and(|methods| methods.contains(&method))
+        };
+        let network_manager = self
+            .config
+            .network
+            .as_ref()
+            .and_then(|network| network.manager);
+        for (is_used, path, feature, instead) in [
+            (
+                self.resolved.loader == Bootloader::SystemdBoot,
+                "boot.loader",
+                "systemd-boot",
+                "Use \"grub\" or \"limine\"",
+            ),
+            (
+                unlocks_with(UnlockMethod::Tpm2) || unlocks_with(UnlockMethod::Fido2),
+                "encryption.unlock",
+                "Unlocking with TPM2 or FIDO2",
+                "Use \"passphrase\" or \"keyfile\"",
+            ),
+            (
+                encryption.and_then(|encryption| encryption.home)
+                    == Some(HomeEncryption::SystemdHomed),
+                "encryption.home",
+                "systemd-homed",
+                "Use \"fscrypt\"",
+            ),
+            (
+                network_manager == Some(NetworkManager::SystemdNetworkd),
+                "network.manager",
+                "systemd-networkd",
+                "Use \"networkmanager\"",
+            ),
+        ] {
+            if is_used {
+                self.report(
+                    Diagnostic::error(
+                        "needs_systemd",
+                        path,
+                        format!("{feature} only works with systemd."),
+                    )
+                    .fix(format!("{instead}, or set \"init\" to \"systemd\".")),
+                );
+            }
+        }
+    }
+
+    pub(super) fn kernel(&mut self) {
+        let Some(kernel) = &self.config.kernel else {
+            return;
+        };
+        if kernel.build != Some(KernelBuild::Source) {
+            let keeps_old_versions = self
+                .resolved
+                .selections
+                .iter()
+                .filter(|selection| selection.key.starts_with("kernel."))
+                .filter_map(|selection| Catalog::get().entry(&selection.key))
+                .any(|entry| entry.keeps_old_versions);
+            if kernel.version.is_some() && !keeps_old_versions {
+                self.report(
+                    Diagnostic::error(
+                        "version_not_kept",
+                        "kernel.version",
+                        "This kernel's repo only has the latest version, so a version can't be pinned.".to_owned(),
+                    )
+                    .fix("Remove \"version\", or set \"build\" to \"source\" to compile that version."),
+                );
+            }
+            return;
+        }
+        self.require(
+            kernel.version.is_some(),
+            "kernel.version",
+            "Compiling a kernel needs its version.",
+            "Set \"version\", like \"6.12.8\".",
+        );
+        if kernel.fallback_kernel == Some(false) {
+            self.report(
+                Diagnostic::warning(
+                    "no_fallback_kernel",
+                    "kernel.fallback_kernel",
+                    "If the compiled kernel doesn't start, the system won't either.".to_owned(),
+                )
+                .fix("Remove \"fallback_kernel\" to also install the distro's kernel."),
+            );
+        }
+        let base = kernel
+            .config
+            .as_ref()
+            .and_then(|config| config.base.as_deref());
+        self.kernel_config_base(base.unwrap_or("distro"));
+    }
+
+    fn kernel_config_base(&mut self, base: &str) {
+        const PATH: &str = "kernel.config.base";
+        if base == "localmodconfig" && self.resolved.hardware.is_none() {
+            self.report(
+                Diagnostic::error(
+                    "needs_this_computer",
+                    PATH,
+                    "\"localmodconfig\" only includes drivers this computer uses, and the config is for another one.".to_owned(),
+                )
+                .fix("Use \"distro\", or run tuxsculpt on the computer you're installing."),
+            );
+        }
+        if !KERNEL_CONFIG_BASES.contains(&base) && !base.contains(['/', '\\']) {
+            self.report(
+                Diagnostic::error(
+                    "unknown_id",
+                    PATH,
+                    format!("\"{base}\" isn't a kernel configuration."),
+                )
+                .fix("Use \"distro\", \"defconfig\", \"localmodconfig\", or a path like \"./my.config\"."),
+            );
+        }
+    }
+
+    pub(super) fn boot(&mut self) {
+        let loader = self.resolved.loader;
+        let is_bios = self.resolved.firmware == Firmware::Bios;
+        let secure_boot = self
+            .config
+            .boot
+            .as_ref()
+            .and_then(|boot| boot.secure_boot)
+            .filter(|&secure_boot| secure_boot != SecureBoot::None);
+        let needs_uefi = matches!(
+            loader,
+            Bootloader::SystemdBoot | Bootloader::Refind | Bootloader::EfiStub
+        );
+        if is_bios && needs_uefi {
+            self.report(
+                Diagnostic::error(
+                    "needs_uefi",
+                    "boot.loader",
+                    "This bootloader needs UEFI, and the computer uses BIOS.".to_owned(),
+                )
+                .fix("Use \"grub\" or \"limine\"."),
+            );
+        }
+        if is_bios && secure_boot.is_some() {
+            self.report(
+                Diagnostic::error(
+                    "needs_uefi",
+                    "boot.secure_boot",
+                    "Secure Boot needs UEFI, and the computer uses BIOS.".to_owned(),
+                )
+                .fix("Remove \"secure_boot\"."),
+            );
+        }
+        if secure_boot == Some(SecureBoot::Shim) && loader != Bootloader::Grub {
+            self.report(
+                Diagnostic::error(
+                    "shim_needs_grub",
+                    "boot.secure_boot",
+                    "The distro's signed startup files only work with GRUB.".to_owned(),
+                )
+                .fix("Set \"loader\" to \"grub\", or \"secure_boot\" to \"sbctl\"."),
+            );
+        }
+        self.encrypted_boot();
+        self.snapshot_entries();
+    }
+
+    fn encrypted_boot(&mut self) {
+        const PATH: &str = "encryption.encrypted_boot";
+        let is_encrypted = self
+            .config
+            .encryption
+            .as_ref()
+            .is_some_and(|encryption| encryption.encrypted_boot == Some(true));
+        if !is_encrypted {
+            return;
+        }
+        self.report(if self.resolved.loader == Bootloader::Grub {
+            Diagnostic::warning(
+                "slow_unlock",
+                PATH,
+                "GRUB can take up to a minute to unlock an encrypted /boot.".to_owned(),
+            )
+            .fix("Remove \"encrypted_boot\" to start faster. The rest of the disk stays encrypted.")
+        } else {
+            Diagnostic::error(
+                "boot_cannot_be_encrypted",
+                PATH,
+                "Only GRUB can read an encrypted /boot.".to_owned(),
+            )
+            .fix("Set \"boot.loader\" to \"grub\", or remove \"encrypted_boot\".")
+        });
+    }
+
+    fn snapshot_entries(&mut self) {
+        let wants_entries = self
+            .config
+            .snapshots
+            .as_ref()
+            .is_some_and(|snapshots| snapshots.boot_entries == Some(true));
+        // grub-btrfs and limine-snapper-sync are only packaged on Arch.
+        let is_supported = self.distro == DistroName::Arch
+            && matches!(self.resolved.loader, Bootloader::Grub | Bootloader::Limine);
+        if wants_entries && !is_supported {
+            self.report(
+                Diagnostic::error(
+                    "no_snapshot_entries",
+                    "snapshots.boot_entries",
+                    "Snapshots can only be added to the boot menu on Arch, with GRUB or Limine.".to_owned(),
+                )
+                .fix("Remove \"boot_entries\". You can still restore snapshots from the running system."),
+            );
+        }
+    }
+
+    /// Checks the processor, memory and model.
+    pub(super) fn computer(&mut self) {
+        let Some(hardware) = &self.resolved.hardware else {
+            return;
+        };
+        if hardware.is_apple_silicon() {
+            if self.distro != DistroName::Fedora {
+                self.report(
+                    Diagnostic::error(
+                        "needs_fedora",
+                        "distro.name",
+                        "Macs with Apple's own processor only work with Fedora Asahi Remix."
+                            .to_owned(),
+                    )
+                    .fix("Set it to \"fedora\"."),
+                );
+            }
+        } else if hardware.cpu.architecture != "x86_64" {
+            self.report(
+                Diagnostic::general(
+                    "unsupported_computer",
+                    format!(
+                        "tuxsculpt can't install on {} computers yet, except Macs.",
+                        hardware.cpu.architecture
+                    ),
+                )
+                .fix("Use a computer with an Intel or AMD processor."),
+            );
+        }
+        if hardware.apple_t2 && self.distro == DistroName::Alpine {
+            self.report(
+                Diagnostic::error(
+                    "no_t2_support",
+                    "distro.name",
+                    "Alpine has no kernel for Macs with a T2 chip, so the keyboard and trackpad wouldn't work.".to_owned(),
+                )
+                .fix("Use \"arch\", \"debian\", \"ubuntu\", or \"fedora\"."),
+            );
+        }
+        let (needed, system) = if self.has_desktop() {
+            (4, "desktop")
+        } else {
+            (2, "server")
+        };
+        // Firmware and graphics keep some memory for themselves, so 1/8 less still counts.
+        let is_low = hardware
+            .memory_bytes
+            .is_some_and(|bytes| bytes < needed * GIB / 8 * 7);
+        if is_low {
+            self.report(Diagnostic {
+                path: None,
+                ..Diagnostic::warning(
+                    "low_memory",
+                    "",
+                    format!("A {system} needs {needed} GB of memory, and this computer has less."),
+                )
+                .fix("The install may fail. Use a smaller setup or another computer.")
+            });
+        }
+    }
+
+    pub(super) fn has_desktop(&self) -> bool {
+        self.config
+            .desktop
+            .as_ref()
+            .and_then(|desktop| desktop.environments.as_ref())
+            .is_some_and(|environments| !environments.is_empty())
+    }
+
+    pub(super) fn tor_level(&self) -> TorLevel {
+        self.config
+            .privacy
+            .as_ref()
+            .and_then(|privacy| privacy.tor)
+            .unwrap_or(TorLevel::None)
+    }
+
+    pub(super) fn launchers(&self) -> &[GameLauncher] {
+        self.config
+            .gaming
+            .as_ref()
+            .and_then(|gaming| gaming.launchers.as_deref())
+            .unwrap_or_default()
+    }
+}
