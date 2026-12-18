@@ -1,5 +1,8 @@
 //! Development tasks. Run them with `cargo xtask <task>`.
 
+mod e2e;
+mod vm;
+
 use std::{path::Path, process::ExitCode};
 
 const SCHEMA_PATH: &str = concat!(
@@ -8,7 +11,9 @@ const SCHEMA_PATH: &str = concat!(
 );
 const USAGE: &str = "Usage:
   cargo xtask schema          Write schema/tuxsculpt.schema.json
-  cargo xtask schema --check  Check that the file is up to date";
+  cargo xtask schema --check  Check that the file is up to date
+  cargo xtask e2e <iso>       Install in virtual machines, using the Arch ISO at <iso>
+  cargo xtask e2e --check     Only start the systems that the last run installed";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +21,8 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["schema"] => write_schema(Path::new(SCHEMA_PATH)),
         ["schema", "--check"] => check_schema(Path::new(SCHEMA_PATH)),
+        ["e2e", "--check"] => e2e::check(),
+        ["e2e", iso] => e2e::run(Path::new(iso)),
         _ => Err(USAGE.to_owned()),
     };
     match result {

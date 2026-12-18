@@ -9,14 +9,22 @@ use crate::{
     catalog::Target,
     config::{
         Config,
-        storage::Filesystem,
+        storage::{Filesystem, SwapKind},
         system::{Bootloader, Init},
+        text::Size,
     },
     detect::Hardware,
 };
 
 pub use self::graphics::{CURRENT_NVIDIA_BRANCH, GraphicsDriver, NvidiaGeneration};
 pub use self::selection::Selection;
+
+const GIB: u64 = 1 << 30;
+/// Swap never needs more than this unless memory is saved to it.
+const MAX_SWAP_GIB: u64 = 8;
+const UNKNOWN_MEMORY_SWAP_GIB: u64 = 4;
+/// The size of a swap file when the config doesn't say.
+pub(crate) const DEFAULT_SWAP_FILE_GIB: u64 = 4;
 
 /// A config with every choice made.
 #[derive(Debug, Clone)]
@@ -45,6 +53,37 @@ impl Resolved {
     #[must_use]
     pub fn is_image(&self) -> bool {
         is_image(&self.config)
+    }
+
+    /// Returns how much of the disk swap takes. `None` when it isn't on the disk.
+    #[must_use]
+    pub fn swap_size(&self) -> Option<Size> {
+        let swap = self.config.disk.as_ref()?.swap.as_ref()?;
+        let default = match swap.kind? {
+            SwapKind::Partition => self.swap_partition_gib(),
+            SwapKind::File => DEFAULT_SWAP_FILE_GIB,
+            SwapKind::None | SwapKind::Zram => return None,
+        };
+        Some(swap.size.clone().unwrap_or_else(|| Size::from_gib(default)))
+    }
+
+    /// Returns the size of a swap partition when the config doesn't say.
+    fn swap_partition_gib(&self) -> u64 {
+        let memory = self
+            .hardware
+            .as_ref()
+            .and_then(|hardware| hardware.memory_bytes)
+            .map(|bytes| bytes.div_ceil(GIB));
+        let hibernates = self
+            .config
+            .encryption
+            .as_ref()
+            .is_some_and(|encryption| encryption.hibernation == Some(true));
+        match memory {
+            Some(memory) if hibernates => memory,
+            Some(memory) => memory.min(MAX_SWAP_GIB),
+            None => UNKNOWN_MEMORY_SWAP_GIB,
+        }
     }
 
     /// Returns whether a catalog entry was chosen.

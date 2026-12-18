@@ -220,6 +220,7 @@ fn merge_source(
     chain: &mut Vec<Source>,
 ) -> Result<(), Diagnostic> {
     let label = source.label();
+    tracing::debug!(config = label, "Reading a config");
     let identity = source.identity();
     if chain.contains(&identity) {
         return Err(Diagnostic::error(

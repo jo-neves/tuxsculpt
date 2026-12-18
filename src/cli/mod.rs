@@ -2,6 +2,7 @@
 //! results and problems are JSON on standard output.
 
 mod inputs;
+mod install;
 mod text;
 
 use std::{
@@ -16,21 +17,38 @@ use jiff::Zoned;
 use serde::Serialize;
 use serde_json::json;
 
-use self::inputs::SystemInputs;
+use self::{
+    inputs::SystemInputs,
+    install::{ApplyArgs, PreflightArgs},
+};
 use crate::{
     catalog::{Catalog, ExplainError, Explanation, explain},
     config::{Config, layers, system::DistroName},
     detect::{Hardware, linux},
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, Severity},
     plan::{Plan, plan},
+    record::{
+        crash::{self, Crash},
+        log,
+        report::{self, Parts, Records},
+    },
 };
+
+#[cfg(target_os = "linux")]
+use crate::{config::text::SecretRef, exec, record::secret};
 
 /// The config, or the command itself, is wrong.
 const INVALID: u8 = 2;
+/// This computer isn't ready, or the plan changed.
+const NOT_READY: u8 = 3;
 /// The command failed while it ran.
 const FAILED: u8 = 4;
+/// The user still has to agree to something, or a secret is missing.
+const NEEDS_CONFIRMATION: u8 = 5;
 /// The command doesn't work on this operating system.
 const UNSUPPORTED_HOST: u8 = 7;
+/// There's a bug in `tuxsculpt`.
+const CRASHED: u8 = 10;
 
 /// Installs a Linux system configured however you like.
 #[derive(Debug, Parser)]
@@ -39,6 +57,9 @@ struct Cli {
     /// Print results and problems as JSON.
     #[arg(long, global = true)]
     json: bool,
+    /// Print what tuxsculpt does to standard error.
+    #[arg(long, global = true)]
+    verbose: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -53,6 +74,10 @@ enum Command {
     Validate(ConfigArgs),
     /// Show every step an install would take. Changes nothing.
     Plan(ConfigArgs),
+    /// Check that this computer can run an install. Changes nothing on its disks.
+    Preflight(PreflightArgs),
+    /// Install a system. Never asks anything.
+    Apply(ApplyArgs),
     /// Explain a config option or one of its values.
     Explain {
         /// The option, like "audio.server" or "pipewire".
@@ -64,6 +89,8 @@ enum Command {
     /// Look at the built-in presets.
     #[command(subcommand)]
     Presets(PresetsCommand),
+    /// Save a problem report, with secrets and personal details removed. Uploads nothing.
+    Report(ReportArgs),
 }
 
 #[derive(Debug, Args)]
@@ -78,6 +105,28 @@ struct ConfigArgs {
     /// Check against another computer, using the output of "tuxsculpt detect --json" from it.
     #[arg(long, value_name = "FILE")]
     hardware: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct ReportArgs {
+    /// The config that has the problem, as in "tuxsculpt plan".
+    #[arg(short, long = "config", value_name = "CONFIG")]
+    config: Vec<String>,
+    /// Change 1 value, as in "tuxsculpt plan".
+    #[arg(long, value_name = "FIELD=VALUE")]
+    set: Vec<String>,
+    /// Use the output of "tuxsculpt detect --json" from another computer.
+    #[arg(long, value_name = "FILE")]
+    hardware: Option<PathBuf>,
+    /// Read the logs of an installed system that doesn't start, from its disk.
+    #[arg(long, value_name = "DISK")]
+    from: Option<String>,
+    /// Add a crash file. The newest one next to the log is added when left out.
+    #[arg(long, value_name = "FILE")]
+    crash: Option<PathBuf>,
+    /// Where to save the report. A new file in this folder when left out.
+    #[arg(long, value_name = "FILE")]
+    output: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -147,10 +196,11 @@ impl Reply {
 /// Runs the command in `args`, whose first item is the program's name.
 pub fn run(args: Vec<OsString>) -> ExitCode {
     let wants_json = args.iter().any(|arg| arg == "--json");
-    let reply = match Cli::try_parse_from(args) {
+    let reply = crash::catch(|| match Cli::try_parse_from(args) {
         Ok(cli) => execute(cli),
         Err(error) => usage(&error, wants_json),
-    };
+    })
+    .unwrap_or_else(|crash| crashed(&crash, wants_json));
     // When standard error can't be written to, nowhere is left to say so.
     let _ = print(&mut std::io::stderr(), &reply.stderr);
     if let Err(error) = print(&mut std::io::stdout(), &reply.stdout) {
@@ -193,7 +243,53 @@ fn usage(error: &clap::Error, json: bool) -> Reply {
     Reply::failure(json, &[problem], INVALID)
 }
 
+fn crashed(crash: &Crash, json: bool) -> Reply {
+    let (stderr, fix) = match &crash.file {
+        Some(file) => {
+            let command = format!("tuxsculpt report --crash \"{}\"", file.display());
+            let fix = format!(
+                "Create a report with: {command}. Then send it to {}.",
+                report::ISSUE_FORM
+            );
+            (text::crash(&command), fix)
+        }
+        None => (
+            text::unsaved_crash(&crash.details),
+            format!(
+                "Send these details to {}: {}",
+                report::ISSUE_FORM,
+                crash.details
+            ),
+        ),
+    };
+    if !json {
+        return Reply {
+            stdout: String::new(),
+            stderr,
+            code: CRASHED,
+        };
+    }
+    let problem = json!({
+        "severity": Severity::Error,
+        "code": "crash",
+        "message": text::CRASHED,
+        "fix": fix,
+        "log": crash.file,
+    });
+    Reply {
+        stdout: to_json(&json!({ "problems": [problem] })),
+        stderr: String::new(),
+        code: CRASHED,
+    }
+}
+
 fn execute(cli: Cli) -> Reply {
+    log::start(cli.verbose);
+    // For the tests, because there's no known way to make tuxsculpt crash.
+    #[cfg(debug_assertions)]
+    if let Ok(message) = std::env::var("TUXSCULPT_CRASH") {
+        panic!("{message}");
+    }
     let json = cli.json;
     match cli.command {
         Command::Detect => detect(json),
@@ -207,6 +303,8 @@ fn execute(cli: Cli) -> Reply {
             };
             with_note(reply, &note)
         }
+        Command::Preflight(args) => install::preflight(&args, json),
+        Command::Apply(args) => install::apply(args, json),
         Command::Explain { option } => match explain(&option) {
             Ok(explanation) => Reply::result(json, &explanation, text::explanation),
             Err(error) => Reply::failure(json, &[unknown_option(&option, error)], INVALID),
@@ -230,6 +328,131 @@ fn execute(cli: Cli) -> Reply {
             Reply::result(json, &names, |names| format!("{}\n", names.join("\n")))
         }
         Command::Presets(PresetsCommand::Show { name }) => show_preset(&name, json),
+        Command::Report(args) => save_report(&args, json),
+    }
+}
+
+/// The secret that unlocks a disk whose config isn't given.
+#[cfg(target_os = "linux")]
+const DISK_SECRET: &str = "disk_passphrase";
+
+/// Finds the logs of an earlier install, on this computer or on the disk in `args`.
+#[cfg(target_os = "linux")]
+fn records(args: &ReportArgs, config: Option<&Config>) -> Result<Records, Diagnostic> {
+    let Some(disk) = &args.from else {
+        return Ok(exec::from_this_computer());
+    };
+    let named = config.and_then(|config| config.encryption.as_ref()?.passphrase.as_ref());
+    let name = named.map_or(DISK_SECRET, |secret| secret.secret.as_str());
+    let secrets = secret::from_environment();
+    let passphrase = secrets.get(name).map(String::as_str);
+    exec::from_disk(disk, passphrase).map_err(|failure| {
+        let problem = failure.into_diagnostic();
+        if problem.code != "missing_secret" {
+            return problem;
+        }
+        let variable = format!("{}{name}", SecretRef::VARIABLE_PREFIX);
+        problem.fix(format!(
+            "Set the environment variable {variable}, then try again."
+        ))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn records(args: &ReportArgs, _config: Option<&Config>) -> Result<Records, Diagnostic> {
+    if args.from.is_none() {
+        return Ok(Records::missing(
+            "Systems can only be installed from Linux.",
+        ));
+    }
+    let message = "Disks can only be read on Linux.".to_owned();
+    Err(Diagnostic::general("unsupported_host", message).fix("Use a Linux live system."))
+}
+
+/// Returns the exit code for logs that couldn't be read.
+fn not_read(problem: &Diagnostic) -> u8 {
+    match problem.code {
+        "missing_secret" => NEEDS_CONFIRMATION,
+        "needs_root" => NOT_READY,
+        "unsupported_host" => UNSUPPORTED_HOST,
+        _ => FAILED,
+    }
+}
+
+/// Saves a report. Anything that can't be read is left out, because it may be the problem.
+fn save_report(args: &ReportArgs, json: bool) -> Reply {
+    let mut problems = Vec::new();
+    let mut note = |problem: Diagnostic| {
+        let reason = problem.message.clone();
+        problems.push(problem);
+        reason
+    };
+    let config = if args.config.is_empty() && args.set.is_empty() {
+        Err("Add it with \"-c <config>\".".to_owned())
+    } else {
+        layers::load(&args.config, &args.set, &SystemInputs).map_err(&mut note)
+    };
+    let records = match records(args, config.as_ref().ok()) {
+        Ok(records) => records,
+        Err(problem) => {
+            let code = not_read(&problem);
+            return Reply::failure(json, &[problem], code);
+        }
+    };
+    // What the install used is closer to the problem than what's there now.
+    let config = match (config, &records.config) {
+        (Err(_), Some(used)) if args.config.is_empty() && args.set.is_empty() => Ok(used.clone()),
+        (config, _) => config,
+    };
+    let detected = match (&args.hardware, &records.hardware) {
+        (None, Some(used)) => Ok((Some(used.clone()), String::new())),
+        (report, _) => hardware(report.as_deref()),
+    };
+    let hardware = match detected {
+        Ok((Some(hardware), _)) => Ok(hardware),
+        Ok((None, reason)) if !reason.is_empty() => Err(reason.trim_end().to_owned()),
+        Ok((None, _)) => Err("It can only be detected on Linux.".to_owned()),
+        Err(problem) => Err(note(problem)),
+    };
+    let plan = match &config {
+        Ok(config) => plan(config, hardware.as_ref().ok(), Zoned::now().date()).map_err(|found| {
+            problems.extend(found);
+            "The config has errors.".to_owned()
+        }),
+        Err(_) => Err("It needs a config that can be read.".to_owned()),
+    };
+    let crash = match &args.crash {
+        Some(file) => std::fs::read_to_string(file)
+            .map_err(|error| format!("Couldn't read {}: {error}.", file.display())),
+        None => records.crash.ok_or_else(|| {
+            "If tuxsculpt crashed, add the file it saved with \"--crash <file>\".".to_owned()
+        }),
+    };
+    let path = args.output.clone().unwrap_or_else(|| {
+        let now = Zoned::now().strftime("%Y-%m-%d-%H%M%S").to_string();
+        PathBuf::from(format!("tuxsculpt-report-{now}.tar.gz"))
+    });
+    let parts = Parts {
+        log: records.log,
+        journal: records.journal,
+        used: (records.config, records.hardware),
+        crash,
+        sources: args.config.clone(),
+        config,
+        plan,
+        hardware,
+        problems,
+    };
+    match report::save(parts, &path) {
+        Ok(report) => Reply::result(json, &report, text::report),
+        Err(error) => {
+            let problem = Diagnostic::general(
+                "report_not_saved",
+                format!("Couldn't save the report to {}: {error}.", path.display()),
+            )
+            .fix("Choose another place with \"--output <file>\". The file must not exist yet.");
+            Reply::failure(json, &[problem], FAILED)
+        }
     }
 }
 
@@ -387,6 +610,19 @@ mod tests {
     use clap::CommandFactory as _;
 
     use super::*;
+
+    #[test]
+    fn logs_that_cannot_be_read_have_the_documented_exit_codes() {
+        for (code, expected) in [
+            ("missing_secret", 5),
+            ("needs_root", 3),
+            ("unsupported_host", 7),
+            ("no_records", 4),
+        ] {
+            let problem = Diagnostic::general(code, String::new());
+            assert_eq!(not_read(&problem), expected, "{code}");
+        }
+    }
 
     #[test]
     fn arguments_are_consistent() {

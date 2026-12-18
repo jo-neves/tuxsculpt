@@ -7,8 +7,12 @@ use crate::{
     detect::{Disk, Hardware},
     diagnostic::{Diagnostic, Severity},
     plan::{Action, AffectedDisk, CodeKind, Need, PartitionFate, Plan, RunsCode},
+    record::report::{ISSUE_FORM, Report},
     text::{count, size},
 };
+
+#[cfg(target_os = "linux")]
+use crate::exec::Installed;
 
 // Writing to a string can't fail, so the results of `write!` are ignored below.
 
@@ -31,6 +35,82 @@ pub(super) fn problems(problems: &[Diagnostic]) -> String {
         }
         text
     })
+}
+
+pub(super) const CRASHED: &str =
+    "tuxsculpt crashed. This is a bug in tuxsculpt, not a mistake of yours.";
+
+pub(super) fn crash(report_command: &str) -> String {
+    format!(
+        "{CRASHED}\n\n\
+         Create a report, which leaves out secrets and personal details:\n  \
+         {report_command}\n\
+         Then send it to:\n  \
+         {ISSUE_FORM}\n"
+    )
+}
+
+pub(super) fn unsaved_crash(details: &str) -> String {
+    format!(
+        "{details}\n\
+         {CRASHED}\n\
+         The details above couldn't be saved. Remove anything personal, then send them to:\n  \
+         {ISSUE_FORM}\n"
+    )
+}
+
+pub(super) fn report(report: &Report) -> String {
+    let mut text = format!("Saved the report to {}.\n\nIt holds:\n", report.path);
+    for file in &report.files {
+        let _ = writeln!(text, "  {:<15} {}", file.name, file.description);
+    }
+    if !report.missing.is_empty() {
+        text.push_str("\nIt doesn't hold:\n");
+        for missing in &report.missing {
+            let _ = writeln!(text, "  {:<15} {}", missing.name, missing.reason);
+        }
+    }
+    let _ = write!(
+        text,
+        "\nSecrets, names, serial numbers and addresses were replaced with labels. Some details \
+         can't be recognized, so read the files before you share them.\n\
+         Nothing was uploaded. To send the report, attach it at:\n  {}\n",
+        report.send_to
+    );
+    text
+}
+
+/// How to continue an install that stopped.
+#[cfg(target_os = "linux")]
+pub(super) const RESUME: &str = "Run the same command again with \"--resume\" to continue.";
+
+/// Says what to do after an install stopped before it finished.
+#[cfg(target_os = "linux")]
+pub(super) fn interrupted(has_failed: bool, log: &str) -> String {
+    if !has_failed {
+        return format!("\n{RESUME}\n");
+    }
+    format!(
+        "\n{RESUME}\n\n\
+         The log is {log}. It's lost when this computer restarts.\n\
+         If this looks like a bug, create a report, which leaves out secrets and personal details. \
+         Use \"--output\" to save it on another disk, such as a USB stick:\n  \
+         tuxsculpt report --output <file>\n\
+         Then send it to:\n  \
+         {ISSUE_FORM}\n"
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn installed(installed: &Installed) -> String {
+    match &installed.image {
+        Some(path) => format!("Built the disk image {path}.\n"),
+        None => {
+            "Installed the system. Restart this computer to use it, and remove the installation \
+                 medium.\n"
+                .to_owned()
+        }
+    }
 }
 
 pub(super) fn validation(is_valid: bool, found: &[Diagnostic], code: &[RunsCode]) -> String {

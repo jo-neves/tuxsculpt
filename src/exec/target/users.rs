@@ -1,0 +1,308 @@
+//! User accounts on the new system.
+
+use std::{ops::RangeInclusive, path::Path};
+
+use super::system::Chroot;
+use crate::{
+    config::security::{Account, LoginShell, PrivilegeTool},
+    exec::{Failure, succeeded},
+};
+
+/// The group whose members can run commands as root.
+const ADMIN_GROUP: &str = "wheel";
+/// The IDs that `useradd` gives to people. Lower ones are for the system.
+const USER_IDS: RangeInclusive<u32> = 1000..=60_000;
+
+/// Creates a user. Does nothing twice, so an interrupted install can continue.
+pub(in crate::exec) fn create(
+    chroot: Chroot,
+    account: &Account,
+    tool: PrivilegeTool,
+    password: Option<&str>,
+) -> Result<(), Failure> {
+    let name = account.name.as_str();
+    let is_admin = account.admin == Some(true);
+    if !exists(chroot, name)? {
+        let mut args = vec!["--create-home"];
+        if is_admin {
+            args.extend(["--groups", ADMIN_GROUP]);
+        }
+        if let Some(shell) = account.login_shell {
+            args.extend(["--shell", shell_path(shell)]);
+        }
+        if let Some(full_name) = &account.full_name {
+            args.extend(["--comment", full_name.as_str()]);
+        }
+        args.extend(["--", name]);
+        chroot.run("useradd", args)?;
+    }
+    let (options, password): (&[&str], _) = match (password, &account.password_hash) {
+        (Some(password), _) => (&[], Some(password)),
+        (None, Some(hash)) => (&["--encrypted"], Some(hash.as_str())),
+        (None, None) => (&[], None),
+    };
+    if let Some(password) = password {
+        let command = Chroot::command("chpasswd", options.iter().copied());
+        chroot
+            .runner
+            .run(&command.input(format!("{name}:{password}\n")))?;
+    }
+    if is_admin {
+        allow_admins(chroot, tool)?;
+    }
+    let mut keys = String::new();
+    for key in account.ssh_keys.iter().flatten() {
+        keys.push_str(key.as_str());
+        keys.push('\n');
+    }
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let folder = format!("/home/{name}/.ssh");
+    let args = [
+        "--directory",
+        "--owner",
+        name,
+        "--group",
+        name,
+        "--mode",
+        "0700",
+        "--",
+        &folder,
+    ];
+    chroot.run("install", args)?;
+    chroot.write_as(name, &format!("{folder}/authorized_keys"), "0600", keys)
+}
+
+/// Returns whether an interrupted install created the user already. Fails when the name belongs to
+/// the system, because that account can't be used to sign in.
+fn exists(chroot: Chroot, name: &str) -> Result<bool, Failure> {
+    let id = match chroot.run("id", ["--user", "--", name]) {
+        Ok(id) => id,
+        Err(Failure::Problem(_)) => return Ok(false),
+        Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+    };
+    let is_person = id.trim().parse().is_ok_and(|id| USER_IDS.contains(&id));
+    if !is_person {
+        return Err(Failure::problem(
+            "system_account",
+            format!("The system uses the name \"{name}\" itself. Give the user another name."),
+        ));
+    }
+    Ok(true)
+}
+
+/// Creates the missing folders for a file in a user's home, so that they belong to the user.
+/// Does nothing for files elsewhere.
+pub(in crate::exec) fn create_home_folders(
+    chroot: Chroot,
+    user: &str,
+    file: &str,
+) -> Result<(), Failure> {
+    let home = format!("/home/{user}");
+    let home = Path::new(&home);
+    let parents = Path::new(file)
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != home && folder.starts_with(home))
+        .filter_map(Path::to_str);
+    let mut missing = Vec::new();
+    for folder in parents {
+        if succeeded(chroot.run("test", ["-d", folder]))? {
+            break;
+        }
+        missing.push(folder);
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let options = [
+        "--directory",
+        "--owner",
+        user,
+        "--group",
+        user,
+        "--mode",
+        "0755",
+        "--",
+    ];
+    // Parents first, because `install` gives the ones it has to add itself to root.
+    let args = options.into_iter().chain(missing.into_iter().rev());
+    chroot.run("install", args).map(|_| ())
+}
+
+fn allow_admins(chroot: Chroot, tool: PrivilegeTool) -> Result<(), Failure> {
+    match tool {
+        PrivilegeTool::Sudo => {
+            let rule = format!("%{ADMIN_GROUP} ALL=(ALL:ALL) ALL\n");
+            chroot.write("/etc/sudoers.d/10-tuxsculpt", "0440", rule)
+        }
+        PrivilegeTool::Doas => chroot.write(
+            "/etc/doas.conf",
+            "0400",
+            format!("permit persist :{ADMIN_GROUP}\n"),
+        ),
+    }
+}
+
+fn shell_path(shell: LoginShell) -> &'static str {
+    match shell {
+        LoginShell::Bash => "/usr/bin/bash",
+        LoginShell::Zsh => "/usr/bin/zsh",
+        LoginShell::Fish => "/usr/bin/fish",
+        LoginShell::Nushell => "/usr/bin/nu",
+    }
+}
+
+/// Adds a user to groups, and creates the ones that no package did.
+pub(in crate::exec) fn join_groups(
+    chroot: Chroot,
+    user: &str,
+    groups: &[String],
+) -> Result<(), Failure> {
+    for group in groups {
+        chroot.run("groupadd", ["--force", "--", group])?;
+    }
+    let args = ["--append", "--groups", &groups.join(","), "--", user];
+    chroot.run("usermod", args).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::exec::testing::Recorder;
+
+    const PASSWORD: &str = "correct horse";
+
+    fn account(changes: &Value) -> Account {
+        let mut account = json!({ "name": "ana" });
+        json_patch::merge(&mut account, changes);
+        serde_json::from_value(account).unwrap()
+    }
+
+    fn new_user(account: &Account, tool: PrivilegeTool, password: Option<&str>) -> Recorder {
+        let runner = Recorder::default().fail("id --user");
+        create(Chroot { runner: &runner }, account, tool, password).unwrap();
+        runner
+    }
+
+    #[test]
+    fn the_password_is_only_passed_as_input() {
+        let runner = new_user(&account(&json!({})), PrivilegeTool::Sudo, Some(PASSWORD));
+        runner.find("useradd --create-home -- ana");
+        assert!(runner.find("chpasswd").has_input("ana:correct horse\n"));
+        assert!(!runner.lines().concat().contains(PASSWORD));
+        assert!(!runner.lines().concat().contains("sudoers"));
+    }
+
+    #[test]
+    fn a_hash_is_not_hashed_again() {
+        let hash = "$6$abcdefgh$0123456789012345678901234567890";
+        let runner = new_user(
+            &account(&json!({ "password_hash": hash })),
+            PrivilegeTool::Sudo,
+            None,
+        );
+        assert!(runner.find("chpasswd --encrypted").has_input(hash));
+        assert!(!runner.lines().concat().contains(hash));
+    }
+
+    #[test]
+    fn admins_can_run_commands_as_root() {
+        let admin = account(&json!({ "admin": true, "login_shell": "zsh", "full_name": "Ana B" }));
+        let runner = new_user(&admin, PrivilegeTool::Sudo, None);
+        runner.find(
+            "useradd --create-home --groups wheel --shell /usr/bin/zsh --comment \"Ana B\" -- ana",
+        );
+        let rule = runner.find("--mode 0440 -- /dev/stdin /etc/sudoers.d/10-tuxsculpt");
+        assert!(rule.has_input("%wheel ALL=(ALL:ALL) ALL\n"));
+        let runner = new_user(&admin, PrivilegeTool::Doas, None);
+        assert!(
+            runner
+                .find("/etc/doas.conf")
+                .has_input("permit persist :wheel\n")
+        );
+    }
+
+    #[test]
+    fn only_the_user_can_change_their_ssh_keys() {
+        let keys = json!({ "ssh_keys": ["ssh-ed25519 AAAA ana", "ssh-ed25519 BBBB"] });
+        let runner = new_user(&account(&keys), PrivilegeTool::Sudo, None);
+        runner.find("install --directory --owner ana --group ana --mode 0700 -- /home/ana/.ssh");
+        let file =
+            runner.find("--owner ana --mode 0600 -- /dev/stdin /home/ana/.ssh/authorized_keys");
+        assert!(file.has_input("ssh-ed25519 AAAA ana\nssh-ed25519 BBBB\n"));
+    }
+
+    #[test]
+    fn a_system_account_is_not_taken_over() {
+        let runner = Recorder::default().answer("id --user", "14\n");
+        let result = create(
+            Chroot { runner: &runner },
+            &account(&json!({ "name": "ftp" })),
+            PrivilegeTool::Sudo,
+            Some(PASSWORD),
+        );
+        let Err(Failure::Problem(problem)) = result else {
+            panic!("it worked");
+        };
+        assert_eq!(problem.code, "system_account");
+        assert!(!runner.lines().concat().contains("chpasswd"));
+    }
+
+    #[test]
+    fn new_folders_in_a_home_belong_to_the_user() {
+        let runner = Recorder::default().fail("test -d /home/ana/.config");
+        let chroot = Chroot { runner: &runner };
+        create_home_folders(chroot, "ana", "/home/ana/.config/nvim/init.lua").unwrap();
+        runner.find(
+            "install --directory --owner ana --group ana --mode 0755 -- /home/ana/.config /home/ana/.config/nvim",
+        );
+    }
+
+    #[test]
+    fn folders_that_exist_or_are_elsewhere_are_left_alone() {
+        for file in [
+            "/home/ana/.config/x",
+            "/home/ana/x",
+            "/home/anabel/a/x",
+            "/srv/a/x",
+        ] {
+            let runner = Recorder::default();
+            create_home_folders(Chroot { runner: &runner }, "ana", file).unwrap();
+            assert!(
+                !runner.lines().concat().contains("install --directory"),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_from_an_interrupted_attempt_is_kept() {
+        let runner = Recorder::default().answer("id --user", "1000\n");
+        create(
+            Chroot { runner: &runner },
+            &account(&json!({})),
+            PrivilegeTool::Sudo,
+            Some(PASSWORD),
+        )
+        .unwrap();
+        assert!(!runner.lines().concat().contains("useradd"));
+        runner.find("chpasswd");
+    }
+
+    #[test]
+    fn groups_are_created_when_missing() {
+        let runner = Recorder::default();
+        join_groups(
+            Chroot { runner: &runner },
+            "ana",
+            &["docker".to_owned(), "video".to_owned()],
+        )
+        .unwrap();
+        runner.find("groupadd --force -- docker");
+        runner.find("usermod --append --groups docker,video -- ana");
+    }
+}

@@ -1,0 +1,240 @@
+//! A QEMU virtual machine, controlled through its serial console.
+
+use std::{
+    fs::File,
+    io::{Read as _, Write as _},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{Receiver, RecvTimeoutError, channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
+const FIRMWARE_VARIABLES: &str = "/usr/share/OVMF/OVMF_VARS.fd";
+const MEMORY: &str = "3G";
+const PROCESSORS: &str = "4";
+/// Printed by the shell after each command, before its exit code.
+const DONE: &str = "e2e-exit-code:";
+const PROMPT: &str = "e2e-ready>";
+
+/// How a machine starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Firmware {
+    Bios,
+    Uefi,
+}
+
+/// What a machine is made of.
+pub(crate) struct Setup<'a> {
+    /// Its log is saved as this.
+    pub(crate) name: &'a str,
+    pub(crate) firmware: Firmware,
+    /// The machine whose UEFI settings it starts with. They're empty when left out.
+    pub(crate) same_computer_as: Option<&'a str>,
+    /// A live system to start from.
+    pub(crate) iso: Option<&'a Path>,
+    /// A folder the machine sees as a disk with this label.
+    pub(crate) shared: Option<(&'a Path, &'a str)>,
+    /// Disk images. The file's name without its extension is the disk's serial number.
+    pub(crate) disks: &'a [PathBuf],
+}
+
+/// A running machine. Stops when dropped.
+pub(crate) struct Vm {
+    process: Child,
+    input: ChildStdin,
+    output: Receiver<Vec<u8>>,
+    /// Everything on the console that wasn't waited for yet.
+    unread: String,
+    log: File,
+}
+
+impl Vm {
+    /// Starts a machine. Files it needs go in `folder`.
+    pub(crate) fn start(folder: &Path, setup: &Setup) -> Result<Self, String> {
+        let mut command = Command::new("qemu-system-x86_64");
+        command
+            .args(["-machine", "q35,accel=kvm", "-cpu", "host"])
+            .args(["-m", MEMORY, "-smp", PROCESSORS])
+            .args(["-display", "none", "-serial", "stdio", "-monitor", "none"])
+            .args(["-nic", "user,model=virtio-net-pci", "-no-reboot"]);
+        if setup.firmware == Firmware::Uefi {
+            let settings_of = |name: &str| folder.join(format!("{name}-variables.fd"));
+            let original = setup
+                .same_computer_as
+                .map_or_else(|| PathBuf::from(FIRMWARE_VARIABLES), settings_of);
+            let variables = settings_of(setup.name);
+            std::fs::copy(&original, &variables)
+                .map_err(|error| format!("Couldn't copy {}: {error}.", original.display()))?;
+            let code = format!("if=pflash,format=raw,readonly=on,file={FIRMWARE}");
+            let variables = format!("if=pflash,format=raw,file={}", variables.display());
+            command.args(["-drive", &code, "-drive", &variables]);
+        }
+        if let Some(iso) = setup.iso {
+            command.args(["-cdrom", &iso.display().to_string(), "-boot", "d"]);
+        }
+        if let Some((shared, label)) = setup.shared {
+            let drive = format!(
+                "if=virtio,readonly=on,format=raw,file.driver=vvfat,file.dir={},file.label={label}",
+                shared.display()
+            );
+            command.args(["-drive", &drive]);
+        }
+        for disk in setup.disks {
+            let serial = disk.file_stem().unwrap_or_default().to_string_lossy();
+            let drive = format!(
+                "if=none,format=raw,discard=unmap,id={serial},file={}",
+                disk.display()
+            );
+            let device = format!("virtio-blk-pci,drive={serial},serial={serial}");
+            command.args(["-drive", &drive, "-device", &device]);
+        }
+        let mut process = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Couldn't start qemu-system-x86_64: {error}."))?;
+        let (Some(input), Some(mut console)) = (process.stdin.take(), process.stdout.take()) else {
+            return Err("The machine has no console.".to_owned());
+        };
+        let (sender, output) = channel();
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(length @ 1..) = console.read(&mut buffer) {
+                if sender.send(buffer[..length].to_vec()).is_err() {
+                    return;
+                }
+            }
+        });
+        let log = folder.join(format!("{}.log", setup.name));
+        let log = File::create(&log)
+            .map_err(|error| format!("Couldn't create {}: {error}.", log.display()))?;
+        Ok(Self {
+            process,
+            input,
+            output,
+            unread: String::new(),
+            log,
+        })
+    }
+
+    /// Waits until one of `texts` is on the console. Returns its position and everything before it.
+    pub(crate) fn expect(
+        &mut self,
+        texts: &[&str],
+        timeout: Duration,
+    ) -> Result<(usize, String), String> {
+        let end = Instant::now() + timeout;
+        loop {
+            let found = texts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, text)| Some((self.unread.find(text)?, index, text.len())))
+                .min();
+            if let Some((start, index, length)) = found {
+                let before = self.unread[..start].to_owned();
+                self.unread.drain(..start + length);
+                return Ok((index, before));
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            let problem = match self.output.recv_timeout(left) {
+                Ok(bytes) => {
+                    self.log
+                        .write_all(&bytes)
+                        .map_err(|error| format!("Couldn't write the console's log: {error}."))?;
+                    self.unread.push_str(&String::from_utf8_lossy(&bytes));
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => "it took too long",
+                Err(RecvTimeoutError::Disconnected) => "the machine stopped",
+            };
+            let start = self.unread.len().saturating_sub(2000);
+            let start = self.unread.ceil_char_boundary(start);
+            return Err(format!(
+                "Expected {texts:?}, but {problem}. The console's end:\n{}",
+                &self.unread[start..]
+            ));
+        }
+    }
+
+    pub(crate) fn send(&mut self, text: &str) -> Result<(), String> {
+        self.input
+            .write_all(text.as_bytes())
+            .and_then(|()| self.input.flush())
+            .map_err(|error| format!("Couldn't write to the console: {error}."))
+    }
+
+    /// Logs in, and starts a shell that's easy to read.
+    pub(crate) fn log_in(&mut self, user: &str, password: Option<&str>) -> Result<(), String> {
+        self.expect(&["login: "], Duration::from_mins(5))?;
+        self.send(&format!("{user}\n"))?;
+        if let Some(password) = password {
+            self.expect(&["Password: "], Duration::from_mins(1))?;
+            self.send(&format!("{password}\n"))?;
+        }
+        // Shells turn this on when they start reading. Anything typed earlier is lost.
+        self.expect(&["\x1b[?2004h"], Duration::from_mins(1))?;
+        // The prompt is in 2 parts, so that the echo of this command doesn't look like it.
+        self.send("exec env TERM=dumb PS1='e2e-''ready>' bash --norc --noprofile\n")?;
+        self.expect(&[PROMPT], Duration::from_mins(1))?;
+        self.run("stty -echo cols 500; bind 'set enable-bracketed-paste off'")?;
+        Ok(())
+    }
+
+    /// Starts a command without waiting for it.
+    pub(crate) fn begin(&mut self, command: &str) -> Result<(), String> {
+        self.send(&format!("{command}; echo e2e-exit-''code:$?\n"))
+    }
+
+    /// Waits for the command to end. Returns its exit code and output.
+    pub(crate) fn finish(&mut self, timeout: Duration) -> Result<(i32, String), String> {
+        let (_, output) = self.expect(&[DONE], timeout)?;
+        let (_, code) = self.expect(&["\n"], Duration::from_secs(10))?;
+        self.expect(&[PROMPT], Duration::from_secs(10))?;
+        let code = code
+            .trim()
+            .parse()
+            .map_err(|_| format!("\"{code}\" isn't an exit code."))?;
+        Ok((code, output.replace('\r', "")))
+    }
+
+    /// Runs a command that has to work, and returns its output.
+    pub(crate) fn run(&mut self, command: &str) -> Result<String, String> {
+        self.run_with_code(command, 0)
+    }
+
+    /// Runs a command that has to end with `code`, and returns its output.
+    pub(crate) fn run_with_code(&mut self, command: &str, code: i32) -> Result<String, String> {
+        self.begin(command)?;
+        let (found, output) = self.finish(Duration::from_mins(30))?;
+        if found != code {
+            return Err(format!(
+                "\"{command}\" returned {found} instead of {code}:\n{output}"
+            ));
+        }
+        Ok(output)
+    }
+
+    /// Turns the machine off, so that its disks are complete.
+    pub(crate) fn power_off(mut self) -> Result<(), String> {
+        self.send("sudo -n poweroff 2>/dev/null || systemctl poweroff\n")?;
+        let end = Instant::now() + Duration::from_mins(2);
+        while Instant::now() < end {
+            match self.process.try_wait() {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => thread::sleep(Duration::from_millis(200)),
+                Err(error) => return Err(format!("Couldn't wait for the machine: {error}.")),
+            }
+        }
+        Err("The machine didn't turn off.".to_owned())
+    }
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        // It fails when the machine is already off.
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}

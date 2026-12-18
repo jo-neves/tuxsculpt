@@ -37,6 +37,7 @@ pub fn detect() -> Result<Hardware, String> {
         .args(["--json", "--bytes", "--output", LSBLK_COLUMNS])
         .output()
         .map_err(|error| format!("Couldn't run lsblk: {error}."))?;
+    tracing::debug!(status = %output.status, "Ran lsblk");
     if !output.status.success() {
         return Err(format!(
             "lsblk failed: {}",

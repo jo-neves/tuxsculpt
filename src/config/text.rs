@@ -129,6 +129,11 @@ pattern_string!(
 );
 
 impl Size {
+    /// Returns a size of at least 1 GiB.
+    pub(crate) fn from_gib(count: u64) -> Self {
+        Self(format!("{}G", count.max(1)))
+    }
+
     /// Returns the size in bytes. Units are powers of 1024, as in `sfdisk` and `qemu-img`.
     #[must_use]
     pub fn bytes(&self) -> u64 {
@@ -157,6 +162,13 @@ pattern_string!(
     UserName,
     r"^[a-z_][a-z0-9_-]{0,31}$",
     "Use up to 32 lowercase letters, numbers, hyphens, or underscores. Start with a letter or underscore."
+);
+pattern_string!(
+    /// A user's full name.
+    FullName,
+    // The system keeps it in a line of fields separated by ":".
+    r"^[^:\x00-\x1F\x7F]*$",
+    "Use a full name without colons, line breaks, or other control characters."
 );
 pattern_string!(
     /// A hashed password in crypt format. Plain-text passwords are rejected.
@@ -255,6 +267,11 @@ const SECRET_REF_ERROR: &str = "Use a secret name, like {\"secret\": \"wifi_home
 pub struct SecretRef {
     /// The secret's name.
     pub secret: SecretName,
+}
+
+impl SecretRef {
+    /// What the environment variable of a secret starts with. Its name follows.
+    pub(crate) const VARIABLE_PREFIX: &str = "tuxsculpt_";
 }
 
 impl<'de> Deserialize<'de> for SecretRef {

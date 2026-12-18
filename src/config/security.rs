@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use super::text::{
-    CatalogId, PasswordHash, SecretRef, SshPublicKey, UserName, deserialize_ssh_keys,
+    CatalogId, FullName, PasswordHash, SecretRef, SshPublicKey, UserName, deserialize_ssh_keys,
 };
 
 /// User accounts.
@@ -37,7 +37,7 @@ pub struct Account {
     /// User name.
     pub name: UserName,
     /// Full name.
-    pub full_name: Option<String>,
+    pub full_name: Option<FullName>,
     /// Allow this user to run commands as root.
     pub admin: Option<bool>,
     /// Extra groups.

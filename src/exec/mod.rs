@@ -1,0 +1,597 @@
+//! Installs a system by running the steps of a plan.
+
+mod cancel;
+mod command;
+mod journal;
+mod lock;
+mod preflight;
+mod progress;
+mod records;
+mod secrets;
+mod session;
+mod support;
+mod target;
+#[cfg(test)]
+mod testing;
+mod tools;
+
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+};
+
+use jiff::{Zoned, civil::Date};
+use serde::Serialize;
+
+use self::{
+    cancel::Cancel,
+    command::{Runner, System},
+    journal::Journal,
+    lock::{Lock, LockError},
+    session::Session,
+    target::{Installer, storage::TARGET},
+};
+pub(crate) use self::{
+    progress::Format,
+    records::{from_disk, from_this_computer},
+    secrets::Secrets,
+};
+use crate::{
+    config::{Config, text::SecretRef},
+    detect::{Hardware, linux},
+    diagnostic::Diagnostic,
+    plan::{Action, NeedKind, Plan, plan},
+    record::log,
+    resolve::{Resolved, resolve},
+};
+
+/// Where logs and the journal are while installing. It's in memory, so it's gone after a restart.
+const FOLDER: &str = "/run/tuxsculpt";
+/// Where they're kept on the new system.
+const INSTALLED_FOLDER: &str = "/var/log/tuxsculpt";
+const CONFIRM: &str = "--yes";
+const MISSING_SECRET: &str = "missing_secret";
+
+/// Why an install step stopped.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// The user asked for it.
+    Cancelled,
+    /// Something went wrong.
+    Problem(Box<Diagnostic>),
+}
+
+impl Failure {
+    fn problem(code: &'static str, message: String) -> Self {
+        Self::Problem(Box::new(Diagnostic::general(code, message)))
+    }
+
+    pub(crate) fn into_diagnostic(self) -> Diagnostic {
+        match self {
+            Self::Cancelled => Diagnostic::general(
+                "cancelled",
+                "The install was stopped before it finished.".to_owned(),
+            ),
+            Self::Problem(problem) => *problem,
+        }
+    }
+}
+
+/// Returns whether a command worked, for commands that answer a question by failing.
+fn succeeded<T>(result: Result<T, Failure>) -> Result<bool, Failure> {
+    result.map(|_| true).or_else(|failure| match failure {
+        Failure::Problem(_) => Ok(false),
+        Failure::Cancelled => Err(failure),
+    })
+}
+
+/// What the user asked for.
+pub(crate) struct Request<'a> {
+    /// The config. Continuing an install also works without it, unless it has password hashes.
+    pub(crate) config: Option<&'a Config>,
+    /// Continue an interrupted install.
+    pub(crate) resume: bool,
+    /// The only plan the user agreed to.
+    pub(crate) plan_id: Option<&'a str>,
+    /// The flags the user agreed to risks with, such as `--yes`.
+    pub(crate) agreed: Vec<&'static str>,
+    pub(crate) secrets: &'a Secrets,
+    pub(crate) install_tools: bool,
+    pub(crate) format: Format,
+}
+
+/// Why nothing was installed, or only a part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    InvalidConfig,
+    /// This computer isn't ready, or the plan changed.
+    NotReady,
+    Failed,
+    NeedsConfirmation,
+    Cancelled,
+    /// Another install is running.
+    Locked,
+}
+
+#[derive(Debug)]
+pub(crate) struct Stop {
+    pub(crate) reason: Reason,
+    pub(crate) problems: Vec<Diagnostic>,
+    /// The log, when there's one.
+    pub(crate) log: Option<PathBuf>,
+}
+
+impl Stop {
+    fn new(reason: Reason, problems: Vec<Diagnostic>) -> Self {
+        Self {
+            reason,
+            problems,
+            log: None,
+        }
+    }
+
+    fn not_ready(problem: Diagnostic) -> Self {
+        Self::new(Reason::NotReady, vec![problem])
+    }
+}
+
+/// A finished install.
+#[derive(Debug, Serialize)]
+pub(crate) struct Installed {
+    pub(crate) plan_id: String,
+    /// The disk image, when that's what was built.
+    pub(crate) image: Option<String>,
+    /// The log on the computer that ran the install.
+    pub(crate) log: PathBuf,
+}
+
+/// A plan with everything needed to run it.
+struct Job {
+    plan: Plan,
+    resolved: Resolved,
+    journal: Journal,
+}
+
+impl Job {
+    fn new(config: &Config, hardware: Option<Hardware>, date: Date) -> Result<Self, Stop> {
+        let plan = plan(config, hardware.as_ref(), date)
+            .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))?;
+        let resolved = resolve(config, hardware.as_ref()).ok_or_else(|| {
+            let message = "The config can't be installed.".to_owned();
+            let problem = Diagnostic::general("invalid_config", message);
+            Stop::new(Reason::InvalidConfig, vec![problem])
+        })?;
+        let journal = Journal::new(&plan.plan_id, date, config, hardware);
+        Ok(Self {
+            plan,
+            resolved,
+            journal,
+        })
+    }
+
+    /// Checks that the plan can be installed, and that the user agreed to it.
+    fn check(&self, request: &Request) -> Result<(), Stop> {
+        let unsupported = support::unsupported(&self.plan, &self.resolved);
+        if !unsupported.is_empty() {
+            return Err(Stop::new(Reason::NotReady, unsupported));
+        }
+        if request.plan_id.is_some_and(|id| id != self.plan.plan_id) {
+            return Err(Stop::not_ready(
+                Diagnostic::general(
+                    "plan_changed",
+                    "The plan isn't the one you agreed to. The config, the disks or tuxsculpt changed since."
+                        .to_owned(),
+                )
+                .fix("Run \"tuxsculpt plan\" again, check it, and use its new ID."),
+            ));
+        }
+        let missing = missing(&self.plan, request);
+        if !missing.is_empty() {
+            return Err(Stop::new(Reason::NeedsConfirmation, missing));
+        }
+        Ok(())
+    }
+}
+
+/// Installs a system, or continues an interrupted install. Never asks anything.
+pub(crate) fn apply(request: &Request) -> Result<Installed, Stop> {
+    // Before looking at the disks, because another install uses them. Without root access, the
+    // config is still checked first.
+    let lock = preflight::is_root().then(prepare).transpose()?;
+    if request.resume && lock.is_some() {
+        let job = interrupted(request)?;
+        job.check(request)?;
+        return run(job, request);
+    }
+    if request.resume {
+        return Err(Stop::not_ready(preflight::needs_root()));
+    }
+    let hardware = linux::detect().ok();
+    let config = request.config.cloned().unwrap_or_default();
+    let job = Job::new(&config, hardware, Zoned::now().date())?;
+    job.check(request)?;
+    if lock.is_none() {
+        return Err(Stop::not_ready(preflight::needs_root()));
+    }
+    run(job, request)
+}
+
+/// Checks this computer, without changing anything unless `install_tools` is set.
+pub(crate) fn check_computer(config: &Config, install_tools: bool) -> Result<(), Stop> {
+    let job = Job::new(config, linux::detect().ok(), Zoned::now().date())?;
+    let unsupported = support::unsupported(&job.plan, &job.resolved);
+    if !unsupported.is_empty() {
+        return Err(Stop::new(Reason::NotReady, unsupported));
+    }
+    let system = System {
+        cancel: Cancel::default(),
+    };
+    check_ready(&system, &job, install_tools)
+}
+
+fn check_ready(runner: &dyn Runner, job: &Job, install_tools: bool) -> Result<(), Stop> {
+    match preflight::check(runner, &job.plan, &job.resolved, install_tools) {
+        Ok(problems) if problems.is_empty() => Ok(()),
+        Ok(problems) => Err(Stop::new(Reason::NotReady, problems)),
+        Err(Failure::Cancelled) => Err(Stop::new(
+            Reason::Cancelled,
+            vec![Failure::Cancelled.into_diagnostic()],
+        )),
+        Err(Failure::Problem(problem)) => Err(Stop::not_ready(*problem)),
+    }
+}
+
+/// Returns what the user still has to provide.
+fn missing(plan: &Plan, request: &Request) -> Vec<Diagnostic> {
+    let has = |need: &crate::plan::Need| {
+        let Some(provide_with) = need.provide_with.as_deref() else {
+            return false;
+        };
+        match need.kind {
+            NeedKind::Confirmation => request.agreed.contains(&provide_with),
+            NeedKind::Secret => provide_with
+                .strip_prefix(SecretRef::VARIABLE_PREFIX)
+                .is_some_and(|name| request.secrets.by_name(name).is_some()),
+        }
+    };
+    let needs = plan.needs.iter().filter(|need| !has(need)).map(|need| {
+        let (code, fix) = match (need.kind, &need.provide_with) {
+            (NeedKind::Confirmation, Some(flag)) => {
+                ("needs_confirmation", format!("If that's OK, add {flag}."))
+            }
+            (NeedKind::Secret, Some(variable)) => (
+                MISSING_SECRET,
+                format!("Set the environment variable {variable}, or use --secrets-file."),
+            ),
+            (_, None) => (
+                MISSING_SECRET,
+                "Name a secret there, like { \"secret\": \"my_secret\" }.".to_owned(),
+            ),
+        };
+        Diagnostic {
+            path: need.path.clone(),
+            ..Diagnostic::general(code, need.reason.clone()).fix(fix)
+        }
+    });
+    let mut missing: Vec<_> = needs.collect();
+    if !request.agreed.contains(&CONFIRM) {
+        let message = "Installing changes this computer.".to_owned();
+        let problem = Diagnostic::general("needs_confirmation", message);
+        missing.push(problem.fix(format!(
+            "Check the steps with \"tuxsculpt plan\". If they're OK, add {CONFIRM}."
+        )));
+    }
+    missing
+}
+
+/// Creates the folder for logs, and makes sure nothing else is installing.
+fn prepare() -> Result<Lock, Stop> {
+    let folder = Path::new(FOLDER);
+    let fail = |error: std::io::Error| {
+        let message = format!("Couldn't use the folder {FOLDER}: {error}.");
+        Stop::not_ready(Diagnostic::general("folder_not_usable", message))
+    };
+    // The journal and the log are only for administrators.
+    fs::create_dir_all(folder)
+        .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o700)))
+        .map_err(fail)?;
+    Lock::take(&folder.join("lock")).map_err(|error| match error {
+        LockError::Io(error) => fail(error),
+        LockError::Held(process) => {
+            let message =
+                format!("Another tuxsculpt is already installing. Its process ID is {process}.");
+            let problem = Diagnostic::general("already_running", message)
+                .fix("Wait until it finishes, then try again.");
+            Stop::new(Reason::Locked, vec![problem])
+        }
+    })
+}
+
+/// Makes the plan of an interrupted install again.
+fn interrupted(request: &Request) -> Result<Job, Stop> {
+    let unreadable = |error: std::io::Error| {
+        let message = format!("Couldn't read what the interrupted install did: {error}.");
+        Stop::not_ready(
+            Diagnostic::general("invalid_journal", message)
+                .fix("Start again, without \"--resume\"."),
+        )
+    };
+    let found = match Journal::read(Path::new(FOLDER)).map_err(unreadable)? {
+        Some(journal) => Some(journal),
+        None => recover(request)?,
+    };
+    let Some(journal) = found else {
+        let problem = Diagnostic::general(
+            "nothing_to_resume",
+            "There's no interrupted install to continue.".to_owned(),
+        );
+        return Err(Stop::not_ready(problem.fix(
+            "If this computer restarted since, add the same config with \"-c\". Otherwise, start again without \"--resume\".",
+        )));
+    };
+    if request.config.is_none() && journal.had_hashes {
+        return Err(Stop::new(Reason::NeedsConfirmation, vec![needs_config()]));
+    }
+    let config = request.config.unwrap_or(&journal.config);
+    let job = Job::new(config, journal.hardware.clone(), journal.date)?;
+    if job.plan.plan_id != journal.plan_id {
+        return Err(Stop::not_ready(
+            Diagnostic::general(
+                "plan_changed",
+                "The interrupted install had another plan, so it can't be continued.".to_owned(),
+            )
+            .fix("Use the same config and the same tuxsculpt version, or start again without \"--resume\"."),
+        ));
+    }
+    if job.plan.steps.iter().all(|step| journal.is_done(&step.id)) {
+        return Err(Stop::not_ready(Diagnostic::general(
+            "nothing_to_resume",
+            "The install is already finished.".to_owned(),
+        )));
+    }
+    Ok(Job { journal, ..job })
+}
+
+/// Password hashes aren't saved, so the same plan can't be made without the config.
+fn needs_config() -> Diagnostic {
+    Diagnostic::general(
+        "missing_config",
+        "The config has password hashes, which tuxsculpt doesn't save.".to_owned(),
+    )
+    .fix("Add the same config with \"-c\".")
+}
+
+/// Reads the journal on the new system's disk, for when this computer restarted.
+fn recover(request: &Request) -> Result<Option<Journal>, Stop> {
+    let Some(config) = request.config else {
+        return Ok(None);
+    };
+    let job = Job::new(config, linux::detect().ok(), Zoned::now().date())?;
+    if job.resolved.is_image() {
+        return Ok(None);
+    }
+    let system = System {
+        cancel: Cancel::default(),
+    };
+    let mut installer = Installer::new(&system, &job.resolved, &job.plan, request.secrets);
+    let found = read_installed(&mut installer, &installed_folder());
+    if matches!(found, Ok(Some(_))) {
+        // The log continues in memory, so it needs what was logged before the restart.
+        let copied = records::read_file(&installed_folder().join(log::FILE_NAME))
+            .and_then(|text| fs::write(Path::new(FOLDER).join(log::FILE_NAME), text));
+        if let Err(error) = copied {
+            tracing::warn!(%error, "Couldn't copy the earlier log");
+        }
+    }
+    let released = installer.release();
+    let journal = found.map_err(|failure| locked(failure, &job.plan, request))?;
+    released.map_err(|failure| Stop::not_ready(failure.into_diagnostic()))?;
+    Ok(journal)
+}
+
+/// Mounts the new system and reads its journal in `folder`. Returns `None` when the install didn't
+/// get that far, and fails when the disk can't be unlocked.
+fn read_installed(installer: &mut Installer, folder: &Path) -> Result<Option<Journal>, Failure> {
+    if !installer.mount_existing()? {
+        return Ok(None);
+    }
+    let journal = Journal::read(folder).ok().flatten();
+    Ok(journal.filter(|journal| installer.has_partitions_of(journal)))
+}
+
+/// Explains why the disk of an interrupted install couldn't be unlocked.
+fn locked(failure: Failure, plan: &Plan, request: &Request) -> Stop {
+    let problem = failure.into_diagnostic();
+    if problem.code == MISSING_SECRET {
+        let mut secrets = missing(plan, request);
+        secrets.retain(|problem| problem.code == MISSING_SECRET);
+        return Stop::new(Reason::NeedsConfirmation, secrets);
+    }
+    let message = format!("Couldn't unlock the disk. {}", problem.message);
+    Stop::not_ready(
+        Diagnostic::general("disk_not_unlocked", message)
+            .fix("Check the passphrase, then try again with \"--resume\"."),
+    )
+}
+
+fn installed_folder() -> PathBuf {
+    PathBuf::from(format!("{TARGET}{INSTALLED_FOLDER}"))
+}
+
+fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
+    let folder = Path::new(FOLDER);
+    let log = folder.join(log::FILE_NAME);
+    let cancel = Cancel::on_signals().map_err(|error| {
+        let message = format!("Couldn't listen for Ctrl+C: {error}.");
+        Stop::not_ready(Diagnostic::general("signals_failed", message))
+    })?;
+    let system = System {
+        cancel: cancel.clone(),
+    };
+    // Before the old log is replaced, because it's still needed when this install doesn't start.
+    check_ready(&system, &job, request.install_tools)?;
+    if !request.resume {
+        records::remove_old(folder);
+    }
+    if let Err(error) = log::add_folder(folder) {
+        eprintln!(
+            "Couldn't create the log {}: {error}. The install continues without it.",
+            log.display()
+        );
+    }
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        plan_id = job.plan.plan_id,
+        resume = request.resume,
+        "Started"
+    );
+
+    let Job {
+        plan,
+        resolved,
+        mut journal,
+    } = job;
+    let stop = |failure: Failure| {
+        let reason = match failure {
+            Failure::Cancelled => Reason::Cancelled,
+            Failure::Problem(_) => Reason::Failed,
+        };
+        Stop {
+            reason,
+            problems: vec![failure.into_diagnostic()],
+            log: Some(log.clone()),
+        }
+    };
+    journal
+        .add_folder(folder)
+        .map_err(|error| stop(journal::not_saved(&error)))?;
+    let _awake = session::Awake::start();
+    let session = Session {
+        installer: Installer::new(&system, &resolved, &plan, request.secrets),
+        journal,
+        cancel,
+        format: request.format,
+        // An image is copied to other computers, so it doesn't get this one's details.
+        installed_folder: (!resolved.is_image()).then(installed_folder),
+    };
+    session.run(&plan).map_err(stop)?;
+    let image = plan.steps.iter().find_map(|step| match &step.action {
+        Action::FinishImage { path, .. } => Some(path.clone()),
+        _ => None,
+    });
+    Ok(Installed {
+        plan_id: plan.plan_id,
+        image,
+        log: log.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{
+        testing::{Recorder, plan_for, resolved},
+        *,
+    };
+
+    fn request<'a>(secrets: &'a Secrets, agreed: &[&'static str]) -> Request<'a> {
+        Request {
+            config: None,
+            resume: false,
+            plan_id: None,
+            agreed: agreed.to_vec(),
+            secrets,
+            install_tools: false,
+            format: Format::Text,
+        }
+    }
+
+    #[test]
+    fn everything_missing_is_listed_at_once() {
+        let plan = plan_for(&json!({ "post_install": { "scripts": ["/tmp/x"] } }));
+        let secrets = Secrets::default();
+        let found = missing(&plan, &request(&secrets, &[]));
+        let fixes: String = found
+            .iter()
+            .filter_map(|problem| problem.fix.clone())
+            .collect();
+        for expected in [
+            "--yes",
+            "--i-understand-data-risk",
+            "--allow-scripts",
+            "tuxsculpt_ana",
+        ] {
+            assert!(fixes.contains(expected), "{expected}: {fixes}");
+        }
+    }
+
+    const PARTITIONS: &str = r#"{ "partitiontable": { "id": "A", "partitions": [{ "uuid": "P1" }, { "uuid": "P2" }, { "uuid": "P3" }] } }"#;
+
+    /// Looks for an interrupted install on an encrypted disk.
+    fn read_encrypted(runner: &Recorder, passphrase: bool) -> Result<Option<Journal>, Stop> {
+        let changes = json!({ "encryption": { "luks": true, "passphrase": { "secret": "disk" } } });
+        let (resolved, plan) = (resolved(&changes), plan_for(&changes));
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("secrets.json");
+        let text = if passphrase {
+            r#"{ "disk": "x" }"#
+        } else {
+            "{}"
+        };
+        fs::write(&file, text).unwrap();
+        let secrets = Secrets::load(Some(&file)).unwrap();
+        let mut installer = Installer::new(runner, &resolved, &plan, &secrets);
+        read_installed(&mut installer, folder.path())
+            .map_err(|failure| locked(failure, &plan, &request(&secrets, &[])))
+    }
+
+    #[test]
+    fn continuing_on_an_encrypted_disk_needs_its_passphrase() {
+        let runner = Recorder::default().answer("sfdisk --json", PARTITIONS);
+        let stop = read_encrypted(&runner, false).unwrap_err();
+        assert_eq!(stop.reason, Reason::NeedsConfirmation);
+        let disk = stop
+            .problems
+            .iter()
+            .filter_map(|problem| problem.fix.as_ref());
+        assert!(
+            disk.clone().any(|fix| fix.contains("tuxsculpt_disk")),
+            "{stop:?}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_not_a_missing_install() {
+        let runner = Recorder::default()
+            .answer("sfdisk --json", PARTITIONS)
+            .fail("cryptsetup open");
+        let stop = read_encrypted(&runner, true).unwrap_err();
+        assert_eq!(stop.reason, Reason::NotReady);
+        assert_eq!(stop.problems[0].code, "disk_not_unlocked");
+    }
+
+    #[test]
+    fn a_disk_without_an_install_has_nothing_to_continue() {
+        for failure in ["sfdisk --json", "isLuks", "mount"] {
+            let runner = Recorder::default()
+                .answer("sfdisk --json", PARTITIONS)
+                .fail(failure);
+            assert!(
+                matches!(read_encrypted(&runner, true), Ok(None)),
+                "{failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn agreeing_to_everything_leaves_only_the_secret() {
+        let plan = plan_for(&json!({}));
+        let secrets = Secrets::default();
+        let agreed = ["--yes", "--i-understand-data-risk"];
+        let found = missing(&plan, &request(&secrets, &agreed));
+        let codes: Vec<_> = found.iter().map(|problem| problem.code).collect();
+        assert_eq!(codes, ["missing_secret"]);
+    }
+}

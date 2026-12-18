@@ -238,6 +238,10 @@ fn rejects_malformed_values() {
     assert_rejected(&json!({ "disk": { "target": "sda" } }));
     assert_rejected(&json!({ "disk": { "keep": ["home"] } }));
     assert_rejected(&json!({ "disk": { "swap": { "type": "file", "size": "8 gigs" } } }));
+    for full_name in ["Ops: web", "Ana\nB"] {
+        let account = json!({ "name": "ana", "full_name": full_name });
+        assert_rejected(&json!({ "users": { "accounts": [account] } }));
+    }
     assert_rejected(&json!({ "network": { "hostname": "my_pc!" } }));
     assert_rejected(&json!({ "users": { "accounts": [{ "name": "Me" }] } }));
     assert_rejected(&json!({ "dev_envs": { "envs": { "cobol": {} } } }));

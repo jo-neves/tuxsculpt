@@ -157,6 +157,19 @@ fn users_named_elsewhere_must_exist() {
         "unknown_user",
         "apps.git.user",
     );
+    let owned_by = |owner: &str| {
+        let file = json!({ "source": "a", "destination": "/srv/a", "owner": owner });
+        json!({ "post_install": { "files": [file] } })
+    };
+    assert_error(
+        "arch",
+        &owned_by("ada"),
+        "unknown_user",
+        "post_install.files[0].owner",
+    );
+    for owner in ["me", "root", "http"] {
+        assert_fine("arch", &owned_by(owner));
+    }
 }
 
 // --- Distro ---
@@ -456,6 +469,57 @@ fn the_disk_must_be_large_enough() {
     let desktop = json!({ "desktop": { "environments": ["kde"] } });
     let found = check_on("arch", &desktop, Some(&hardware));
     assert_has(&found, Severity::Error, "disk_too_small", "disk.target");
+}
+
+#[test]
+fn swap_needs_its_own_space() {
+    let mut hardware = computer(&[]);
+    hardware.memory_bytes = Some(8 * GIB);
+    hardware.disks[0].size_bytes = 10_000_000_000;
+    let with = |swap: Value| {
+        check_on(
+            "arch",
+            &json!({ "disk": { "swap": swap } }),
+            Some(&hardware),
+        )
+    };
+    for swap in [
+        json!({ "type": "partition" }),
+        json!({ "type": "file" }),
+        json!({ "type": "file", "size": "20G" }),
+    ] {
+        let found = with(swap);
+        assert_has(&found, Severity::Error, "disk_too_small", "disk.target");
+    }
+    for swap in [
+        json!({ "type": "zram" }),
+        json!({ "type": "none" }),
+        json!({ "type": "partition", "size": "1G" }),
+    ] {
+        let found = with(swap);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+#[test]
+fn subvolumes_have_their_own_name_and_mount() {
+    let with = |subvolumes: Value| {
+        errors_on(
+            &json!({ "disk": { "filesystem": "btrfs", "subvolumes": subvolumes } }),
+            &computer(&[]),
+        )
+    };
+    let root = json!({ "name": "@", "mount": "/" });
+    let home = json!({ "name": "@home", "mount": "/home" });
+    assert_eq!(with(json!([root, home])), []);
+    assert_eq!(
+        with(json!([root, home, { "name": "@home", "mount": "/srv" }])),
+        one("duplicate_subvolume", "disk.subvolumes[2].name")
+    );
+    assert_eq!(
+        with(json!([root, home, { "name": "@other", "mount": "/home/" }])),
+        one("duplicate_mount", "disk.subvolumes[2].mount")
+    );
 }
 
 #[test]
@@ -1481,4 +1545,10 @@ fn every_account_is_a_new_user() {
         with(&["me", "root"]),
         one("root_account", "users.accounts[1].name")
     );
+    for name in ["ftp", "wheel", "systemd-network"] {
+        assert_eq!(
+            with(&["me", name]),
+            one("system_account", "users.accounts[1].name")
+        );
+    }
 }

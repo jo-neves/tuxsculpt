@@ -11,7 +11,7 @@ use crate::{
     config::{
         storage::{
             Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid, RaidBackend,
-            RaidDisks, SwapKind, UnlockMethod,
+            RaidDisks, Subvolume, SwapKind, UnlockMethod,
         },
         system::{Firmware, KernelBuild, SnapshotTool},
         text::{DevicePath, DiskTarget, Size},
@@ -170,17 +170,27 @@ impl Checker<'_> {
         if builds_kernel {
             needed += KERNEL_BUILD_GB;
         }
-        if available.is_some_and(|bytes| bytes < needed * GB) {
+        // The sizes above include the boot partitions, but not swap, which can be large.
+        let swap = self.resolved.swap_size().map_or(0, |size| size.bytes());
+        let needed_bytes = (needed * GB).saturating_add(swap);
+        if available.is_some_and(|bytes| bytes < needed_bytes) {
+            let (needed, swap) = (needed_bytes.div_ceil(GB), swap.div_ceil(GB));
             self.report(
                 Diagnostic::error(
                     "disk_too_small",
                     path,
-                    format!("This system needs at least {needed} GB."),
+                    if swap == 0 {
+                        format!("This system needs at least {needed} GB.")
+                    } else {
+                        format!("This system needs at least {needed} GB, {swap} GB of it for swap.")
+                    },
                 )
                 .fix(if path == "dual_boot.linux_size" {
                     format!(
                         "Set it to \"{needed}G\" or more, to make room next to the other system."
                     )
+                } else if swap > 0 {
+                    "Use more space, set a smaller \"disk.swap.size\", or install less.".to_owned()
                 } else {
                     "Use more space, or install less.".to_owned()
                 }),
@@ -194,6 +204,39 @@ impl Checker<'_> {
             || self
                 .known_disk(one)
                 .is_some_and(|disk| self.known_disk(other) == Some(disk))
+    }
+
+    /// Checks that each subvolume has its own name and place.
+    fn subvolumes(&mut self, subvolumes: &[Subvolume]) {
+        let name = |subvolume: &Subvolume| subvolume.name.trim_matches('/').to_owned();
+        let mount = |subvolume: &Subvolume| {
+            let path = subvolume.mount.as_str().trim_end_matches('/');
+            if path.is_empty() { "/" } else { path }.to_owned()
+        };
+        for (index, subvolume) in subvolumes.iter().enumerate() {
+            let earlier = &subvolumes[..index];
+            let path = format!("disk.subvolumes[{index}]");
+            if earlier.iter().any(|other| name(other) == name(subvolume)) {
+                self.report(
+                    Diagnostic::error(
+                        "duplicate_subvolume",
+                        &format!("{path}.name"),
+                        format!("2 subvolumes are named \"{}\".", name(subvolume)),
+                    )
+                    .fix("Give each subvolume its own name."),
+                );
+            }
+            if earlier.iter().any(|other| mount(other) == mount(subvolume)) {
+                self.report(
+                    Diagnostic::error(
+                        "duplicate_mount",
+                        &format!("{path}.mount"),
+                        format!("2 subvolumes use \"{}\".", mount(subvolume)),
+                    )
+                    .fix("Give each subvolume its own \"mount\"."),
+                );
+            }
+        }
     }
 
     fn filesystem(&mut self, disk: &Disk) {
@@ -221,6 +264,7 @@ impl Checker<'_> {
                 )),
             );
         }
+        self.subvolumes(disk.subvolumes.as_deref().unwrap_or_default());
         let tool = self
             .config
             .snapshots

@@ -37,11 +37,15 @@
           ]
         },
         "full_name": {
-          "description": "Full name.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FullName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Full name."
         },
         "groups": {
           "description": "Extra groups.",
@@ -1753,6 +1757,11 @@
         }
       },
       "type": "object"
+    },
+    "FullName": {
+      "description": "A user's full name.",
+      "pattern": "^[^:\\x00-\\x1F\\x7F]*$",
+      "type": "string"
     },
     "GameLauncher": {
       "description": "A game launcher.",

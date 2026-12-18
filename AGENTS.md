@@ -2,21 +2,26 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> `apply` doesn't exist yet. Today you can check configs and plan installs. Both change nothing.
+> `apply` can only install Arch with systemd so far, without a desktop. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
 - **Nothing waits for input.** Every command finishes or fails on its own.
-- **No root access is needed** for any command available today, so they run in an ordinary container.
+- **Only `apply` needs root access**, and `report` when it reads the logs of an install. The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Success. Warnings don't change it. |
 | 2 | The config or the command is wrong. |
-| 4 | The command failed while it ran, such as when its output couldn't be written. |
+| 3 | This computer isn't ready, the plan changed, or the config can't be installed yet. Nothing was changed on the disks. |
+| 4 | The command failed while it ran. An install can be continued with `--resume`. |
+| 5 | The user has to agree to something, or a secret is missing. `problems` lists everything that's needed. |
 | 7 | The command doesn't work on this operating system. |
+| 8 | The install was cancelled. Continue it with `--resume`. |
+| 9 | Another `tuxsculpt` is installing. |
+| 10 | `tuxsculpt` crashed. This is a bug in `tuxsculpt`, not in the config. |
 
 ## Problems
 
@@ -39,6 +44,14 @@ Every command reports problems in the same format:
 - `severity` is `error` or `warning`. Only errors stop an install.
 - `path` is the config field, and `file` is the config file it's in. They're left out when they don't apply.
 - `fix` says what to change.
+- `log` is a file with the details. Only a `crash` and an install that stopped have it.
+
+## When something goes wrong
+
+- `--verbose` prints what `tuxsculpt` does to standard error, without secrets.
+- `tuxsculpt report --json` saves an archive for a bug report, with the log and config of the last install. Without an install, add `-c my.json`, and `--crash <log>` after a crash. It returns its `path`, the `files` in it, what's `missing`, and where to send it (`send_to`). Nothing is uploaded.
+- `tuxsculpt report --from <disk>` reads the logs of an installed system that doesn't start. If the disk is encrypted, set `tuxsculpt_disk_passphrase`.
+- **Ask the user before you send a report anywhere.** Secrets and known personal details are replaced with labels, but some can't be recognized.
 
 ## From a config to a reviewed plan
 
@@ -95,6 +108,25 @@ Building a disk image over an existing file counts as erasing data.
 - `confirmation`: a flag, such as `--i-understand-data-risk`. **Ask the user first.** Never add it on your own.
   - `--allow-scripts` is for `post_install.scripts`, and for dotfiles whose `method` is `auto` (the default), `chezmoi`, `yadm` or `script`. With `stow`, `bare` or `copy`, dotfiles don't need it.
 - `secret`: an environment variable, such as `tuxsculpt_my_password`. Without `provide_with`, the config has to name a secret at `path`.
+
+## Installing
+
+Run this on the computer to install, as root, from a Linux live system:
+
+```sh
+tuxsculpt preflight -c my.json --json
+tuxsculpt apply -c my.json --plan-id <id> --yes --json
+```
+
+- `preflight` checks the tools, the network, the battery and Secure Boot. With `--auto-install-tools`, both commands install missing programs, but only on a live system.
+- `--plan-id` stops with exit code 3 if the plan isn't the one the user reviewed.
+- `--yes` agrees to install, not to lose data. **Ask the user before you add any of these flags.**
+- Secrets come from environment variables, or from `--secrets-file <file>`, a JSON object like `{ "my_password": "…" }`.
+- `--log-format json` prints a `step_started`, `step_done` or `error` event on each line of standard error.
+- **To continue an install** that failed, crashed or was cancelled, run the same command with `--resume`. After a restart, it reads what was done from the disk, so keep `-c my.json`. A config with a `password_hash` always needs it.
+- Ctrl+C or SIGTERM stops after the current step. A second one stops the step too, unless that would leave it half done, like while packages are being installed.
+
+For a disk image, set `disk.target` to `image`. The result has its path in `image`.
 
 ## Planning for another computer
 

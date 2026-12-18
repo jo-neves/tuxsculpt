@@ -4,7 +4,7 @@ use super::Checker;
 use crate::{
     catalog::{Availability, Catalog, Entry, RepoOwner, Source},
     config::{
-        security::{Firewall, TorLevel, TorTransport},
+        security::{Account, Firewall, TorLevel, TorTransport},
         software::{AurHelper, GitSigning, PackageManager},
         system::DistroName,
         text::UserName,
@@ -16,6 +16,85 @@ use crate::{
 
 const NEOVIM_DISTRIBUTIONS: &str = "Neovim distributions";
 const ROOT: &str = "root";
+/// Users and groups that the distros create themselves. A new user can't have the name of either,
+/// because each user also gets a group.
+const SYSTEM_ACCOUNTS: [&str; 69] = [
+    "_apt",
+    "adm",
+    "audio",
+    "avahi",
+    "backup",
+    "bin",
+    "cdrom",
+    "cron",
+    "crontab",
+    "daemon",
+    "dbus",
+    "dialout",
+    "dip",
+    "disk",
+    "fax",
+    "floppy",
+    "ftp",
+    "games",
+    "guest",
+    "halt",
+    "http",
+    "input",
+    "irc",
+    "kmem",
+    "kvm",
+    "list",
+    "locate",
+    "lock",
+    "log",
+    "lp",
+    "mail",
+    "man",
+    "mem",
+    "messagebus",
+    "network",
+    "news",
+    "nobody",
+    "nogroup",
+    "ntp",
+    "operator",
+    "optical",
+    "plugdev",
+    "polkitd",
+    "power",
+    "proc",
+    "proxy",
+    "render",
+    "rfkill",
+    "rpc",
+    "scanner",
+    "sgx",
+    "shadow",
+    "shutdown",
+    "src",
+    "sshd",
+    "staff",
+    "storage",
+    "sudo",
+    "sync",
+    "sys",
+    "tape",
+    "tss",
+    "tty",
+    "users",
+    "utmp",
+    "uucp",
+    "uuidd",
+    "video",
+    "wheel",
+];
+/// What the names of systemd's own users start with.
+const SYSTEMD_PREFIX: &str = "systemd-";
+
+fn is_system_account(name: &str) -> bool {
+    SYSTEM_ACCOUNTS.contains(&name) || name.starts_with(SYSTEMD_PREFIX)
+}
 
 impl Checker<'_> {
     /// Checks that everything chosen from the catalog exists and can be installed.
@@ -251,37 +330,24 @@ impl Checker<'_> {
                 .fix("Add a user with \"admin\" set to true."),
             );
         }
-        for (index, account) in accounts.iter().enumerate() {
-            let path = format!("users.accounts[{index}].name");
-            let name = account.name.as_str();
-            if name == ROOT {
-                self.report(
-                    Diagnostic::error(
-                        "root_account",
-                        &path,
-                        "Every system already has a \"root\" user.".to_owned(),
-                    )
-                    .fix("Use another name, and set \"admin\" to true to run commands as root."),
-                );
-            }
-            let is_repeated = accounts[..index]
-                .iter()
-                .any(|other| other.name == account.name);
-            if is_repeated {
-                self.report(
-                    Diagnostic::error(
-                        "duplicate_user",
-                        &path,
-                        format!("2 users are named \"{name}\"."),
-                    )
-                    .fix("Give each user their own name."),
-                );
-            }
-        }
+        self.user_names(accounts);
         let exists = |name: &UserName| {
             name.as_str() == ROOT || accounts.iter().any(|user| user.name == *name)
         };
 
+        let files = self
+            .config
+            .post_install
+            .as_ref()
+            .and_then(|post_install| post_install.files.as_deref())
+            .unwrap_or_default();
+        for (index, file) in files.iter().enumerate() {
+            if file.owner.is_some() {
+                let path = format!("post_install.files[{index}].owner");
+                let can_own = |name: &UserName| exists(name) || is_system_account(name.as_str());
+                self.named_user(file.owner.as_ref(), &path, can_own);
+            }
+        }
         if let Some(dotfiles) = &self.config.dotfiles {
             self.require(
                 dotfiles.repo.is_some(),
@@ -311,6 +377,47 @@ impl Checker<'_> {
             "Input engines need a framework.",
             "Set \"framework\" to \"fcitx5\" or \"ibus\".",
         );
+    }
+
+    /// Checks that each account gets a name that isn't taken.
+    fn user_names(&mut self, accounts: &[Account]) {
+        for (index, account) in accounts.iter().enumerate() {
+            let path = format!("users.accounts[{index}].name");
+            let name = account.name.as_str();
+            if name == ROOT {
+                self.report(
+                    Diagnostic::error(
+                        "root_account",
+                        &path,
+                        "Every system already has a \"root\" user.".to_owned(),
+                    )
+                    .fix("Use another name, and set \"admin\" to true to run commands as root."),
+                );
+            }
+            if is_system_account(name) {
+                self.report(
+                    Diagnostic::error(
+                        "system_account",
+                        &path,
+                        format!("The system uses the name \"{name}\" itself."),
+                    )
+                    .fix("Use another name."),
+                );
+            }
+            let is_repeated = accounts[..index]
+                .iter()
+                .any(|other| other.name == account.name);
+            if is_repeated {
+                self.report(
+                    Diagnostic::error(
+                        "duplicate_user",
+                        &path,
+                        format!("2 users are named \"{name}\"."),
+                    )
+                    .fix("Give each user their own name."),
+                );
+            }
+        }
     }
 
     fn named_user(

@@ -1,0 +1,73 @@
+//! Stopping an install safely with Ctrl+C or a termination signal.
+
+use std::{
+    io::{self, Write as _},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    iterator::Signals,
+};
+
+use super::Failure;
+
+/// Counts how often the user asked to stop. The first request lets the current step finish. The
+/// second one stops it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Cancel {
+    requests: Arc<AtomicUsize>,
+    explained: Arc<AtomicBool>,
+}
+
+impl Cancel {
+    /// Starts listening for signals.
+    pub(super) fn on_signals() -> io::Result<Self> {
+        let cancel = Self::default();
+        let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
+        let listener = cancel.clone();
+        thread::spawn(move || {
+            for _ in signals.forever() {
+                listener.request();
+                if listener.requests.load(Ordering::SeqCst) == 1 {
+                    say("Stopping after this step. Press Ctrl+C again to stop it now.");
+                }
+            }
+        });
+        Ok(cancel)
+    }
+
+    pub(super) fn request(&self) {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Fails when the user asked to stop.
+    pub(super) fn check(&self) -> Result<(), Failure> {
+        if self.requests.load(Ordering::SeqCst) > 0 {
+            return Err(Failure::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Returns whether the current step has to stop too.
+    pub(super) fn is_urgent(&self) -> bool {
+        self.requests.load(Ordering::SeqCst) > 1
+    }
+
+    /// Says once why the current step can't be stopped.
+    pub(super) fn explain_wait(&self) {
+        if !self.explained.swap(true, Ordering::SeqCst) {
+            say("Stopping now would leave this step half done, so it has to finish first.");
+        }
+    }
+}
+
+fn say(message: &str) {
+    tracing::info!(message, "Told the user");
+    // Nothing else can be done when standard error is closed.
+    let _ = writeln!(io::stderr(), "{message}");
+}

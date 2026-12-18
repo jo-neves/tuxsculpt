@@ -536,7 +536,7 @@ impl Builder<'_> {
             &format!("Create the user {name}"),
             Action::CreateUser {
                 name: name.to_owned(),
-                full_name: account.full_name.clone(),
+                full_name: account.full_name.clone().map(String::from),
                 login_shell: account.login_shell,
                 admin: account.admin == Some(true),
                 password: match (&account.password, &account.password_hash) {

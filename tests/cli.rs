@@ -331,13 +331,15 @@ fn documented_config(document: &str) -> Value {
 }
 
 #[test]
-fn documented_config_is_valid() {
+fn documented_configs_are_valid() {
     let mut hardware = computer(&[]);
     hardware.disks[0].path = "/dev/nvme0n1".to_owned();
-    let config = documented_config(include_str!("../AGENTS.md"));
-    let output = Files::new(&config, &hardware).run("validate", &[]);
-    assert_eq!(output.code, 0, "{}", output.stdout);
-    assert!(!output.stdout.contains("Nobody can sign in"));
+    for document in [include_str!("../README.md"), include_str!("../AGENTS.md")] {
+        let files = Files::new(&documented_config(document), &hardware);
+        let output = files.run("validate", &[]);
+        assert_eq!(output.code, 0, "{}", output.stdout);
+        assert!(!output.stdout.contains("Nobody can sign in"));
+    }
 }
 
 #[test]

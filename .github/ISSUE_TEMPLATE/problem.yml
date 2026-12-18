@@ -1,0 +1,43 @@
+name: Report a problem
+description: Something failed, crashed or did the wrong thing.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Is it a security problem?** Don't report it here. [Report it privately](https://github.com/jo-neves/tuxsculpt/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `tuxsculpt --version` prints.
+      placeholder: tuxsculpt 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: distro
+    attributes:
+      label: Distro in your config
+      options:
+        - Arch
+        - Debian
+        - Ubuntu
+        - Fedora
+        - Alpine
+        - None, or it doesn't matter
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the command you ran, what it printed and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: |
+        Run `tuxsculpt report` with your config, then drag the file it saves into this box.
+
+        **Anyone can download what you attach.** `tuxsculpt` replaces secrets and personal details it recognizes, but it can't recognize everything. Read the files in the report first.

@@ -70,6 +70,7 @@ pub fn plan(
     today: Date,
 ) -> Result<Plan, Vec<Diagnostic>> {
     let found = validate(config, hardware, today);
+    tracing::debug!(problems = found.len(), "Checked the config");
     let resolved = resolve(config, hardware);
     let (false, Some(resolved)) = (found.iter().any(Diagnostic::is_error), resolved) else {
         return Err(found);
@@ -79,8 +80,15 @@ pub fn plan(
     let steps = steps::steps(&resolved, erases_data);
     let runs_code = review::runs_code(&resolved);
     let needs = review::needs(&resolved, erases_data, &runs_code);
+    let plan_id = plan_id(&resolved.config, &disks, &steps);
+    tracing::debug!(
+        plan_id,
+        steps = steps.len(),
+        erases_data,
+        "Planned the install"
+    );
     Ok(Plan {
-        plan_id: plan_id(&resolved.config, &disks, &steps),
+        plan_id,
         catalog_version: CATALOG_VERSION,
         erases_data,
         disks,

@@ -14,16 +14,12 @@ use crate::{
     resolve::Resolved,
 };
 
-const GIB: u64 = 1 << 30;
 /// Enough for several kernels and their initramfs images.
 const BOOT_SIZE: &str = "1G";
 /// Only holds the bootloader when kernels are elsewhere.
 const ESP_SIZE: &str = "512M";
 /// Where GRUB puts its core image on a GPT disk with BIOS.
 const BIOS_BOOT_SIZE: &str = "1M";
-/// Swap never needs more than this unless memory is saved to it.
-const MAX_SWAP_GIB: u64 = 8;
-const UNKNOWN_MEMORY_SWAP_GIB: u64 = 4;
 
 pub(super) fn partitions(resolved: &Resolved, disk: &Disk) -> Vec<PlannedPartition> {
     match disk.scheme {
@@ -180,15 +176,11 @@ fn automatic(resolved: &Resolved, disk: &Disk, shares_disk: bool) -> Vec<Planned
 
 /// Returns the swap partition, when the config asks for one.
 fn swap(resolved: &Resolved, disk: &Disk) -> Option<PlannedPartition> {
-    let swap = disk
-        .swap
+    disk.swap
         .as_ref()
         .filter(|swap| swap.kind == Some(SwapKind::Partition))?;
-    let size = swap
-        .size
-        .clone()
-        .map_or_else(|| swap_size(resolved), String::from);
-    Some(create("swap", Some(&size), None, None))
+    let size = resolved.swap_size()?;
+    Some(create("swap", Some(size.as_str()), None, None))
 }
 
 fn create(
@@ -207,23 +199,4 @@ fn create(
         mount: mount.map(str::to_owned),
         label: None,
     }
-}
-
-fn swap_size(resolved: &Resolved) -> String {
-    let memory = resolved
-        .hardware
-        .as_ref()
-        .and_then(|hardware| hardware.memory_bytes)
-        .map(|bytes| bytes.div_ceil(GIB));
-    let hibernates = resolved
-        .config
-        .encryption
-        .as_ref()
-        .is_some_and(|encryption| encryption.hibernation == Some(true));
-    let gibibytes = match memory {
-        Some(memory) if hibernates => memory,
-        Some(memory) => memory.min(MAX_SWAP_GIB),
-        None => UNKNOWN_MEMORY_SWAP_GIB,
-    };
-    format!("{gibibytes}G")
 }

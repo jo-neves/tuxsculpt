@@ -18,7 +18,7 @@ use crate::{
         desktop::DotfilesMethod,
         software::{GitSshKey, PackageManager},
         storage::{Disk as DiskConfig, DiskScheme, PartitionAction, UnlockMethod},
-        text::CatalogId,
+        text::{CatalogId, SecretRef},
     },
     detect::{Disk, Partition},
     resolve::Resolved,
@@ -26,8 +26,6 @@ use crate::{
 
 /// Official source code, so it isn't listed as code to review.
 const OFFICIAL_KERNEL_SOURCE: &str = "kernel.org";
-/// The environment variable for a secret is this plus its name.
-const SECRET_VARIABLE_PREFIX: &str = "tuxsculpt_";
 
 /// A disk the plan changes, as it is now.
 #[skip_serializing_none]
@@ -482,7 +480,7 @@ fn named_secrets(value: &Value, path: &str, needs: &mut Vec<Need>) {
                     kind: NeedKind::Secret,
                     path: Some(path.to_owned()),
                     reason: format!("The config uses the secret \"{name}\"."),
-                    provide_with: Some(format!("{SECRET_VARIABLE_PREFIX}{name}")),
+                    provide_with: Some(format!("{}{name}", SecretRef::VARIABLE_PREFIX)),
                 });
                 return;
             }

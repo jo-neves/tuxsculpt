@@ -8,7 +8,10 @@ pub mod cli;
 pub mod config;
 pub mod detect;
 pub mod diagnostic;
+#[cfg(target_os = "linux")]
+mod exec;
 pub mod plan;
+mod record;
 pub mod resolve;
 mod text;
 pub mod validate;

@@ -1,0 +1,80 @@
+//! The values of the secrets a config names.
+
+use std::{collections::BTreeMap, fmt, fs, path::Path};
+
+use crate::{config::text::SecretRef, diagnostic::Diagnostic, record::secret};
+
+/// Secrets by name. They never appear when this is printed.
+#[derive(Default)]
+pub(crate) struct Secrets(BTreeMap<String, String>);
+
+impl fmt::Debug for Secrets {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} secrets", self.0.len())
+    }
+}
+
+impl Secrets {
+    /// Reads the secrets in the environment, and the ones in `file`, which win. The file is JSON,
+    /// like `{ "my_password": "…" }`.
+    pub(crate) fn load(file: Option<&Path>) -> Result<Self, Box<Diagnostic>> {
+        let mut secrets = secret::from_environment();
+        if let Some(path) = file {
+            // Parser errors may quote the file, so they aren't repeated.
+            let fail = |reason: &str| {
+                let message = format!("Couldn't read the secrets file: {reason}.");
+                Box::new(
+                    Diagnostic::general("invalid_secrets_file", message)
+                        .in_file(&path.display().to_string())
+                        .fix(
+                            "Use JSON with a text for each secret, like {\"my_password\": \"…\"}.",
+                        ),
+                )
+            };
+            let text = fs::read_to_string(path).map_err(|error| fail(&error.to_string()))?;
+            let listed: BTreeMap<String, String> = serde_json::from_str(&text)
+                .map_err(|_| fail("it isn't a JSON object with texts"))?;
+            secrets.extend(listed);
+        }
+        secret::never_show(secrets.values().cloned());
+        Ok(Self(secrets))
+    }
+
+    /// Returns a secret's value. An empty one counts as missing.
+    pub(super) fn get(&self, secret: &SecretRef) -> Option<&str> {
+        self.by_name(secret.secret.as_str())
+    }
+
+    pub(super) fn by_name(&self, name: &str) -> Option<&str> {
+        self.0
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_names_and_values() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("secrets.json");
+        fs::write(&path, r#"{ "disk": "value-of-disk", "empty": "" }"#).unwrap();
+        let secrets = Secrets::load(Some(&path)).unwrap();
+        assert_eq!(secrets.by_name("disk"), Some("value-of-disk"));
+        assert_eq!(secrets.by_name("empty"), None);
+        assert_eq!(secret::hide("it's value-of-disk"), "it's <secret>");
+        assert!(!format!("{secrets:?}").contains("value-of-disk"));
+    }
+
+    #[test]
+    fn errors_do_not_show_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("secrets.json");
+        fs::write(&path, "hunter2").unwrap();
+        let problem = Secrets::load(Some(&path)).unwrap_err();
+        assert!(!format!("{problem:?}").contains("hunter2"));
+    }
+}
