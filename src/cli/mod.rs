@@ -6,7 +6,7 @@ mod text;
 
 use std::{
     ffi::OsString,
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -27,6 +27,8 @@ use crate::{
 
 /// The config, or the command itself, is wrong.
 const INVALID: u8 = 2;
+/// The command failed while it ran.
+const FAILED: u8 = 4;
 /// The command doesn't work on this operating system.
 const UNSUPPORTED_HOST: u8 = 7;
 
@@ -149,20 +151,23 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         Ok(cli) => execute(cli),
         Err(error) => usage(&error, wants_json),
     };
-    print(&mut std::io::stderr(), &reply.stderr);
-    print(&mut std::io::stdout(), &reply.stdout);
+    // When standard error can't be written to, nowhere is left to say so.
+    let _ = print(&mut std::io::stderr(), &reply.stderr);
+    if let Err(error) = print(&mut std::io::stdout(), &reply.stdout) {
+        let _ = writeln!(std::io::stderr(), "Couldn't write the output: {error}.");
+        return ExitCode::from(FAILED);
+    }
     ExitCode::from(reply.code)
 }
 
-/// Writes text. Nobody is left to tell when the reader is gone, as in `tuxsculpt schema | head`.
-fn print(stream: &mut impl Write, text: &str) {
+/// Writes text. A reader that stops early, as in `tuxsculpt schema | head`, isn't a failure.
+fn print(stream: &mut impl Write, text: &str) -> io::Result<()> {
     let result = stream
         .write_all(text.as_bytes())
         .and_then(|()| stream.flush());
-    if let Err(error) = result
-        && error.kind() != ErrorKind::BrokenPipe
-    {
-        eprintln!("Couldn't write the output: {error}.");
+    match result {
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        result => result,
     }
 }
 

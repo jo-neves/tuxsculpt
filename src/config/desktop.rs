@@ -241,7 +241,7 @@ pub struct Dotfiles {
     pub packages: Option<Vec<ItemName>>,
     /// User who gets the dotfiles.
     pub user: Option<UserName>,
-    /// Skip the built-in shell setup.
+    /// Skip the built-in shell setup in `shell.profile`.
     pub replace_builtin: Option<bool>,
 }
 
@@ -249,13 +249,14 @@ pub struct Dotfiles {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DotfilesMethod {
-    /// Detect the method from the repository's layout.
+    /// Detect the method from the repository's layout. It may run scripts, so it needs
+    /// `--allow-scripts`.
     Auto,
     /// GNU Stow.
     Stow,
-    /// chezmoi.
+    /// chezmoi. Runs the scripts in the repository, so it needs `--allow-scripts`.
     Chezmoi,
-    /// yadm.
+    /// yadm. Runs the scripts in the repository, so it needs `--allow-scripts`.
     Yadm,
     /// A bare Git repository.
     Bare,

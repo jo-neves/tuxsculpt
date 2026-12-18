@@ -1,25 +1,31 @@
 //! What to review before applying a plan: the data it erases, the code it runs, and what it needs.
 
+use std::{collections::BTreeMap, path::Path};
+
 use serde::Serialize;
 use serde_json::Value;
 use serde_with::skip_serializing_none;
 
 use super::{
-    action::{Manager, PartitionChange},
-    layout, packages,
+    action::{Manager, PartitionChange, Phase},
+    layout,
+    packages::{self, Group},
 };
 use crate::{
     catalog::{Catalog, RepoOwner},
     config::{
+        Config,
         desktop::DotfilesMethod,
         software::{GitSshKey, PackageManager},
-        storage::{Disk as DiskConfig, DiskScheme, PartitionAction, RaidDisks, UnlockMethod},
-        text::{CatalogId, DevicePath, DiskTarget},
+        storage::{Disk as DiskConfig, DiskScheme, PartitionAction, UnlockMethod},
+        text::CatalogId,
     },
     detect::{Disk, Partition},
     resolve::Resolved,
 };
 
+/// Official source code, so it isn't listed as code to review.
+const OFFICIAL_KERNEL_SOURCE: &str = "kernel.org";
 /// The environment variable for a secret is this plus its name.
 const SECRET_VARIABLE_PREFIX: &str = "tuxsculpt_";
 
@@ -27,7 +33,7 @@ const SECRET_VARIABLE_PREFIX: &str = "tuxsculpt_";
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AffectedDisk {
-    /// Its path in the config.
+    /// Its path in the config, or its stable name when the config only names a partition on it.
     pub path: String,
     /// Model.
     pub model: Option<String>,
@@ -90,8 +96,10 @@ pub struct RunsCode {
 pub enum CodeKind {
     /// A script in `post_install`.
     Script,
-    /// A dotfiles repository that has, or may have, an install script.
+    /// A dotfiles repository that has, or may have, scripts.
     DotfilesScript,
+    /// Kernel source code that isn't from kernel.org.
+    KernelSource,
     /// A patch for a kernel compiled from source.
     KernelPatch,
     /// A package repo the distro doesn't run.
@@ -139,44 +147,32 @@ pub(super) fn affected_disks(resolved: &Resolved) -> Vec<AffectedDisk> {
     let (Some(hardware), Some(config)) = (&resolved.hardware, &resolved.config.disk) else {
         return Vec::new();
     };
-    let mut paths: Vec<&str> = Vec::new();
-    let target = config.target.as_ref().map(DiskTarget::as_str);
-    let raid = config.raid.iter().flat_map(|raid| &raid.disks);
-    let raid = raid.flat_map(RaidDisks::as_slice).map(DevicePath::as_str);
-    let manual = config
-        .partitions
-        .iter()
-        .flatten()
-        .filter_map(|partition| partition.disk.as_ref())
-        .map(DevicePath::as_str);
-    for path in target.into_iter().chain(raid).chain(manual) {
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
     let shrinks = resolved
         .config
         .dual_boot
         .as_ref()
         .is_some_and(|dual_boot| dual_boot.linux_size.is_some());
-    paths
+    layout::changed_disks(resolved, config)
         .into_iter()
         .filter_map(|path| {
-            let disk = hardware.disk(path)?;
+            let disk = hardware.disk(&path)?;
             Some(affected_disk(path, disk, config, shrinks))
         })
         .collect()
 }
 
-fn affected_disk(path: &str, disk: &Disk, config: &DiskConfig, shrinks: bool) -> AffectedDisk {
+fn affected_disk(path: String, disk: &Disk, config: &DiskConfig, shrinks: bool) -> AffectedDisk {
     // The other system is on the largest partition.
-    let largest = disk
-        .partitions
-        .iter()
-        .max_by_key(|partition| partition.size_bytes);
+    let largest = disk.largest_partition();
+    // Anything on an erased partition is lost with it, so only volumes named in the config count.
+    let volumes = disk.volumes.iter().filter(|volume| {
+        config.scheme == Some(DiskScheme::Manual)
+            && manual_fate(volume, config) == PartitionFate::Erase
+    });
     let partitions = disk
         .partitions
         .iter()
+        .chain(volumes)
         .map(|partition| AffectedPartition {
             path: partition.path.clone(),
             size_bytes: partition.size_bytes,
@@ -194,7 +190,7 @@ fn affected_disk(path: &str, disk: &Disk, config: &DiskConfig, shrinks: bool) ->
         })
         .collect();
     AffectedDisk {
-        path: path.to_owned(),
+        path,
         model: disk.model.clone(),
         serial: disk.serial.clone(),
         size_bytes: disk.size_bytes,
@@ -222,12 +218,13 @@ fn manual_fate(partition: &Partition, config: &DiskConfig) -> PartitionFate {
 
 /// Returns whether existing data is at risk. Disks that aren't known may hold data.
 pub(super) fn erases_data(resolved: &Resolved, disks: &[AffectedDisk]) -> bool {
-    if resolved.is_image() {
-        return false;
-    }
     let Some(config) = &resolved.config.disk else {
         return false;
     };
+    if resolved.is_image() {
+        let path = config.image.as_ref().and_then(|image| image.path.as_ref());
+        return path.is_some_and(|path| Path::new(path).exists());
+    }
     let risky_partition = disks
         .iter()
         .flat_map(|disk| &disk.partitions)
@@ -235,32 +232,58 @@ pub(super) fn erases_data(resolved: &Resolved, disks: &[AffectedDisk]) -> bool {
     if risky_partition {
         return true;
     }
+    let has_whole_disk_filesystem = disks.iter().any(|disk| disk.filesystem.is_some());
     if config.scheme == Some(DiskScheme::Manual) {
-        // Covers partitions on disks that weren't found.
-        return layout::partitions(resolved, config)
-            .iter()
-            .any(|partition| {
-                matches!(
-                    partition.change,
-                    PartitionChange::Format | PartitionChange::Delete
-                )
-            });
+        // A new partition table replaces a filesystem on the disk itself. The rest covers disks that
+        // weren't found, and partitions on them.
+        return has_whole_disk_filesystem
+            || may_replace_filesystem(resolved, config)
+            || layout::partitions(resolved, config)
+                .iter()
+                .any(|partition| {
+                    matches!(
+                        partition.change,
+                        PartitionChange::Format | PartitionChange::Delete
+                    )
+                });
     }
-    let Some(hardware) = &resolved.hardware else {
+    if resolved.hardware.is_none() {
         let dual_boot = resolved.config.dual_boot.as_ref();
         return config.scheme != Some(DiskScheme::DualBoot)
             || dual_boot.is_some_and(|dual_boot| dual_boot.linux_size.is_some());
-    };
+    }
     let expected = config
         .raid
         .as_ref()
         .and_then(|raid| raid.disks.as_ref())
         .map_or(1, |disks| disks.as_slice().len());
-    let has_whole_disk_filesystem = disks
-        .iter()
-        .filter_map(|disk| hardware.disk(&disk.path))
-        .any(|disk| disk.filesystem.is_some());
     disks.len() < expected || has_whole_disk_filesystem
+}
+
+/// Returns whether a manual layout adds partitions to a disk that wasn't found and may have a
+/// filesystem of its own. A disk with partitions doesn't have one.
+fn may_replace_filesystem(resolved: &Resolved, config: &DiskConfig) -> bool {
+    let devices = || {
+        let partitions = config.partitions.iter().flatten();
+        partitions.filter_map(|partition| partition.device.as_ref())
+    };
+    layout::changed_disks(resolved, config).iter().any(|disk| {
+        let hardware = resolved.hardware.as_ref();
+        let is_known = hardware.is_some_and(|hardware| hardware.disk(disk).is_some());
+        !is_known && !devices().any(|device| is_partition_of(device.as_str(), disk))
+    })
+}
+
+/// Returns whether a partition is on a disk, by their names: `/dev/sda1`, `/dev/nvme0n1p1` or
+/// `/dev/disk/by-id/…-part1`.
+fn is_partition_of(partition: &str, disk: &str) -> bool {
+    partition.strip_prefix(disk).is_some_and(|end| {
+        let number = end
+            .strip_prefix("-part")
+            .or_else(|| end.strip_prefix('p'))
+            .unwrap_or(end);
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// Lists the code from outside the distro that a config runs or installs.
@@ -286,10 +309,7 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
     }
     if let Some(dotfiles) = &config.dotfiles
         && let Some(repo) = &dotfiles.repo
-        && matches!(
-            dotfiles.method,
-            Some(DotfilesMethod::Script | DotfilesMethod::Auto)
-        )
+        && dotfiles.method.is_some_and(may_run_scripts)
     {
         let user = dotfiles.user.as_ref().map_or(ROOT, |user| user.as_str());
         add(
@@ -300,6 +320,10 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         );
     }
     let kernel = config.kernel.as_ref();
+    let source = kernel.and_then(|kernel| kernel.from.as_ref());
+    if let Some(source) = source.filter(|source| source.as_str() != OFFICIAL_KERNEL_SOURCE) {
+        add(CodeKind::KernelSource, source.as_str(), ROOT, "kernel.from");
+    }
     for patch in kernel
         .iter()
         .flat_map(|kernel| kernel.patches.iter().flatten())
@@ -308,6 +332,50 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
     }
 
     let groups = packages::groups(resolved);
+    for repo in third_party_repos(config, &groups) {
+        add(
+            CodeKind::ThirdPartyRepo,
+            repo,
+            ROOT,
+            "package_management.third_party_repos",
+        );
+    }
+    for group in groups.values() {
+        let by_manager = |manager| group.packages.get(&manager).into_iter().flatten();
+        for package in by_manager(Manager::Aur) {
+            add(CodeKind::AurPackage, package, ROOT, "apps");
+        }
+        for package in by_manager(Manager::Npm) {
+            add(CodeKind::NpmPackage, package, ROOT, "apps");
+        }
+        for (kind, urls) in [
+            (CodeKind::InstallScript, &group.installers),
+            (CodeKind::Repository, &group.repositories),
+        ] {
+            for url in urls {
+                add(kind, url, ROOT, "apps");
+            }
+        }
+        for release in &group.releases {
+            add(CodeKind::Download, &release.url, ROOT, "apps");
+        }
+    }
+    let custom = config.apps.as_ref().and_then(|apps| apps.custom.as_ref());
+    for (manager, names) in custom.into_iter().flatten() {
+        // These are already listed as AUR packages.
+        if *manager == PackageManager::Aur {
+            continue;
+        }
+        for name in names {
+            add(CodeKind::CustomPackage, name.as_str(), ROOT, "apps.custom");
+        }
+    }
+    found
+}
+
+/// Returns the repos the distro doesn't run: the ones that packages come from, and the ones the config
+/// allows.
+fn third_party_repos<'a>(config: &'a Config, groups: &'a BTreeMap<Phase, Group>) -> Vec<&'a str> {
     let allowed = config
         .package_management
         .as_ref()
@@ -329,59 +397,29 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         .collect();
     repos.sort_unstable();
     repos.dedup();
-    for repo in repos {
-        add(
-            CodeKind::ThirdPartyRepo,
-            repo,
-            ROOT,
-            "package_management.third_party_repos",
-        );
-    }
-    for group in groups.values() {
-        let by_manager = |manager| group.packages.get(&manager).into_iter().flatten();
-        for package in by_manager(Manager::Aur) {
-            add(CodeKind::AurPackage, package, ROOT, "apps");
-        }
-        for package in by_manager(Manager::Npm) {
-            add(CodeKind::NpmPackage, package, ROOT, "apps");
-        }
-        for (kind, urls) in [
-            (CodeKind::InstallScript, &group.installers),
-            (CodeKind::Download, &group.releases),
-            (CodeKind::Repository, &group.repositories),
-        ] {
-            for url in urls {
-                add(kind, url, ROOT, "apps");
-            }
-        }
-    }
-    let custom = config.apps.as_ref().and_then(|apps| apps.custom.as_ref());
-    for (manager, names) in custom.into_iter().flatten() {
-        // These are already listed as AUR packages.
-        if *manager == PackageManager::Aur {
-            continue;
-        }
-        for name in names {
-            add(CodeKind::CustomPackage, name.as_str(), ROOT, "apps.custom");
-        }
-    }
-    found
+    repos
 }
 
 /// Lists the confirmations and secrets the plan needs.
 pub(super) fn needs(resolved: &Resolved, erases_data: bool, code: &[RunsCode]) -> Vec<Need> {
     let mut needs = Vec::new();
     if erases_data {
-        needs.push(confirmation(
-            "disk",
-            "It changes disks that hold data, or may hold data. Erased data can't be recovered.",
-            "--i-understand-data-risk",
-        ));
+        let (path, reason) = if resolved.is_image() {
+            (
+                "disk.image.path",
+                "It replaces a disk image that already exists. Its data can't be recovered.",
+            )
+        } else {
+            (
+                "disk",
+                "It changes disks that hold data, or may hold data. Erased data can't be recovered.",
+            )
+        };
+        needs.push(confirmation(path, reason, "--i-understand-data-risk"));
     }
-    let script = code.iter().find(|code| {
-        code.kind == CodeKind::Script
-            || (code.kind == CodeKind::DotfilesScript && runs_dotfiles_script(resolved))
-    });
+    let script = code
+        .iter()
+        .find(|code| matches!(code.kind, CodeKind::Script | CodeKind::DotfilesScript));
     if let Some(script) = script {
         needs.push(confirmation(
             &script.path,
@@ -423,12 +461,16 @@ pub(super) fn needs(resolved: &Resolved, erases_data: bool, code: &[RunsCode]) -
     needs
 }
 
-fn runs_dotfiles_script(resolved: &Resolved) -> bool {
-    resolved
-        .config
-        .dotfiles
-        .as_ref()
-        .is_some_and(|dotfiles| dotfiles.method == Some(DotfilesMethod::Script))
+/// Returns whether applying dotfiles this way can run scripts from their repository. chezmoi and
+/// yadm run them by themselves, and `auto` may choose any method.
+fn may_run_scripts(method: DotfilesMethod) -> bool {
+    match method {
+        DotfilesMethod::Auto
+        | DotfilesMethod::Chezmoi
+        | DotfilesMethod::Script
+        | DotfilesMethod::Yadm => true,
+        DotfilesMethod::Bare | DotfilesMethod::Copy | DotfilesMethod::Stow => false,
+    }
 }
 
 /// Finds every `{ "secret": "<name>" }` in a config.

@@ -250,7 +250,7 @@ impl Checker<'_> {
 
     pub(super) fn boot(&mut self) {
         let loader = self.resolved.loader;
-        let is_bios = self.resolved.firmware == Firmware::Bios;
+        let is_bios = self.resolved.target.firmware == Firmware::Bios;
         let secure_boot = self
             .config
             .boot
@@ -297,11 +297,9 @@ impl Checker<'_> {
 
     fn encrypted_boot(&mut self) {
         const PATH: &str = "encryption.encrypted_boot";
-        let is_encrypted = self
-            .config
-            .encryption
-            .as_ref()
-            .is_some_and(|encryption| encryption.encrypted_boot == Some(true));
+        let is_encrypted = self.config.encryption.as_ref().is_some_and(|encryption| {
+            encryption.luks == Some(true) && encryption.encrypted_boot == Some(true)
+        });
         if !is_encrypted {
             return;
         }
@@ -349,6 +347,10 @@ impl Checker<'_> {
             return;
         };
         if hardware.is_apple_silicon() {
+            self.report(mac_not_supported(
+                "Apple's own processor",
+                "https://asahilinux.org",
+            ));
             if self.distro != DistroName::Fedora {
                 self.report(
                     Diagnostic::error(
@@ -365,12 +367,15 @@ impl Checker<'_> {
                 Diagnostic::general(
                     "unsupported_computer",
                     format!(
-                        "tuxsculpt can't install on {} computers yet, except Macs.",
+                        "tuxsculpt can't install on {} computers yet.",
                         hardware.cpu.architecture
                     ),
                 )
                 .fix("Use a computer with an Intel or AMD processor."),
             );
+        }
+        if hardware.apple_t2 {
+            self.report(mac_not_supported("a T2 chip", "https://t2linux.org"));
         }
         if hardware.apple_t2 && self.distro == DistroName::Alpine {
             self.report(
@@ -427,4 +432,13 @@ impl Checker<'_> {
             .and_then(|gaming| gaming.launchers.as_deref())
             .unwrap_or_default()
     }
+}
+
+/// Reports a Mac that needs a kernel and bootloader the catalog doesn't have yet.
+fn mac_not_supported(kind: &str, project: &str) -> Diagnostic {
+    Diagnostic::general(
+        "not_supported_yet",
+        format!("tuxsculpt can't install on Macs with {kind} yet."),
+    )
+    .fix(format!("For now, follow the instructions at {project}."))
 }

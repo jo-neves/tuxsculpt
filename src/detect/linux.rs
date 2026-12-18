@@ -13,7 +13,19 @@ const SECURE_BOOT_VARIABLE: &str =
 const DISPLAY_CLASS: &str = "0x03";
 /// PCI ID of the controller in Apple's T2 chip.
 const APPLE_T2: (&str, &str) = ("106b", "1801");
-const LSBLK_COLUMNS: &str = "PATH,TYPE,SIZE,MODEL,SERIAL,FSTYPE,LABEL,FSUSED,MOUNTPOINTS,RM";
+/// Folders with stable names, best first. Names that come from a filesystem or a partition table are
+/// last, because they're lost when the disk is erased.
+const NAME_FOLDERS: [&str; 6] = [
+    "by-id",
+    "by-path",
+    "by-partuuid",
+    "by-uuid",
+    "by-partlabel",
+    "by-label",
+];
+/// `NAME` isn't read, but `lsblk` only puts partitions inside their disks when it's listed.
+const LSBLK_COLUMNS: &str =
+    "NAME,PATH,KNAME,TYPE,SIZE,MODEL,SERIAL,FSTYPE,LABEL,FSUSED,MOUNTPOINTS,RM";
 
 /// Reads the hardware of this computer.
 ///
@@ -174,29 +186,27 @@ fn pci_devices(root: &Path) -> Vec<PciDevice> {
         .collect()
 }
 
-/// Returns the names in `/dev/disk/by-id` for each kernel name, such as `nvme0n1`.
+/// Returns the names in `/dev/disk` for each kernel name, such as `nvme0n1`.
 fn stable_names(root: &Path) -> BTreeMap<String, Vec<String>> {
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let Ok(entries) = fs::read_dir(root.join("dev/disk/by-id")) else {
-        return names;
-    };
-    for entry in entries.flatten() {
-        let Ok(target) = fs::read_link(entry.path()) else {
+    for folder in NAME_FOLDERS {
+        let Ok(entries) = fs::read_dir(root.join("dev/disk").join(folder)) else {
             continue;
         };
-        let Some(device) = target.file_name() else {
-            continue;
-        };
-        names
-            .entry(device.to_string_lossy().into_owned())
-            .or_default()
-            .push(format!(
-                "/dev/disk/by-id/{}",
-                entry.file_name().to_string_lossy()
-            ));
-    }
-    for ids in names.values_mut() {
-        ids.sort_unstable();
+        let mut links: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+        links.sort_unstable();
+        for link in links {
+            let Ok(target) = fs::read_link(&link) else {
+                continue;
+            };
+            let (Some(device), Some(name)) = (target.file_name(), link.file_name()) else {
+                continue;
+            };
+            names
+                .entry(device.to_string_lossy().into_owned())
+                .or_default()
+                .push(format!("/dev/disk/{folder}/{}", name.to_string_lossy()));
+        }
     }
     names
 }
@@ -209,6 +219,8 @@ struct Lsblk {
 #[derive(Deserialize)]
 struct BlockDevice {
     path: String,
+    /// Kernel name, such as `dm-0`. Only differs from the path for mapped volumes.
+    kname: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     size: u64,
@@ -233,13 +245,24 @@ impl BlockDevice {
     }
 
     fn ids(&self, names: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-        let name = self.path.trim_start_matches("/dev/");
-        names.get(name).cloned().unwrap_or_default()
+        let name = self
+            .kname
+            .as_deref()
+            .unwrap_or_else(|| self.path.trim_start_matches("/dev/"));
+        let mut ids = names.get(name).cloned().unwrap_or_default();
+        if self.kind == "lvm" {
+            ids.extend(lvm_name(&self.path));
+        }
+        ids
     }
 
     fn into_disk(self, names: &BTreeMap<String, Vec<String>>) -> Disk {
+        let mut volumes = Vec::new();
+        self.volumes(names, &[], &mut volumes);
         Disk {
             ids: self.ids(names),
+            mounted: self.is_in_use(|child| child.kind != "part"),
+            volumes,
             path: self.path,
             model: self.model.map(|model| model.trim().to_owned()),
             serial: self.serial.map(|serial| serial.trim().to_owned()),
@@ -248,29 +271,64 @@ impl BlockDevice {
             filesystem: self.fstype,
             partitions: self
                 .children
-                .into_iter()
+                .iter()
                 .filter(|child| child.kind == "part")
-                .map(|child| child.into_partition(names))
+                .map(|child| child.to_partition(names, &[]))
                 .collect(),
+        }
+    }
+
+    /// Collects what's inside it, such as LUKS and LVM volumes. `inside` holds the paths that led
+    /// here.
+    fn volumes(
+        &self,
+        names: &BTreeMap<String, Vec<String>>,
+        inside: &[String],
+        found: &mut Vec<Partition>,
+    ) {
+        for child in &self.children {
+            if child.kind != "part" {
+                found.push(child.to_partition(names, inside));
+            }
+            let inside = [inside, std::slice::from_ref(&child.path)].concat();
+            child.volumes(names, &inside, found);
         }
     }
 
     /// Returns whether it, or anything on top of it such as LUKS or LVM, is mounted.
     fn is_mounted(&self) -> bool {
-        self.mountpoints.iter().any(Option::is_some) || self.children.iter().any(Self::is_mounted)
+        self.is_in_use(|_| true)
     }
 
-    fn into_partition(self, names: &BTreeMap<String, Vec<String>>) -> Partition {
+    /// Returns whether it, or one of the children that `counts` accepts, is mounted.
+    fn is_in_use(&self, counts: impl Fn(&Self) -> bool) -> bool {
+        self.mountpoints.iter().any(Option::is_some)
+            || self
+                .children
+                .iter()
+                .any(|child| counts(child) && child.is_mounted())
+    }
+
+    fn to_partition(&self, names: &BTreeMap<String, Vec<String>>, inside: &[String]) -> Partition {
         Partition {
             ids: self.ids(names),
             mounted: self.is_mounted(),
-            path: self.path,
+            path: self.path.clone(),
             size_bytes: self.size,
             used_bytes: self.fsused,
-            filesystem: self.fstype,
-            label: self.label,
+            filesystem: self.fstype.clone(),
+            label: self.label.clone(),
+            inside: inside.to_vec(),
         }
     }
+}
+
+/// Returns the `/dev/<group>/<volume>` name of an LVM volume at `/dev/mapper/<group>-<volume>`,
+/// where a hyphen inside either name is doubled.
+fn lvm_name(path: &str) -> Option<String> {
+    let name = path.strip_prefix("/dev/mapper/")?.replace("--", "\0");
+    let (group, volume) = name.split_once('-')?;
+    Some(format!("/dev/{group}/{volume}").replace('\0', "-"))
 }
 
 /// `lsblk` writes the used space as text in some versions and as a number in others.

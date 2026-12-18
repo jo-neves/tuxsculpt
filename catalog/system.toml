@@ -201,6 +201,11 @@ install.debian = ["grub2-common", "grub-efi-amd64", "efibootmgr"]
 install.ubuntu = ["grub2-common", "grub-efi-amd64", "efibootmgr"]
 install.fedora = ["grub2-common", "grub2-efi-x64", "efibootmgr"]
 install.alpine = ["grub", "grub-efi", "efibootmgr"]
+install_bios.arch = ["grub"]
+install_bios.debian = ["grub2-common", "grub-pc"]
+install_bios.ubuntu = ["grub2-common", "grub-pc"]
+install_bios.fedora = ["grub2-common", "grub2-pc"]
+install_bios.alpine = ["grub", "grub-bios"]
 
 ["boot.loader.systemd-boot"]
 details = "Needs UEFI and systemd. It can't read an encrypted /boot."

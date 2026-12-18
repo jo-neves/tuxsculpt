@@ -143,6 +143,7 @@ fn runs_code(code: &[RunsCode]) -> String {
         let kind = match code.kind {
             CodeKind::Script => "Script",
             CodeKind::DotfilesScript => "Dotfiles",
+            CodeKind::KernelSource => "Kernel source",
             CodeKind::KernelPatch => "Kernel patch",
             CodeKind::ThirdPartyRepo => "Package repo",
             CodeKind::AurPackage => "AUR package",
@@ -335,7 +336,9 @@ mod tests {
                 size_bytes: 32_000_000_000,
                 removable: true,
                 filesystem: None,
+                mounted: false,
                 partitions: Vec::new(),
+                volumes: Vec::new(),
             }],
         });
         assert_eq!(

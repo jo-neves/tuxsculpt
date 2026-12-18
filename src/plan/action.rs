@@ -6,6 +6,7 @@ use serde_with::skip_serializing_none;
 
 use crate::config::{
     desktop::DotfilesMethod,
+    security::LoginShell,
     storage::{Filesystem, ImageFormat, PartitionTable, RaidBackend, RaidLevel, UnlockMethod},
     system::{Bootloader, DistroName, Firmware},
 };
@@ -76,7 +77,7 @@ pub enum Action {
     },
     /// Change the partition table.
     Partition {
-        /// Disks to change. More than 1 with RAID.
+        /// Disks to change. Can be more than 1 with RAID and manual layouts.
         disks: Vec<String>,
         /// Partition table type.
         table: PartitionTable,
@@ -149,6 +150,8 @@ pub enum Action {
     InstallRelease {
         /// Address of the project.
         url: String,
+        /// Version. The latest one when left out.
+        version: Option<String>,
     },
     /// Copy a Git repository.
     CloneRepository {
@@ -180,14 +183,23 @@ pub enum Action {
     CreateUser {
         /// Name.
         name: String,
+        /// Full name.
+        full_name: Option<String>,
+        /// Terminal shell. The distro's default when left out.
+        login_shell: Option<LoginShell>,
         /// Can run commands as root.
         admin: bool,
-        /// Extra groups.
-        groups: Vec<String>,
         /// Where the password comes from. Never the password or its hash.
         password: PasswordSource,
         /// Number of SSH keys that can sign in.
         ssh_keys: usize,
+    },
+    /// Add a user to groups.
+    JoinGroups {
+        /// User name.
+        user: String,
+        /// Groups.
+        groups: Vec<String>,
     },
     /// Apply the user's dotfiles.
     ApplyDotfiles {
@@ -197,6 +209,8 @@ pub enum Action {
         reference: Option<String>,
         /// How they're applied.
         method: DotfilesMethod,
+        /// Folders to apply, for `stow`. All of them when empty.
+        packages: Vec<String>,
         /// User who gets them.
         user: String,
     },
@@ -216,6 +230,10 @@ pub enum Action {
         source: String,
         /// Where to put it.
         destination: String,
+        /// User who owns it. `root` when left out.
+        owner: Option<String>,
+        /// Permissions, such as `0644`. The same as the original when left out.
+        mode: Option<String>,
     },
     /// Run a script as root on the new system.
     RunScript {
@@ -278,6 +296,8 @@ pub struct PlannedPartition {
     pub filesystem: Option<Filesystem>,
     /// Where it appears on the new system.
     pub mount: Option<String>,
+    /// Label.
+    pub label: Option<String>,
 }
 
 /// What happens to a partition.

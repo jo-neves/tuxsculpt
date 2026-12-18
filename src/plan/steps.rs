@@ -8,7 +8,7 @@ use super::{
     Step,
     action::{Action, Manager, PartitionChange, PasswordSource, Phase, PlannedPartition},
     layout,
-    packages::{self, Group},
+    packages::{self, Group, Release},
 };
 use crate::{
     catalog::Catalog,
@@ -72,6 +72,7 @@ pub(super) fn steps(resolved: &Resolved, erases_data: bool) -> Vec<Step> {
     builder.bootloader();
     builder.apps();
     builder.desktop();
+    builder.groups();
     builder.services();
     builder.config_management();
     builder.post_install();
@@ -130,6 +131,10 @@ impl Builder<'_> {
             .as_ref()
             .map_or_default(|target| target.as_str().to_owned());
         let is_image = resolved.is_image();
+        let disks = match layout::changed_disks(resolved, disk) {
+            disks if disks.is_empty() => vec![target.clone()],
+            disks => disks,
+        };
         if let Some(image) = disk.image.as_ref().filter(|_| is_image) {
             let path = image.path.clone().unwrap_or_default();
             let size = image.size.clone().map_or_default(String::from);
@@ -139,6 +144,9 @@ impl Builder<'_> {
                 &format!("Create a {size} disk image"),
                 Action::CreateImage { path, size },
             );
+            if erases_data {
+                self.mark_destructive();
+            }
         }
         let free = resolved
             .config
@@ -151,25 +159,10 @@ impl Builder<'_> {
                 Phase::Partition,
                 "disk.shrink",
                 &format!("Shrink the other system to free {free}"),
-                Action::Shrink {
-                    disk: target.clone(),
-                    free,
-                },
+                Action::Shrink { disk: target, free },
             );
             self.mark_destructive();
         }
-        let raid_disks: Option<Vec<String>> = disk
-            .raid
-            .as_ref()
-            .and_then(|raid| raid.disks.as_ref())
-            .map(|disks| {
-                disks
-                    .as_slice()
-                    .iter()
-                    .map(|disk| disk.as_str().to_owned())
-                    .collect()
-            });
-        let disks = raid_disks.clone().unwrap_or_else(|| vec![target]);
         let erase_disk = matches!(disk.scheme, Some(DiskScheme::Auto) | None) && !is_image;
         let place = if is_image {
             "the disk image".to_owned()
@@ -192,29 +185,23 @@ impl Builder<'_> {
             "disk.partition",
             &description,
             Action::Partition {
-                disks,
+                disks: disks.clone(),
                 table: disk.table.unwrap_or(PartitionTable::Gpt),
                 erase_disk,
                 partitions: partitions.clone(),
             },
         );
-        if erases_data && disk.scheme != Some(DiskScheme::DualBoot) {
+        if erases_data && !is_image && disk.scheme != Some(DiskScheme::DualBoot) {
             self.mark_destructive();
         }
-        self.volumes(disk, &partitions, raid_disks);
+        self.volumes(disk, &partitions, disks);
         self.filesystems(&partitions, erases_data);
     }
 
-    /// Adds RAID, encryption and LVM.
-    fn volumes(
-        &mut self,
-        disk: &Disk,
-        partitions: &[PlannedPartition],
-        raid_disks: Option<Vec<String>>,
-    ) {
+    /// Adds RAID over `disks`, encryption and LVM.
+    fn volumes(&mut self, disk: &Disk, partitions: &[PlannedPartition], disks: Vec<String>) {
         if let Some(raid) = &disk.raid
-            && let (Some(level), Some(backend), Some(disks)) =
-                (raid.level, raid.backend, raid_disks)
+            && let (Some(level), Some(backend)) = (raid.level, raid.backend)
         {
             self.add(
                 Phase::Partition,
@@ -230,9 +217,11 @@ impl Builder<'_> {
         let encryption = self.resolved.config.encryption.as_ref();
         let encrypts_swap =
             encryption.is_none_or(|encryption| encryption.encrypted_swap != Some(false));
+        let encrypts_boot =
+            encryption.is_some_and(|encryption| encryption.encrypted_boot == Some(true));
         let protected: Vec<String> = partitions
             .iter()
-            .filter(|partition| holds_private_data(partition, encrypts_swap))
+            .filter(|partition| holds_private_data(partition, encrypts_swap, encrypts_boot))
             .map(|partition| partition.name.clone())
             .collect();
         if layout::is_encrypted(encryption) {
@@ -386,32 +375,39 @@ impl Builder<'_> {
         }
     }
 
+    /// Adds the step that installs one manager's packages. `prefix` starts its ID.
+    fn install(&mut self, phase: Phase, prefix: &str, manager: Manager, packages: Vec<String>) {
+        let (id, from) = match manager {
+            Manager::Native if phase == Phase::Packages => ("native", ""),
+            Manager::Native => ("packages", ""),
+            Manager::Aur => ("aur", " from the Arch User Repository"),
+            Manager::Flatpak => ("flatpak", " from Flathub"),
+            Manager::Snap => ("snap", " from the Snap Store"),
+            Manager::Homebrew => ("homebrew", " with Homebrew"),
+            Manager::Nix => ("nix", " with Nix"),
+            Manager::Npm => ("npm", " with npm"),
+        };
+        let description = format!("Install {}{from}", count(packages.len(), "package"));
+        self.add(
+            phase,
+            &format!("{prefix}.{id}"),
+            &description,
+            Action::InstallPackages { manager, packages },
+        );
+    }
+
     /// Adds the steps that install a phase's packages. `prefix` starts their IDs.
     fn packages(&mut self, phase: Phase, prefix: &str) {
-        let Some(group) = self.groups.remove(&phase) else {
+        let Some(mut group) = self.groups.remove(&phase) else {
             return;
         };
+        // An installer below sets up Homebrew.
+        let homebrew = group.packages.remove(&Manager::Homebrew);
         for (manager, packages) in group.packages {
             if manager == Manager::Flatpak {
                 self.flathub(phase);
             }
-            let (id, from) = match manager {
-                Manager::Native if phase == Phase::Packages => ("native", ""),
-                Manager::Native => ("packages", ""),
-                Manager::Aur => ("aur", " from the Arch User Repository"),
-                Manager::Flatpak => ("flatpak", " from Flathub"),
-                Manager::Snap => ("snap", " from the Snap Store"),
-                Manager::Homebrew => ("homebrew", " with Homebrew"),
-                Manager::Nix => ("nix", " with Nix"),
-                Manager::Npm => ("npm", " with npm"),
-            };
-            let description = format!("Install {}{from}", count(packages.len(), "package"));
-            self.add(
-                phase,
-                &format!("{prefix}.{id}"),
-                &description,
-                Action::InstallPackages { manager, packages },
-            );
+            self.install(phase, prefix, manager, packages);
         }
         for (repo, packages) in group.repos {
             let name = Catalog::get()
@@ -436,12 +432,16 @@ impl Builder<'_> {
                 Action::RunInstaller { url },
             );
         }
-        for (index, url) in group.releases.into_iter().enumerate() {
+        for (index, Release { url, version }) in group.releases.into_iter().enumerate() {
+            let what = version.as_ref().map_or_else(
+                || "the latest release".to_owned(),
+                |version| format!("version {version}"),
+            );
             self.add(
                 phase,
                 &format!("{prefix}.release.{}", index + 1),
-                &format!("Install the latest release from {url}"),
-                Action::InstallRelease { url },
+                &format!("Install {what} from {url}"),
+                Action::InstallRelease { url, version },
             );
         }
         for (index, url) in group.repositories.into_iter().enumerate() {
@@ -451,6 +451,9 @@ impl Builder<'_> {
                 &format!("Copy the settings from {url}"),
                 Action::CloneRepository { url },
             );
+        }
+        if let Some(packages) = homebrew {
+            self.install(phase, prefix, Manager::Homebrew, packages);
         }
     }
 
@@ -470,7 +473,7 @@ impl Builder<'_> {
         self.packages(Phase::Bootloader, "boot");
         let action = Action::InstallBootloader {
             loader: self.resolved.loader,
-            firmware: self.resolved.firmware,
+            firmware: self.resolved.target.firmware,
             settings: self.settings("boot"),
         };
         self.add(
@@ -494,8 +497,16 @@ impl Builder<'_> {
         {
             self.user(account);
         }
+        // A version manager may provide Node.js, and the sections set it up.
+        let npm = self
+            .groups
+            .get_mut(&Phase::Packages)
+            .and_then(|group| group.packages.remove(&Manager::Npm));
         self.packages(Phase::Packages, "packages");
         self.sections(Phase::Packages);
+        if let Some(packages) = npm {
+            self.install(Phase::Packages, "packages", Manager::Npm, packages);
+        }
         let wants_flathub = self
             .resolved
             .config
@@ -525,13 +536,9 @@ impl Builder<'_> {
             &format!("Create the user {name}"),
             Action::CreateUser {
                 name: name.to_owned(),
+                full_name: account.full_name.clone(),
+                login_shell: account.login_shell,
                 admin: account.admin == Some(true),
-                groups: account
-                    .groups
-                    .iter()
-                    .flatten()
-                    .map(|group| group.as_str().to_owned())
-                    .collect(),
                 password: match (&account.password, &account.password_hash) {
                     (Some(_), _) => PasswordSource::Secret,
                     (None, Some(_)) => PasswordSource::Hash,
@@ -560,9 +567,47 @@ impl Builder<'_> {
                 repo: repo.as_str().to_owned(),
                 reference: dotfiles.reference.clone().map(String::from),
                 method: dotfiles.method.unwrap_or(DotfilesMethod::Auto),
+                packages: dotfiles
+                    .packages
+                    .iter()
+                    .flatten()
+                    .map(|package| package.as_str().to_owned())
+                    .collect(),
                 user: user.as_str().to_owned(),
             },
         );
+    }
+
+    /// Adds users to their groups. Packages create some of them, such as `docker`, but users come
+    /// before packages, because some package managers don't run as root.
+    fn groups(&mut self) {
+        let users = self.resolved.config.users.as_ref();
+        let accounts = users.and_then(|users| users.accounts.as_ref());
+        for account in accounts.into_iter().flatten() {
+            let groups: Vec<_> = account
+                .groups
+                .iter()
+                .flatten()
+                .map(|group| group.as_str().to_owned())
+                .collect();
+            if groups.is_empty() {
+                continue;
+            }
+            let user = account.name.as_str();
+            self.add(
+                Phase::Services,
+                &format!("users.{user}.groups"),
+                &format!(
+                    "Add {user} to {}: {}",
+                    count(groups.len(), "group"),
+                    groups.join(", ")
+                ),
+                Action::JoinGroups {
+                    user: user.to_owned(),
+                    groups,
+                },
+            );
+        }
     }
 
     fn services(&mut self) {
@@ -640,6 +685,8 @@ impl Builder<'_> {
                 Action::CopyFile {
                     source: file.source.clone(),
                     destination: destination.to_owned(),
+                    owner: file.owner.clone().map(String::from),
+                    mode: file.mode.clone().map(String::from),
                 },
             );
         }
@@ -691,8 +738,13 @@ impl Builder<'_> {
 }
 
 /// Returns whether a partition is encrypted when the config asks for encryption.
-fn holds_private_data(partition: &PlannedPartition, encrypts_swap: bool) -> bool {
-    const STARTUP: [&str; 3] = ["/boot", "/boot/efi", "/efi"];
+fn holds_private_data(
+    partition: &PlannedPartition,
+    encrypts_swap: bool,
+    encrypts_boot: bool,
+) -> bool {
+    /// The firmware reads these.
+    const EFI: [&str; 2] = ["/boot/efi", "/efi"];
     if !matches!(
         partition.change,
         PartitionChange::Create | PartitionChange::Format
@@ -706,5 +758,5 @@ fn holds_private_data(partition: &PlannedPartition, encrypts_swap: bool) -> bool
         && partition
             .mount
             .as_deref()
-            .is_some_and(|mount| !STARTUP.contains(&mount))
+            .is_some_and(|mount| !EFI.contains(&mount) && (mount != "/boot" || encrypts_boot))
 }

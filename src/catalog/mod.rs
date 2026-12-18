@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use jiff::civil::Date;
 use serde::Deserialize;
 
-use crate::config::system::DistroName;
+use crate::config::system::{DistroName, Firmware};
 
 pub use self::explain::{ExplainError, Explanation, ValueHelp, explain};
 pub use self::options::option_paths;
@@ -126,6 +126,9 @@ pub struct Entry {
     unsupported: PerDistro<String>,
     #[serde(default)]
     install: PerDistro<Vec<String>>,
+    /// What to install instead on BIOS computers.
+    #[serde(default)]
+    install_bios: PerDistro<Vec<String>>,
     #[serde(default)]
     services: PerDistro<Vec<String>>,
     #[serde(default)]
@@ -142,7 +145,11 @@ impl Entry {
         if self.install.is_empty() {
             return Availability::Available(Vec::new());
         }
-        let Some(sources) = self.install.for_distro(target.distro) else {
+        let for_bios = self
+            .install_bios
+            .for_distro(target.distro)
+            .filter(|_| target.firmware == Firmware::Bios);
+        let Some(sources) = for_bios.or_else(|| self.install.for_distro(target.distro)) else {
             return Availability::Unavailable(None);
         };
         Availability::Available(
@@ -192,6 +199,8 @@ pub struct Target {
     pub release: String,
     /// NVIDIA driver series, for distros that package several.
     pub nvidia_branch: String,
+    /// The firmware type.
+    pub firmware: Firmware,
 }
 
 impl Target {

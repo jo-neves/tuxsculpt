@@ -63,6 +63,13 @@ impl NvidiaGeneration {
             0x2b00.. => Self::BlackwellOrNewer,
         })
     }
+
+    /// Returns whether the distro's NVIDIA driver is older than the card. Debian 13 ships driver
+    /// 550, which is older than RTX 50.
+    #[must_use]
+    pub fn is_too_new_for(self, distro: DistroName) -> bool {
+        distro == DistroName::Debian && self == Self::BlackwellOrNewer
+    }
 }
 
 pub(super) fn drivers(
@@ -144,16 +151,19 @@ fn from_policy(
         DistroName::Fedora => allows_repo(config, "rpmfusion"),
         DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => true,
     };
+    let generation = NvidiaGeneration::from_pci_id(&gpu.pci_id);
     let use_nvidia = match policy {
         GraphicsPolicy::OpenSource => false,
-        GraphicsPolicy::Auto => can_use_nvidia,
+        GraphicsPolicy::Auto => {
+            can_use_nvidia && !generation.is_some_and(|card| card.is_too_new_for(distro))
+        }
         // Validation explains it when the distro can't.
         GraphicsPolicy::Proprietary => true,
     };
     if !use_nvidia {
         return GpuDriver::Nouveau;
     }
-    match NvidiaGeneration::from_pci_id(&gpu.pci_id) {
+    match generation {
         Some(NvidiaGeneration::TuringToAda | NvidiaGeneration::BlackwellOrNewer) => {
             GpuDriver::NvidiaOpen
         }

@@ -384,3 +384,28 @@ fn detect_needs_linux() {
     assert_eq!(output.code, 7);
     assert_eq!(output.json()["problems"][0]["code"], "unsupported_host");
 }
+
+/// Every write to `/dev/full` fails, like on a full disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn output_that_cannot_be_written_is_a_failure() {
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tuxsculpt"));
+        command.arg("schema").stdout(full());
+        command
+    };
+    let output = command().output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("Couldn't write the output"), "{message}");
+
+    // Nowhere is left to write the message, but it still isn't a crash.
+    let status = command().stderr(full()).status().unwrap();
+    assert_eq!(status.code(), Some(4));
+}

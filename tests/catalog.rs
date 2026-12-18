@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use tuxsculpt::{
     catalog::{Availability, Catalog, ExplainError, Source, Target, explain, option_paths},
-    config::system::DistroName,
+    config::system::{DistroName, Firmware},
 };
 
 fn target(distro: DistroName) -> Target {
@@ -15,6 +15,7 @@ fn target(distro: DistroName) -> Target {
         distro,
         release: release.to_owned(),
         nvidia_branch: "580".to_owned(),
+        firmware: Firmware::Uefi,
     }
 }
 

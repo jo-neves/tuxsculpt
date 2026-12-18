@@ -1,17 +1,24 @@
 //! Disks, encryption and dual-boot.
 
-use super::Checker;
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use super::{Checker, is_partition};
 use crate::{
     config::{
         storage::{
-            Disk, DiskScheme, Filesystem, OtherSystem, PartitionAction, RaidBackend, SwapKind,
-            UnlockMethod,
+            Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid, RaidBackend,
+            RaidDisks, SwapKind, UnlockMethod,
         },
-        system::{KernelBuild, SnapshotTool},
-        text::{DiskTarget, Size},
+        system::{Firmware, KernelBuild, SnapshotTool},
+        text::{DevicePath, DiskTarget, Size},
     },
     detect::{self, Hardware},
     diagnostic::Diagnostic,
+    text::size,
 };
 
 const GB: u64 = 1_000_000_000;
@@ -59,6 +66,18 @@ impl Checker<'_> {
                 "A disk image needs a size.",
                 "Set \"size\", like \"20G\".",
             );
+            let path = image.and_then(|image| image.path.as_deref());
+            if path.is_some_and(|path| !can_be_image(path)) {
+                self.report(
+                    Diagnostic::error(
+                        "image_is_not_a_file",
+                        "disk.image.path",
+                        "A disk image can only be written to a file, not to a device or folder."
+                            .to_owned(),
+                    )
+                    .fix("Use a file, like \"system.qcow2\". To install to a disk, set \"disk.target\" to it."),
+                );
+            }
             return;
         }
         let Some(target) = &disk.target else {
@@ -104,6 +123,10 @@ impl Checker<'_> {
                 )
                 .fix("If you're installing on this computer, run \"tuxsculpt detect\" to list its disks."),
             );
+        }
+        let erases_disk = disk.scheme == Some(DiskScheme::Auto) && disk.raid.is_none();
+        if erases_disk && self.target_disk().is_some_and(detect::Disk::is_in_use) {
+            self.in_use(target, PATH);
         }
     }
 
@@ -165,19 +188,22 @@ impl Checker<'_> {
         }
     }
 
-    /// Returns what's known about the disk to install to.
-    fn target_disk(&self) -> Option<&detect::Disk> {
-        let target = self.config.disk.as_ref()?.target.as_ref()?;
-        self.resolved.hardware.as_ref()?.disk(target.as_str())
+    /// Returns whether 2 names are for the same disk.
+    fn is_same_disk(&self, one: &str, other: &str) -> bool {
+        one == other
+            || self
+                .known_disk(one)
+                .is_some_and(|disk| self.known_disk(other) == Some(disk))
     }
 
     fn filesystem(&mut self, disk: &Disk) {
         let filesystem = self.resolved.filesystem;
+        let field = filesystem_field(disk);
         if filesystem == Filesystem::Vfat {
             self.report(
                 Diagnostic::error(
                     "unusable_filesystem",
-                    "disk.filesystem",
+                    &field,
                     "Linux can't run from a FAT filesystem.".to_owned(),
                 )
                 .fix("Use \"ext4\" or \"btrfs\"."),
@@ -190,7 +216,9 @@ impl Checker<'_> {
                     "disk.subvolumes",
                     "Only btrfs has subvolumes.".to_owned(),
                 )
-                .fix("Set \"filesystem\" to \"btrfs\", or remove \"subvolumes\"."),
+                .fix(format!(
+                    "Set \"{field}\" to \"btrfs\", or remove \"subvolumes\"."
+                )),
             );
         }
         let tool = self
@@ -205,7 +233,9 @@ impl Checker<'_> {
                     "snapshots.tool",
                     "Snapper needs btrfs.".to_owned(),
                 )
-                .fix("Set \"disk.filesystem\" to \"btrfs\", or \"tool\" to \"timeshift\"."),
+                .fix(format!(
+                    "Set \"{field}\" to \"btrfs\", or \"tool\" to \"timeshift\"."
+                )),
             );
         }
     }
@@ -250,12 +280,13 @@ impl Checker<'_> {
                 .fix("Set \"backend\" to \"mdadm\", or \"filesystem\" to \"btrfs\"."),
             );
         }
+        self.raid_disks(raid, disk.scheme == Some(DiskScheme::Auto));
         let target = disk.target.as_ref().map(DiskTarget::as_str);
         let includes_target = raid.disks.as_ref().is_none_or(|disks| {
             disks
                 .as_slice()
                 .iter()
-                .any(|disk| Some(disk.as_str()) == target)
+                .any(|disk| target.is_some_and(|target| self.is_same_disk(disk.as_str(), target)))
         });
         if !includes_target {
             self.report(
@@ -269,76 +300,56 @@ impl Checker<'_> {
         }
     }
 
-    fn layout(&mut self, disk: &Disk) {
-        let is_manual = disk.scheme == Some(DiskScheme::Manual);
-        if !is_manual {
-            if disk.partitions.is_some() {
+    /// Checks that the members are different whole disks that can be erased.
+    fn raid_disks(&mut self, raid: &Raid, erases_disks: bool) {
+        let members: Vec<_> = raid
+            .disks
+            .iter()
+            .flat_map(RaidDisks::as_slice)
+            .map(DevicePath::as_str)
+            .collect();
+        for (index, &member) in members.iter().enumerate() {
+            let path = format!("disk.raid.disks[{index}]");
+            if is_partition(member, self.resolved.hardware.as_ref()) {
                 self.report(
                     Diagnostic::error(
-                        "needs_manual_layout",
-                        "disk.partitions",
-                        "Partitions are only used when \"scheme\" is \"manual\".".to_owned(),
+                        "raid_disk_is_a_partition",
+                        &path,
+                        format!("{member} is a partition, not a whole disk."),
                     )
-                    .fix("Set \"scheme\" to \"manual\", or remove \"partitions\"."),
+                    .fix("Use the disk it's on."),
                 );
-            }
-            return;
-        }
-        let mut mounts = Vec::new();
-        for (index, partition) in disk.partitions.iter().flatten().enumerate() {
-            self.require(
-                partition.device.is_some() || partition.action == PartitionAction::Create,
-                &format!("disk.partitions[{index}].device"),
-                "An existing partition needs its device.",
-                "Set \"device\", like \"/dev/disk/by-id/…-part1\", or \"action\" to \"create\".",
-            );
-            let missing = partition
-                .device
-                .as_ref()
-                .filter(|device| !self.has_partition(device.as_str()));
-            if let Some(device) = missing {
-                self.report(
-                    Diagnostic::error(
-                        "partition_not_found",
-                        &format!("disk.partitions[{index}].device"),
-                        format!("This computer has no partition named {}.", device.as_str()),
-                    )
-                    .fix("Run \"lsblk\" to list your partitions."),
-                );
-            }
-            let Some(mount) = &partition.mount else {
                 continue;
-            };
-            if mounts.contains(&mount.as_str()) {
+            }
+            let known = self.known_disk(member);
+            if self.resolved.hardware.is_some() && known.is_none() {
                 self.report(
                     Diagnostic::error(
-                        "duplicate_mount",
-                        &format!("disk.partitions[{index}].mount"),
-                        format!("2 partitions use \"{}\".", mount.as_str()),
+                        "raid_disk_not_found",
+                        &path,
+                        format!("{member} isn't in this computer."),
                     )
-                    .fix("Give each partition its own \"mount\"."),
+                    .fix("Run \"tuxsculpt detect\" to list its disks."),
+                );
+                continue;
+            }
+            let is_repeated = members[..index]
+                .iter()
+                .any(|other| self.is_same_disk(member, other));
+            if is_repeated {
+                self.report(
+                    Diagnostic::error(
+                        "duplicate_disk",
+                        &path,
+                        format!("{member} is another name for a disk that's already listed."),
+                    )
+                    .fix("List each disk once."),
                 );
             }
-            mounts.push(mount.as_str());
+            if erases_disks && known.is_some_and(detect::Disk::is_in_use) {
+                self.in_use(member, &path);
+            }
         }
-        if !mounts.contains(&"/") {
-            self.report(
-                Diagnostic::error(
-                    "no_root_partition",
-                    "disk.partitions",
-                    "No partition holds the system.".to_owned(),
-                )
-                .fix("Set \"mount\" to \"/\" on one of them."),
-            );
-        }
-    }
-
-    /// Returns whether a partition exists, or may exist when the computer isn't known.
-    fn has_partition(&self, device: &str) -> bool {
-        self.resolved
-            .hardware
-            .as_ref()
-            .is_none_or(|hardware| hardware.partition(device).is_some())
     }
 
     fn dual_boot(&mut self, disk: &Disk) {
@@ -386,6 +397,55 @@ impl Checker<'_> {
                 .fix("Shrink the partition in Windows Disk Management, then remove \"linux_size\"."),
             );
         }
+        if disk.scheme == Some(DiskScheme::DualBoot)
+            && let Some(target) = self.target_disk()
+        {
+            self.shared_disk(dual_boot, target);
+        }
+    }
+
+    /// Checks that the disk has what the dual-boot layout uses.
+    fn shared_disk(&mut self, dual_boot: &DualBoot, target: &detect::Disk) {
+        const PATH: &str = "dual_boot.linux_size";
+        let has_fat = target
+            .partitions
+            .iter()
+            .any(|partition| partition.filesystem.as_deref() == Some("vfat"));
+        if self.resolved.target.firmware == Firmware::Uefi && !has_fat {
+            self.report(
+                Diagnostic::error(
+                    "no_efi_partition",
+                    "disk.target",
+                    "Dual-boot shares the other system's EFI partition, and this disk has none."
+                        .to_owned(),
+                )
+                .fix("Use the disk that the other system starts from."),
+            );
+        }
+        let Some(wanted) = dual_boot.linux_size.as_ref().map(Size::bytes) else {
+            return;
+        };
+        let largest = target.largest_partition();
+        let spare = largest.map_or(0, |partition| {
+            let used = partition.used_bytes.unwrap_or_default();
+            partition.size_bytes.saturating_sub(used)
+        });
+        if wanted >= spare {
+            self.report(
+                Diagnostic::error(
+                    "cannot_shrink",
+                    PATH,
+                    format!(
+                        "The disk's largest partition only has {} to spare.",
+                        size(spare)
+                    ),
+                )
+                .fix("Use a smaller size. If the disk already has free space, remove \"linux_size\"."),
+            );
+        }
+        if let Some(partition) = largest.filter(|partition| partition.mounted) {
+            self.in_use(&partition.path, PATH);
+        }
     }
 
     pub(super) fn encryption(&mut self) {
@@ -402,6 +462,20 @@ impl Checker<'_> {
                 )
                 .fix("Set \"luks\" to true, or remove \"unlock\"."),
             );
+        }
+        if encryption.luks == Some(true) {
+            if encryption.unlock.is_some() && methods.is_empty() {
+                self.report(
+                    Diagnostic::error(
+                        "no_unlock_method",
+                        "encryption.unlock",
+                        "Nothing could unlock the disk, because the list is empty.".to_owned(),
+                    )
+                    .fix("Add \"passphrase\", or remove \"unlock\" to use one."),
+                );
+            }
+        } else {
+            self.unused_encryption(encryption);
         }
         self.require(
             !methods.contains(&UnlockMethod::Keyfile) || encryption.keyfile.is_some(),
@@ -438,6 +512,32 @@ impl Checker<'_> {
                 .fix("Turn it on in the firmware settings, or use \"passphrase\"."),
             );
         }
+        self.hibernation(encryption);
+    }
+
+    /// Reports settings that would leave the disk open while the config looks encrypted.
+    fn unused_encryption(&mut self, encryption: &Encryption) {
+        for (field, is_set) in [
+            ("passphrase", encryption.passphrase.is_some()),
+            ("keyfile", encryption.keyfile.is_some()),
+            ("tpm2_pcrs", encryption.tpm2_pcrs.is_some()),
+            ("recovery_key", encryption.recovery_key == Some(true)),
+            ("encrypted_boot", encryption.encrypted_boot == Some(true)),
+        ] {
+            if is_set {
+                self.report(
+                    Diagnostic::error(
+                        "needs_encryption",
+                        &format!("encryption.{field}"),
+                        format!("\"{field}\" does nothing, because the disk isn't encrypted."),
+                    )
+                    .fix(format!("Set \"luks\" to true, or remove \"{field}\".")),
+                );
+            }
+        }
+    }
+
+    fn hibernation(&mut self, encryption: &Encryption) {
         let swap = self
             .config
             .disk
@@ -458,11 +558,42 @@ impl Checker<'_> {
     }
 }
 
-/// Returns whether a path names a partition. Stable names end in `-part` and a number.
-fn is_partition(path: &str, hardware: Option<&Hardware>) -> bool {
-    let is_named_like_one = path.starts_with("/dev/disk/")
-        && path.rsplit_once("-part").is_some_and(|(_, number)| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+/// Returns the field that sets the root filesystem.
+fn filesystem_field(disk: &Disk) -> String {
+    let root = disk
+        .partitions
+        .iter()
+        .flatten()
+        .position(|partition| {
+            partition.filesystem.is_some()
+                && partition
+                    .mount
+                    .as_ref()
+                    .is_some_and(|mount| mount.as_str() == "/")
+        })
+        .filter(|_| disk.scheme == Some(DiskScheme::Manual));
+    root.map_or_else(
+        || "disk.filesystem".to_owned(),
+        |index| format!("disk.partitions[{index}].filesystem"),
+    )
+}
+
+/// Returns whether a disk image can be written to a path: a new file, or an existing one.
+fn can_be_image(path: &str) -> bool {
+    // Follows ".." as text, because the path may not exist here.
+    let plain = Path::new(path)
+        .components()
+        .fold(PathBuf::new(), |mut plain, part| {
+            match part {
+                Component::ParentDir => {
+                    plain.pop();
+                }
+                Component::CurDir => {}
+                part => plain.push(part),
+            }
+            plain
         });
-    is_named_like_one || hardware.is_some_and(|hardware| hardware.partition(path).is_some())
+    let is_device = plain.has_root()
+        && plain.components().nth(1).map(Component::as_os_str) == Some(OsStr::new("dev"));
+    !is_device && fs::metadata(path).map_or(true, |found| found.is_file())
 }

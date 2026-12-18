@@ -25,7 +25,9 @@ impl Checker<'_> {
                 self.unknown_id(&selection.key, &selection.field);
                 continue;
             };
-            self.availability(selection, entry);
+            if !self.resolved.uses_version_manager(selection) {
+                self.availability(selection, entry);
+            }
             if let Some(warning) = &entry.warning {
                 self.report(
                     Diagnostic::warning("note", &selection.field, warning.clone())
@@ -72,9 +74,15 @@ impl Checker<'_> {
                 let distros: Vec<_> = entry.distros().iter().map(ToString::to_string).collect();
                 let message = reason
                     .unwrap_or_else(|| format!("\"{name}\" isn't available on {}.", self.distro));
+                // Version managers install languages on every distro.
+                let instead = if selection.key.starts_with("dev_envs.envs.") {
+                    "Set \"dev_envs.version_manager\" to \"mise\""
+                } else {
+                    "Choose something else"
+                };
                 self.report(
                     Diagnostic::error("unavailable", &selection.field, message).fix(format!(
-                        "Choose something else, or use a distro that has it: {}.",
+                        "{instead}, or use a distro that has it: {}.",
                         distros.join(", ")
                     )),
                 );
@@ -242,6 +250,33 @@ impl Checker<'_> {
                 )
                 .fix("Add a user with \"admin\" set to true."),
             );
+        }
+        for (index, account) in accounts.iter().enumerate() {
+            let path = format!("users.accounts[{index}].name");
+            let name = account.name.as_str();
+            if name == ROOT {
+                self.report(
+                    Diagnostic::error(
+                        "root_account",
+                        &path,
+                        "Every system already has a \"root\" user.".to_owned(),
+                    )
+                    .fix("Use another name, and set \"admin\" to true to run commands as root."),
+                );
+            }
+            let is_repeated = accounts[..index]
+                .iter()
+                .any(|other| other.name == account.name);
+            if is_repeated {
+                self.report(
+                    Diagnostic::error(
+                        "duplicate_user",
+                        &path,
+                        format!("2 users are named \"{name}\"."),
+                    )
+                    .fix("Give each user their own name."),
+                );
+            }
         }
         let exists = |name: &UserName| {
             name.as_str() == ROOT || accounts.iter().any(|user| user.name == *name)

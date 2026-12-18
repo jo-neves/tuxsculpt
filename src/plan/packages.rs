@@ -7,21 +7,19 @@ use crate::{
     catalog::{Availability, Catalog, Source},
     config::{
         Config,
-        software::{AurHelper, DevEnvManager, PackageManager, VersionManager},
-        system::DistroName,
+        software::{AurHelper, PackageManager},
+        system::{DistroName, KernelBuild},
     },
     resolve::{Resolved, Selection},
 };
 
 const HOMEBREW_INSTALLER: &str =
     "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
+const NIX: &str = "config_management.nix.install";
 /// `makepkg` expects these to be installed.
 const AUR_BUILD_TOOLS: [&str; 2] = ["base-devel", "git"];
-const DEV_ENVS: &str = "dev_envs.envs.";
-/// Environments that always use the distro's packages. No version manager covers them well.
-const DISTRO_ONLY_ENVS: [&str; 3] = ["cpp", "lua", "php"];
 /// What each phase installs, by the start of the entry's path. Anything else is an app.
-const PHASES: [(&str, Phase); 17] = [
+const PHASES: [(&str, Phase); 18] = [
     ("boot.", Phase::Bootloader),
     ("config_management.", Phase::ConfigManagement),
     ("desktop.", Phase::Desktop),
@@ -31,6 +29,8 @@ const PHASES: [(&str, Phase); 17] = [
     ("fonts.", Phase::Desktop),
     ("hardware.firmware", Phase::Configure),
     ("hardware.microcode", Phase::Configure),
+    // Its kernel has to be there when the bootloader is set up.
+    ("hardware.surface", Phase::Configure),
     ("init.", Phase::Configure),
     ("kernel.", Phase::Configure),
     ("locale.", Phase::Desktop),
@@ -50,10 +50,19 @@ pub(super) struct Group {
     pub(super) repos: BTreeMap<String, Vec<String>>,
     /// Addresses of install scripts.
     pub(super) installers: Vec<String>,
-    /// Addresses of releases to download.
-    pub(super) releases: Vec<String>,
+    /// Releases to download.
+    pub(super) releases: Vec<Release>,
     /// Git repositories to clone.
     pub(super) repositories: Vec<String>,
+}
+
+/// A release to download from a project's site.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Release {
+    /// Address.
+    pub(super) url: String,
+    /// The version to install, instead of the latest one.
+    pub(super) version: Option<String>,
 }
 
 impl Group {
@@ -66,11 +75,18 @@ impl Group {
             Source::Npm(name) => (self.manager(Manager::Npm), name),
             Source::Repo { repo, package } => (self.repos.entry(repo).or_default(), package),
             Source::Script(url) => (&mut self.installers, url),
-            Source::Release(url) => (&mut self.releases, url),
+            Source::Release(url) => return self.add_release(url, None),
             Source::Git(url) => (&mut self.repositories, url),
         };
         if !list.contains(&item) {
             list.push(item);
+        }
+    }
+
+    fn add_release(&mut self, url: String, version: Option<String>) {
+        let release = Release { url, version };
+        if !self.releases.contains(&release) {
+            self.releases.push(release);
         }
     }
 
@@ -83,12 +99,23 @@ impl Group {
 pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
     let mut groups: BTreeMap<Phase, Group> = BTreeMap::new();
     for selection in &resolved.selections {
-        if uses_version_manager(&resolved.config, selection) {
+        if resolved.uses_version_manager(selection) {
             continue;
         }
-        let group = groups.entry(phase_of(&selection.key)).or_default();
+        let phase = if selection.key == NIX && uses_custom(&resolved.config, PackageManager::Nix) {
+            // Before the packages it installs.
+            Phase::Packages
+        } else {
+            phase_of(&selection.key)
+        };
+        let group = groups.entry(phase).or_default();
         for source in sources(resolved, selection) {
-            group.add(source);
+            match source {
+                Source::Release(url) => {
+                    group.add_release(url, pinned_version(&resolved.config, &selection.key));
+                }
+                source => group.add(source),
+            }
         }
     }
     let apps = groups.entry(Phase::Packages).or_default();
@@ -121,6 +148,22 @@ fn sources(resolved: &Resolved, selection: &Selection) -> Vec<Source> {
     sources
 }
 
+/// Returns the version the config wants, for a kernel package that keeps old ones.
+fn pinned_version(config: &Config, key: &str) -> Option<String> {
+    let kernel = config.kernel.as_ref()?;
+    let is_chosen_kernel = key.starts_with("kernel.") && kernel.build != Some(KernelBuild::Source);
+    kernel.version.clone().filter(|_| is_chosen_kernel)
+}
+
+/// Returns whether the config lists its own packages for a manager.
+fn uses_custom(config: &Config, manager: PackageManager) -> bool {
+    config
+        .apps
+        .as_ref()
+        .and_then(|apps| apps.custom.as_ref())
+        .is_some_and(|custom| custom.contains_key(&manager))
+}
+
 fn builds_modules(resolved: &Resolved) -> bool {
     resolved
         .selections
@@ -136,41 +179,10 @@ fn phase_of(key: &str) -> Phase {
         .map_or(Phase::Packages, |(_, phase)| *phase)
 }
 
-/// Returns whether a version manager installs this language, instead of the distro's packages.
-fn uses_version_manager(config: &Config, selection: &Selection) -> bool {
-    let Some(name) = selection.key.strip_prefix(DEV_ENVS) else {
-        return false;
-    };
-    if selection.added_by.is_some() || DISTRO_ONLY_ENVS.contains(&name) {
-        return false;
-    }
-    let Some(dev_envs) = &config.dev_envs else {
-        return false;
-    };
-    let manager = dev_envs
-        .envs
-        .iter()
-        .flatten()
-        .find(|(env, _)| format!("{env:?}").eq_ignore_ascii_case(name))
-        .and_then(|(_, env)| env.manager);
-    match manager {
-        Some(DevEnvManager::Distro) => false,
-        Some(DevEnvManager::Mise | DevEnvManager::Native) => true,
-        None => dev_envs.version_manager != Some(VersionManager::None),
-    }
-}
-
 /// Adds the package managers that the config or its apps need.
 fn add_managers(group: &mut Group, resolved: &Resolved) {
     let options = resolved.config.package_management.as_ref();
-    let custom = |manager| {
-        resolved
-            .config
-            .apps
-            .as_ref()
-            .and_then(|apps| apps.custom.as_ref())
-            .is_some_and(|custom| custom.contains_key(&manager))
-    };
+    let custom = |manager| uses_custom(&resolved.config, manager);
     let needs_flatpak = options
         .is_some_and(|options| options.flatpak == Some(true) || options.flathub == Some(true))
         || group.packages.contains_key(&Manager::Flatpak)

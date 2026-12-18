@@ -962,7 +962,7 @@
               "type": "null"
             }
           ],
-          "description": "Filesystem for the root partition."
+          "description": "Filesystem for the root partition. In a manual layout, that partition's own one wins."
         },
         "image": {
           "anyOf": [
@@ -1086,7 +1086,7 @@
           "description": "Image format."
         },
         "path": {
-          "description": "Path of the image file.",
+          "description": "File to write, relative to this config. Replacing one needs `--i-understand-data-risk`.",
           "type": [
             "string",
             "null"
@@ -1270,7 +1270,7 @@
           "description": "Branch, tag or commit."
         },
         "replace_builtin": {
-          "description": "Skip the built-in shell setup.",
+          "description": "Skip the built-in shell setup in `shell.profile`.",
           "type": [
             "boolean",
             "null"
@@ -1306,7 +1306,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Detect the method from the repository's layout.",
+          "description": "Detect the method from the repository's layout. It may run scripts, so it needs\n`--allow-scripts`.",
           "type": "string"
         },
         {
@@ -1316,12 +1316,12 @@
         },
         {
           "const": "chezmoi",
-          "description": "chezmoi.",
+          "description": "chezmoi. Runs the scripts in the repository, so it needs `--allow-scripts`.",
           "type": "string"
         },
         {
           "const": "yadm",
-          "description": "yadm.",
+          "description": "yadm. Runs the scripts in the repository, so it needs `--allow-scripts`.",
           "type": "string"
         },
         {
@@ -3071,7 +3071,7 @@
               "type": "null"
             }
           ],
-          "description": "Filesystem for a new or formatted partition."
+          "description": "Filesystem for a new or formatted partition. Required with `mount`, except for `/`."
         },
         "label": {
           "description": "Partition label.",

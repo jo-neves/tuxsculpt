@@ -51,6 +51,31 @@ impl Hardware {
             .find(|partition| partition.is_at(path))
     }
 
+    /// Returns the partition or volume with this path.
+    #[must_use]
+    pub fn partition_or_volume(&self, path: &str) -> Option<&Partition> {
+        self.disks.iter().find_map(|disk| disk.holds(path))
+    }
+
+    /// Returns whether erasing the partition or volume `outer` also erases the volume `volume`.
+    #[must_use]
+    pub fn is_inside(&self, volume: &str, outer: &str) -> bool {
+        let Some(outer) = self.partition_or_volume(outer) else {
+            return false;
+        };
+        // An LVM volume is listed once for every partition it's spread over.
+        self.disks
+            .iter()
+            .flat_map(|disk| &disk.volumes)
+            .any(|found| found.is_at(volume) && found.inside.contains(&outer.path))
+    }
+
+    /// Returns the disk that holds the partition or volume with this path.
+    #[must_use]
+    pub fn disk_with(&self, path: &str) -> Option<&Disk> {
+        self.disks.iter().find(|disk| disk.holds(path).is_some())
+    }
+
     /// Returns whether this is an Apple computer with Apple's own processor.
     #[must_use]
     pub fn is_apple_silicon(&self) -> bool {
@@ -115,11 +140,40 @@ pub struct Disk {
     pub removable: bool,
     /// Filesystem, when the disk has one without partitions.
     pub filesystem: Option<String>,
+    /// Is in use right now, apart from its partitions.
+    #[serde(default)]
+    pub mounted: bool,
     /// Partitions.
     pub partitions: Vec<Partition>,
+    /// Volumes inside the disk or its partitions, such as LVM and open LUKS volumes.
+    #[serde(default)]
+    pub volumes: Vec<Partition>,
 }
 
-/// A partition.
+impl Disk {
+    /// Returns the largest partition, which holds the other system in a dual-boot.
+    #[must_use]
+    pub fn largest_partition(&self) -> Option<&Partition> {
+        self.partitions
+            .iter()
+            .max_by_key(|partition| partition.size_bytes)
+    }
+
+    /// Returns whether the disk or anything on it is in use right now.
+    #[must_use]
+    pub fn is_in_use(&self) -> bool {
+        self.mounted || self.partitions.iter().any(|partition| partition.mounted)
+    }
+
+    fn holds(&self, path: &str) -> Option<&Partition> {
+        self.partitions
+            .iter()
+            .chain(&self.volumes)
+            .find(|partition| partition.is_at(path))
+    }
+}
+
+/// A partition or volume.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Partition {
@@ -137,6 +191,9 @@ pub struct Partition {
     pub label: Option<String>,
     /// Is in use right now.
     pub mounted: bool,
+    /// For a volume, the paths of the partitions and volumes it's in. They're lost together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inside: Vec<String>,
 }
 
 impl Partition {

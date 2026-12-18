@@ -3,6 +3,7 @@
 
 mod base;
 mod graphics;
+mod partitions;
 mod software;
 mod storage;
 
@@ -10,7 +11,7 @@ use jiff::civil::Date;
 
 use crate::{
     config::{Config, system::DistroName},
-    detect::Hardware,
+    detect::{Disk, Hardware},
     diagnostic::Diagnostic,
     resolve::{Resolved, resolve},
 };
@@ -83,9 +84,31 @@ struct Checker<'a> {
     found: Vec<Diagnostic>,
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
+    /// Returns what's known about the disk to install to.
+    fn target_disk(&self) -> Option<&'a Disk> {
+        let target = self.config.disk.as_ref()?.target.as_ref()?;
+        self.known_disk(target.as_str())
+    }
+
+    fn known_disk(&self, path: &str) -> Option<&'a Disk> {
+        self.resolved.hardware.as_ref()?.disk(path)
+    }
+
     fn report(&mut self, problem: Diagnostic) {
         self.found.push(problem);
+    }
+
+    /// Reports a disk or partition that can't be changed while the system runs from it.
+    fn in_use(&mut self, name: &str, path: &str) {
+        self.report(
+            Diagnostic::error(
+                "disk_in_use",
+                path,
+                format!("{name} can't be changed, because it's in use."),
+            )
+            .fix("Unmount it. To replace the system that's running, start from a USB stick."),
+        );
     }
 
     /// Reports a field that another field needs.
@@ -108,4 +131,13 @@ fn or(words: &[String]) -> String {
         [first, second] => format!("{first} or {second}"),
         [first @ .., last] => format!("{}, or {last}", first.join(", ")),
     }
+}
+
+/// Returns whether a path names a partition. Stable names end in `-part` and a number.
+fn is_partition(path: &str, hardware: Option<&Hardware>) -> bool {
+    let is_named_like_one = path.starts_with("/dev/disk/")
+        && path.rsplit_once("-part").is_some_and(|(_, number)| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    is_named_like_one || hardware.is_some_and(|hardware| hardware.partition(path).is_some())
 }

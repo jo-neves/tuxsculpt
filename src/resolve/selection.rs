@@ -10,8 +10,8 @@ use crate::{
     catalog::{Availability, Catalog, Target},
     config::{
         Config,
-        software::CredentialHelper,
-        system::{DistroName, InputFramework, KernelBuild},
+        software::{CredentialHelper, DevEnvManager, PackageManager, VersionManager},
+        system::{DistroName, Firmware, InputFramework, KernelBuild},
     },
     detect::Hardware,
 };
@@ -26,6 +26,8 @@ const ID_LISTS: [&str; 4] = [
 /// Lists of catalog IDs inside each programming environment.
 const DEV_ENV_LISTS: [&str; 4] = ["components", "frameworks", "package_managers", "tools"];
 const DEV_ENVS: &str = "dev_envs.envs.";
+/// Environments that always use the distro's packages. No version manager covers them well.
+const DISTRO_ONLY_ENVS: [&str; 3] = ["cpp", "lua", "php"];
 /// Sections with their own rules, handled separately.
 const NOT_WALKED: [&str; 3] = ["graphics.gpus", "kernel", "locale.input_method.engines"];
 
@@ -56,20 +58,13 @@ pub(super) fn select(
     selector.walk(&json, "", "");
     selector.input_engines(config);
     selector.git_tools(config);
+    selector.version_managers(config);
+    selector.nix(config);
     for driver in graphics {
         let name = serde_json::to_value(driver.driver).expect("a driver converts to JSON");
         if let Some(name) = name.as_str() {
             selector.add_known(&format!("graphics.gpus.driver.{name}"), &driver.field);
         }
-    }
-    let replaces_shell = config
-        .dotfiles
-        .as_ref()
-        .is_some_and(|dotfiles| dotfiles.replace_builtin == Some(true));
-    if replaces_shell {
-        selector
-            .found
-            .retain(|selection| !selection.key.starts_with("shell.profile."));
     }
     selector.requirements();
     selector.found
@@ -228,6 +223,31 @@ impl Selector {
         }
     }
 
+    /// Adds mise when an environment asks for it, even if the others don't use it.
+    fn version_managers(&mut self, config: &Config) {
+        let envs = config.dev_envs.iter().flat_map(|envs| &envs.envs);
+        for (name, env) in envs.flatten() {
+            let name = format!("{name:?}").to_lowercase();
+            if env.manager == Some(DevEnvManager::Mise)
+                && !DISTRO_ONLY_ENVS.contains(&name.as_str())
+            {
+                self.add(
+                    "dev_envs.version_manager.mise",
+                    &format!("{DEV_ENVS}{name}.manager"),
+                );
+            }
+        }
+    }
+
+    /// Adds Nix when the config lists packages for it. The planner adds the other managers, which
+    /// aren't in the catalog.
+    fn nix(&mut self, config: &Config) {
+        let custom = config.apps.as_ref().and_then(|apps| apps.custom.as_ref());
+        if custom.is_some_and(|custom| custom.contains_key(&PackageManager::Nix)) {
+            self.add("config_management.nix.install", "apps.custom.nix");
+        }
+    }
+
     /// Adds what the chosen entries need, and what those need.
     fn requirements(&mut self) {
         let mut next = 0;
@@ -250,11 +270,40 @@ impl Selector {
     }
 }
 
+/// Returns whether a version manager installs this language, instead of the distro's packages.
+pub(super) fn uses_version_manager(config: &Config, selection: &Selection) -> bool {
+    let Some(name) = selection.key.strip_prefix(DEV_ENVS) else {
+        return false;
+    };
+    if selection.added_by.is_some() || DISTRO_ONLY_ENVS.contains(&name) {
+        return false;
+    }
+    let Some(dev_envs) = &config.dev_envs else {
+        return false;
+    };
+    let manager = dev_envs
+        .envs
+        .iter()
+        .flatten()
+        .find(|(env, _)| format!("{env:?}").eq_ignore_ascii_case(name))
+        .and_then(|(_, env)| env.manager);
+    match manager {
+        Some(DevEnvManager::Distro) => false,
+        Some(DevEnvManager::Mise | DevEnvManager::Native) => true,
+        None => matches!(
+            dev_envs.version_manager,
+            Some(VersionManager::Mise | VersionManager::Native)
+        ),
+    }
+}
+
 fn is_available(key: &str, distro: DistroName) -> bool {
     let target = Target {
         distro,
         release: String::new(),
         nvidia_branch: String::new(),
+        // Only decides which packages a bootloader needs.
+        firmware: Firmware::Uefi,
     };
     Catalog::get()
         .entry(key)

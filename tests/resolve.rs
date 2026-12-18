@@ -171,6 +171,7 @@ fn chooses_a_driver_for_each_gpu() {
     const INTEL: &str = "8086:9a49";
     const VIRTIO: &str = "1af4:1050";
     const RTX_4090: &str = "10de:2684";
+    const RTX_5090: &str = "10de:2b85";
     const GTX_1660: &str = "10de:2184";
     const GTX_1080: &str = "10de:1b80";
     const GTX_780: &str = "10de:1004";
@@ -182,6 +183,9 @@ fn chooses_a_driver_for_each_gpu() {
         ("ubuntu", "auto", GTX_1660, NvidiaOpen),
         ("debian", "auto", GTX_1080, NvidiaProprietary),
         ("arch", "auto", GTX_780, Nouveau),
+        ("ubuntu", "auto", RTX_5090, NvidiaOpen),
+        // Debian's NVIDIA driver is older than the card.
+        ("debian", "auto", RTX_5090, Nouveau),
         ("alpine", "auto", RTX_4090, Nouveau),
         ("arch", "open-source", RTX_4090, Nouveau),
         ("arch", "proprietary", AMD, Mesa),
@@ -217,6 +221,25 @@ fn a_driver_set_for_a_gpu_wins_over_the_policy() {
     assert_eq!(drivers[0].driver, GpuDriver::Mesa);
     assert_eq!(drivers[1].driver, GpuDriver::NvidiaOpen);
     assert_eq!(drivers[1].branch, "570");
+}
+
+#[test]
+fn the_root_partition_decides_the_filesystem_of_a_manual_layout() {
+    let changes = json!({ "disk": { "filesystem": "btrfs", "scheme": "manual", "partitions": [
+        { "action": "create", "mount": "/boot/efi", "filesystem": "vfat", "size": "512M" },
+        { "action": "create", "mount": "/", "filesystem": "xfs" },
+    ] } });
+    let manual = resolved("arch", &changes, &[]);
+    assert_eq!(manual.filesystem, Filesystem::Xfs);
+    assert!(manual.has("disk.filesystem.xfs"));
+    assert!(!manual.has("disk.filesystem.btrfs"));
+}
+
+#[test]
+fn an_environment_that_uses_mise_installs_it() {
+    let env = |manager: &str| json!({ "dev_envs": { "envs": { "node": { "manager": manager } } } });
+    assert!(resolved("arch", &env("mise"), &[]).has("dev_envs.version_manager.mise"));
+    assert!(!resolved("arch", &env("distro"), &[]).has("dev_envs.version_manager.mise"));
 }
 
 #[test]

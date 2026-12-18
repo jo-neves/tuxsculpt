@@ -8,7 +8,9 @@ use crate::{
         hardware::GraphicsPolicy,
         security::{PrivilegeTool, Users},
         software::{GameLauncher, Gaming},
-        storage::{Disk, DiskScheme, Filesystem, PartitionTable, RaidBackend},
+        storage::{
+            Disk, DiskScheme, DualBoot, Filesystem, OtherSystem, PartitionTable, RaidBackend,
+        },
         system::{Bootloader, DistroName, Firmware, Init, KernelBuild},
     },
     detect::Hardware,
@@ -60,11 +62,10 @@ pub(super) fn fill_in(
     let kernel = config.kernel.get_or_insert_default();
     kernel.build.get_or_insert(KernelBuild::Precompiled);
 
-    let has_dual_boot = config.dual_boot.is_some();
-    let filesystem = config
-        .disk
-        .as_mut()
-        .map_or(Filesystem::Ext4, |disk| fill_in_disk(disk, has_dual_boot));
+    let dual_boot = config.dual_boot.as_ref();
+    let filesystem = config.disk.as_mut().map_or(Filesystem::Ext4, |disk| {
+        fill_in_disk(disk, dual_boot, firmware)
+    });
 
     fill_in_graphics(&mut config);
     if let Some(users) = &mut config.users {
@@ -72,6 +73,11 @@ pub(super) fn fill_in(
     }
     if let Some(dotfiles) = &mut config.dotfiles {
         dotfiles.method.get_or_insert(DotfilesMethod::Auto);
+        if dotfiles.replace_builtin == Some(true)
+            && let Some(shell) = &mut config.shell
+        {
+            shell.profile = None;
+        }
     }
 
     Defaults {
@@ -85,18 +91,27 @@ pub(super) fn fill_in(
 }
 
 /// Returns the root filesystem.
-fn fill_in_disk(disk: &mut Disk, has_dual_boot: bool) -> Filesystem {
-    disk.scheme.get_or_insert(if has_dual_boot {
+fn fill_in_disk(disk: &mut Disk, dual_boot: Option<&DualBoot>, firmware: Firmware) -> Filesystem {
+    disk.scheme.get_or_insert(if dual_boot.is_some() {
         DiskScheme::DualBoot
     } else if disk.partitions.is_some() {
         DiskScheme::Manual
     } else {
         DiskScheme::Auto
     });
-    disk.table.get_or_insert(PartitionTable::Gpt);
+    // On BIOS computers, Windows only starts from MBR disks.
+    let shares_mbr = firmware == Firmware::Bios
+        && disk.scheme == Some(DiskScheme::DualBoot)
+        && dual_boot.is_some_and(|dual_boot| dual_boot.system == Some(OtherSystem::Windows));
+    disk.table.get_or_insert(if shares_mbr {
+        PartitionTable::Mbr
+    } else {
+        PartitionTable::Gpt
+    });
     if let Some(raid) = &mut disk.raid {
         raid.backend.get_or_insert(RaidBackend::Mdadm);
     }
+    let is_manual = disk.scheme == Some(DiskScheme::Manual);
     let manual_root = disk
         .partitions
         .iter()
@@ -108,9 +123,11 @@ fn fill_in_disk(disk: &mut Disk, has_dual_boot: bool) -> Filesystem {
                 .is_some_and(|mount| mount.as_str() == "/")
         })
         .and_then(|partition| partition.filesystem);
-    *disk
-        .filesystem
-        .get_or_insert(manual_root.unwrap_or(Filesystem::Ext4))
+    // A preset may set the other one.
+    if is_manual && manual_root.is_some() {
+        disk.filesystem = manual_root;
+    }
+    *disk.filesystem.get_or_insert(Filesystem::Ext4)
 }
 
 fn fill_in_graphics(config: &mut Config) {

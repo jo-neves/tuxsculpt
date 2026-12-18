@@ -45,9 +45,29 @@ pub fn computer(gpus: &[&str]) -> Hardware {
             size_bytes: 1_000_204_886_016,
             removable: false,
             filesystem: None,
+            mounted: false,
             partitions: Vec::new(),
+            volumes: Vec::new(),
         }],
     }
+}
+
+/// A manual layout that shares the EFI partition of [`windows_computer`] and adds `partitions`.
+pub fn manual(partitions: &[Value]) -> Value {
+    let esp = json!({ "action": "keep", "device": "/dev/nvme0n1p1", "mount": "/boot/efi" });
+    let partitions: Vec<_> = [&[esp], partitions].concat();
+    json!({ "disk": { "scheme": "manual", "partitions": partitions } })
+}
+
+/// Adds another empty disk with a stable name.
+pub fn add_disk(hardware: &mut Hardware, path: &str, id: &str) {
+    let disk = Disk {
+        path: path.to_owned(),
+        ids: vec![id.to_owned()],
+        partitions: Vec::new(),
+        ..hardware.disks[0].clone()
+    };
+    hardware.disks.push(disk);
 }
 
 fn gpu(pci_id: &str) -> Gpu {
@@ -73,6 +93,7 @@ pub fn windows_computer(filesystem: &str) -> Hardware {
         filesystem: Some(filesystem.to_owned()),
         label: Some(label.to_owned()),
         mounted: false,
+        inside: Vec::new(),
     };
     hardware.disks[0].partitions = vec![
         partition(1, 100 << 20, "vfat", "ESP"),

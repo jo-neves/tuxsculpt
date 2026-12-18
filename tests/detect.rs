@@ -167,6 +167,42 @@ fn reads_disks_with_their_stable_names_and_partitions() {
 }
 
 #[test]
+fn every_kind_of_stable_name_leads_to_its_partition() {
+    let dir = TempDir::new().unwrap();
+    for (name, device) in [
+        ("by-id/nvme-X", "nvme0n1"),
+        ("by-path/pci-1", "nvme0n1"),
+        ("by-uuid/AB-CD", "nvme0n1p1"),
+        ("by-partuuid/12-34", "nvme0n1p1"),
+        ("by-label/ESP", "nvme0n1p1"),
+        ("by-id/nvme-X-part1", "nvme0n1p1"),
+    ] {
+        let link = dir.path().join("dev/disk").join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(format!("../../{device}"), link).unwrap();
+    }
+    let lsblk = json!({ "blockdevices": [{
+        "path": "/dev/nvme0n1", "type": "disk", "size": 4096,
+        "children": [{ "path": "/dev/nvme0n1p1", "type": "part", "size": 1024 }],
+    }] });
+    let hardware = read(dir.path(), &lsblk.to_string()).unwrap();
+    // The first one is the name to recommend, so it must survive formatting.
+    assert_eq!(
+        hardware.disks[0].ids,
+        ["/dev/disk/by-id/nvme-X", "/dev/disk/by-path/pci-1"]
+    );
+    for name in [
+        "by-id/nvme-X-part1",
+        "by-uuid/AB-CD",
+        "by-partuuid/12-34",
+        "by-label/ESP",
+    ] {
+        let path = format!("/dev/disk/{name}");
+        assert!(hardware.partition(&path).is_some(), "{path}");
+    }
+}
+
+#[test]
 fn reports_unreadable_lsblk_output() {
     let dir = TempDir::new().unwrap();
     assert!(read(dir.path(), "lsblk: not found").is_err());
@@ -178,4 +214,30 @@ fn a_saved_report_can_be_read_back() {
     let hardware = read(dir.path(), NO_DISKS).unwrap();
     let saved = serde_json::to_string(&hardware).unwrap();
     assert_eq!(serde_json::from_str::<Hardware>(&saved).unwrap(), hardware);
+}
+
+/// Fixtures can't show what `lsblk` really prints, so this compares with the kernel's own list.
+#[cfg(target_os = "linux")]
+#[test]
+fn finds_every_partition_of_this_computer() {
+    let hardware = tuxsculpt::detect::linux::detect().unwrap();
+    for disk in hardware.disks {
+        let name = disk.path.trim_start_matches("/dev/");
+        let Ok(entries) = fs::read_dir(Path::new("/sys/block").join(name)) else {
+            continue;
+        };
+        let mut expected: Vec<_> = entries
+            .flatten()
+            .filter(|entry| entry.path().join("partition").exists())
+            .map(|entry| format!("/dev/{}", entry.file_name().to_string_lossy()))
+            .collect();
+        expected.sort_unstable();
+        let mut found: Vec<_> = disk
+            .partitions
+            .into_iter()
+            .map(|found| found.path)
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{name}");
+    }
 }

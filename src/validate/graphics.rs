@@ -117,11 +117,9 @@ impl Checker<'_> {
         if gpu.vendor != GpuVendor::Nvidia {
             return (driver != GpuDriver::Mesa).then_some("mesa");
         }
-        let generation = NvidiaGeneration::from_pci_id(&gpu.pci_id);
-        // Debian 13 ships driver 550, which is older than RTX 50.
-        let is_too_new = self.distro == DistroName::Debian
-            && generation == Some(NvidiaGeneration::BlackwellOrNewer);
-        match (driver, generation?) {
+        let generation = NvidiaGeneration::from_pci_id(&gpu.pci_id)?;
+        let is_too_new = generation.is_too_new_for(self.distro);
+        match (driver, generation) {
             (GpuDriver::Mesa, _)
             | (GpuDriver::NvidiaOpen | GpuDriver::NvidiaProprietary, NvidiaGeneration::Legacy) => {
                 Some("nouveau")

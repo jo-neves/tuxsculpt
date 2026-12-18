@@ -195,6 +195,34 @@ fn files_that_extend_each_other_are_rejected() {
 }
 
 #[test]
+fn files_that_extend_each_other_through_folders_are_rejected() {
+    let dir = TempDir::new().unwrap();
+    // Each round makes the path longer, so the text alone never repeats.
+    let file = write(&dir, "x/a.json", &json!({ "extends": "../x/a.json" }));
+    assert_eq!(load_files(&[file], &[]).unwrap_err().code, "extends_loop");
+}
+
+#[test]
+fn null_unsets_a_value_from_an_earlier_file_even_with_extends() {
+    let dir = TempDir::new().unwrap();
+    let first = write(
+        &dir,
+        "first.json",
+        &json!({ "printing": { "cups": true }, "init": "openrc" }),
+    );
+    write(&dir, "base.json", &json!({ "init": "systemd" }));
+    let second = write(
+        &dir,
+        "second.json",
+        &json!({ "extends": "./base.json", "printing": null }),
+    );
+    assert_eq!(
+        load_files(&[first, second], &[]).unwrap(),
+        json!({ "init": "systemd" })
+    );
+}
+
+#[test]
 fn local_paths_are_relative_to_the_file_that_sets_them() {
     let dir = TempDir::new().unwrap();
     write(
@@ -204,6 +232,7 @@ fn local_paths_are_relative_to_the_file_that_sets_them() {
             "kernel": { "build": "source", "config": { "base": "distro", "fragments": ["./my.config"] }, "patches": ["p/*.patch"] },
             "post_install": { "scripts": ["./setup.sh", "/opt/x.sh"], "files": [{ "source": "motd", "destination": "/etc/motd" }] },
             "network": { "proxy": { "ca_certificate": "ca.pem" } },
+            "disk": { "image": { "path": "out.qcow2" } },
         }),
     );
     let file = write(&dir, "my.json", &json!({ "extends": "shared/base.json" }));
@@ -229,6 +258,10 @@ fn local_paths_are_relative_to_the_file_that_sets_them() {
     assert_eq!(
         config["network"]["proxy"]["ca_certificate"],
         format!("{shared}/ca.pem")
+    );
+    assert_eq!(
+        config["disk"]["image"]["path"],
+        format!("{shared}/out.qcow2")
     );
 }
 
@@ -288,6 +321,7 @@ fn remote_configs_cannot_use_local_files() {
         json!({ "post_install": { "scripts": ["./x.sh"] } }),
         json!({ "post_install": { "files": [{ "source": "/etc/shadow", "destination": "/srv/x" }] } }),
         json!({ "extends": "./other.json" }),
+        json!({ "disk": { "target": "image", "image": { "path": "/home/me/photos.img" } } }),
     ] {
         let page = config.to_string();
         let inputs = FakeInputs {
@@ -364,4 +398,13 @@ fn a_file_in_the_current_folder_keeps_short_paths() {
         config["kernel"]["config"]["fragments"],
         json!(["examples/my.config"])
     );
+}
+
+#[test]
+fn set_cannot_extend_a_config() {
+    for set in ["extends=fedora-kde", "extends=null"] {
+        let error = load_files(&[], &[set]).unwrap_err();
+        assert_eq!(error.code, "invalid_set", "{set}");
+        assert_eq!(error.path.as_deref(), Some("extends"), "{set}");
+    }
 }

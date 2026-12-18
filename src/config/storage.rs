@@ -23,7 +23,7 @@ pub struct Disk {
     pub scheme: Option<DiskScheme>,
     /// Partition table type.
     pub table: Option<PartitionTable>,
-    /// Filesystem for the root partition.
+    /// Filesystem for the root partition. In a manual layout, that partition's own one wins.
     pub filesystem: Option<Filesystem>,
     /// Btrfs subvolumes.
     pub subvolumes: Option<Vec<Subvolume>>,
@@ -45,7 +45,7 @@ pub struct Disk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiskImage {
-    /// Path of the image file.
+    /// File to write, relative to this config. Replacing one needs `--i-understand-data-risk`.
     pub path: Option<String>,
     /// Image format.
     pub format: Option<ImageFormat>,
@@ -257,7 +257,7 @@ pub struct Partition {
     pub mount: Option<AbsolutePath>,
     /// Size of a new partition. Uses the remaining space when left out.
     pub size: Option<Size>,
-    /// Filesystem for a new or formatted partition.
+    /// Filesystem for a new or formatted partition. Required with `mount`, except for `/`.
     pub filesystem: Option<Filesystem>,
     /// Partition label.
     pub label: Option<String>,

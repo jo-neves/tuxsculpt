@@ -4,7 +4,7 @@ mod common;
 
 use std::fmt::Write as _;
 
-use common::{DISK, computer, config, windows_computer};
+use common::{DISK, add_disk, computer, config, manual, windows_computer};
 use jiff::civil::{Date, date};
 use serde_json::{Value, json};
 use tuxsculpt::{
@@ -318,6 +318,7 @@ fn raid_lists_every_disk_it_erases() {
         filesystem: Some("ext4".to_owned()),
         label: Some("photos".to_owned()),
         mounted: false,
+        inside: Vec::new(),
     }];
     hardware.disks.push(second);
     let plan = plan_on(
@@ -520,6 +521,23 @@ fn compiled_drivers_get_the_headers_of_the_chosen_kernel() {
 }
 
 #[test]
+fn languages_come_from_the_distro_unless_a_version_manager_is_chosen() {
+    let packages = |manager: Value| {
+        installed(&plan_for(
+            "debian",
+            &json!({ "dev_envs": { "version_manager": manager, "envs": { "ruby": {}, "php": {} } } }),
+        ))
+    };
+    for manager in [Value::Null, json!("none")] {
+        assert!(packages(manager).contains(&"ruby".to_owned()));
+    }
+    let managed = packages(json!("mise"));
+    assert!(!managed.contains(&"ruby".to_owned()), "{managed:?}");
+    // No version manager covers PHP well.
+    assert!(managed.contains(&"php".to_owned()), "{managed:?}");
+}
+
+#[test]
 fn aur_packages_get_the_tools_that_build_them() {
     let plan = plan_for("arch", &json!({ "apps": { "custom": { "aur": ["foo"] } } }));
     assert_order(&plan, &["packages.native", "packages.aur"]);
@@ -555,9 +573,10 @@ fn settings_are_written_after_the_packages_that_own_them() {
 
 #[test]
 fn the_summary_and_the_steps_agree_on_erasing() {
-    let manual = |action: &str| {
+    let layout = |action: &str| {
         json!({ "disk": { "scheme": "manual", "partitions": [
-            { "action": action, "device": "/dev/nvme0n1p2" },
+            { "action": "keep", "device": format!("{DISK}-part1"), "mount": "/boot/efi" },
+            { "action": action, "device": format!("{DISK}-part2") },
             { "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" },
         ] } })
     };
@@ -568,9 +587,9 @@ fn the_summary_and_the_steps_agree_on_erasing() {
             json!({ "dual_boot": { "system": "windows", "linux_size": "100G" } }),
             true,
         ),
-        (manual("keep"), false),
-        (manual("delete"), true),
-        (manual("format"), true),
+        (layout("keep"), false),
+        (layout("delete"), true),
+        (layout("format"), true),
     ];
     for (changes, erases) in cases {
         for hardware in [Some(windows_computer("ntfs")), None] {
@@ -586,4 +605,383 @@ fn the_summary_and_the_steps_agree_on_erasing() {
             }
         }
     }
+}
+
+/// Returns what a step does, as JSON.
+#[track_caller]
+fn action(plan: &Plan, id: &str) -> Value {
+    let step = plan.steps.iter().find(|step| step.id == id);
+    let step = step.unwrap_or_else(|| panic!("no step {id} in {:#?}", ids(plan)));
+    serde_json::to_value(&step.action).unwrap()
+}
+
+fn root(filesystem: &str) -> Value {
+    json!({ "action": "create", "mount": "/", "filesystem": filesystem, "size": "50G" })
+}
+
+#[test]
+fn creating_partitions_erases_a_filesystem_on_the_whole_disk() {
+    let mut hardware = computer(&[]);
+    hardware.disks[0].filesystem = Some("crypto_LUKS".to_owned());
+    let esp =
+        json!({ "action": "create", "mount": "/boot/efi", "filesystem": "vfat", "size": "1G" });
+    let changes = json!({ "disk": { "scheme": "manual", "partitions": [esp, root("ext4")] } });
+    let plan = plan_on(&config("arch", &changes), Some(&hardware));
+    assert!(plan.erases_data);
+    let step = plan.steps.iter().find(|step| step.id == "disk.partition");
+    assert!(step.unwrap().destroys_data);
+    assert!(needs(&plan, NeedKind::Confirmation).contains(&"--i-understand-data-risk"));
+}
+
+#[test]
+fn replacing_a_disk_image_needs_consent() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("old.img");
+    let changes =
+        json!({ "disk": { "target": "image", "image": { "path": path, "size": "20G" } } });
+    let config = config("debian", &changes);
+    assert!(!plan_on(&config, None).erases_data);
+
+    std::fs::write(&path, "data").unwrap();
+    let plan = plan_on(&config, None);
+    assert!(plan.erases_data);
+    let destroys: Vec<_> = plan
+        .steps
+        .iter()
+        .filter(|step| step.destroys_data)
+        .map(|step| step.id.as_str())
+        .collect();
+    assert_eq!(destroys, ["image.create"]);
+    let need = &plan.needs[0];
+    assert_eq!(need.path.as_deref(), Some("disk.image.path"));
+    assert_eq!(
+        need.provide_with.as_deref(),
+        Some("--i-understand-data-risk")
+    );
+}
+
+#[test]
+fn encrypted_boot_includes_the_boot_partition() {
+    let encrypted = |changes: Value, encrypted_boot: bool| {
+        let mut changes = changes;
+        changes["encryption"] = json!({ "luks": true, "encrypted_boot": encrypted_boot });
+        let plan = plan_on(&config("arch", &changes), Some(&windows_computer("ntfs")));
+        action(&plan, "disk.encrypt")["partitions"].clone()
+    };
+    let boot = json!({ "action": "create", "mount": "/boot", "filesystem": "ext4", "size": "1G" });
+    let layout = manual(&[boot, root("ext4")]);
+    assert_eq!(encrypted(layout.clone(), true), json!(["boot", "root"]));
+    assert_eq!(encrypted(layout, false), json!(["root"]));
+}
+
+#[test]
+fn dotfile_managers_and_other_kernel_sources_run_code() {
+    for method in ["auto", "chezmoi", "yadm", "script"] {
+        let plan = plan_for(
+            "arch",
+            &json!({ "dotfiles": { "repo": "https://example.com/d", "user": "me", "method": method } }),
+        );
+        assert_eq!(plan.runs_code[0].path, "dotfiles.repo", "{method}");
+        assert!(
+            needs(&plan, NeedKind::Confirmation).contains(&"--allow-scripts"),
+            "{method}"
+        );
+    }
+    let kernel = |from: &str| {
+        let plan = plan_for(
+            "arch",
+            &json!({ "kernel": { "build": "source", "version": "6.12.8", "from": from } }),
+        );
+        plan.runs_code
+            .iter()
+            .map(|code| (code.source.clone(), code.path.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kernel("kernel.org"), []);
+    let fork = "https://example.com/linux.git";
+    assert_eq!(kernel(fork), [(fork.to_owned(), "kernel.from".to_owned())]);
+}
+
+#[test]
+fn lists_every_disk_a_manual_layout_changes() {
+    let mut hardware = windows_computer("ntfs");
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    add_disk(&mut hardware, "/dev/sdb", "/dev/disk/by-id/c");
+    let partition = |path: &str| Partition {
+        path: path.to_owned(),
+        ..hardware.disks[0].partitions[1].clone()
+    };
+    let (photos, kept) = (partition("/dev/sda1"), partition("/dev/sdb1"));
+    hardware.disks[1].partitions = vec![Partition {
+        ids: Vec::new(),
+        ..photos
+    }];
+    hardware.disks[2].partitions = vec![Partition {
+        ids: Vec::new(),
+        ..kept
+    }];
+    let layout = manual(&[
+        root("ext4"),
+        json!({ "action": "create", "disk": "/dev/nvme0n1", "mount": "/srv", "filesystem": "ext4", "size": "1G" }),
+        json!({ "action": "format", "device": "/dev/sda1", "mount": "/home", "filesystem": "ext4" }),
+        json!({ "action": "keep", "device": "/dev/sdb1", "mount": "/media" }),
+    ]);
+    let plan = plan_on(&config("arch", &layout), Some(&hardware));
+    let disks: Vec<_> = plan.disks.iter().map(|disk| disk.path.as_str()).collect();
+    assert_eq!(disks, [DISK, "/dev/disk/by-id/b"]);
+    assert_eq!(plan.disks[1].partitions[0].fate, PartitionFate::Erase);
+    assert_eq!(action(&plan, "disk.partition")["disks"], json!(disks));
+}
+
+#[test]
+fn formatting_a_volume_lists_it_with_its_disk() {
+    let mut hardware = windows_computer("crypto_LUKS");
+    let home = Partition {
+        path: "/dev/mapper/vg-home".to_owned(),
+        ids: Vec::new(),
+        ..hardware.disks[0].partitions[1].clone()
+    };
+    hardware.disks[0].volumes = vec![home];
+    let layout = manual(&[
+        root("ext4"),
+        json!({ "action": "format", "device": "/dev/mapper/vg-home", "mount": "/home", "filesystem": "ext4" }),
+    ]);
+    let plan = plan_on(&config("arch", &layout), Some(&hardware));
+    let last = plan.disks[0].partitions.last().unwrap();
+    assert_eq!(
+        (last.path.as_str(), last.fate),
+        ("/dev/mapper/vg-home", PartitionFate::Erase)
+    );
+}
+
+#[test]
+fn a_manual_root_partition_is_formatted_without_naming_a_filesystem() {
+    let layout = manual(&[json!({ "action": "create", "mount": "/", "size": "50G" })]);
+    let plan = plan_on(&config("arch", &layout), Some(&windows_computer("ntfs")));
+    let formatted = action(&plan, "disk.format")["partitions"].clone();
+    assert_eq!(formatted[0]["name"], "root");
+    assert_eq!(formatted[0]["filesystem"], "ext4");
+}
+
+#[test]
+fn manual_layouts_get_the_swap_partition_the_config_asks_for() {
+    let mut changes = manual(&[root("ext4")]);
+    changes["disk"]["swap"] = json!({ "type": "partition", "size": "8G" });
+    let plan = plan_on(&config("arch", &changes), Some(&windows_computer("ntfs")));
+    let swap: Vec<_> = layout(&plan)
+        .into_iter()
+        .filter(|(name, ..)| name == "swap")
+        .map(|(.., size)| size)
+        .collect();
+    assert_eq!(swap, [Some("8G".to_owned())]);
+}
+
+#[test]
+fn actions_carry_every_setting() {
+    let mut changes = manual(&[
+        json!({ "action": "create", "mount": "/", "filesystem": "ext4", "label": "system" }),
+    ]);
+    changes["users"] = json!({ "accounts": [{ "name": "me", "full_name": "Ada Example", "login_shell": "fish", "admin": true }] });
+    changes["dotfiles"] = json!({ "repo": "https://example.com/d", "user": "me", "method": "stow", "packages": ["nvim"] });
+    changes["post_install"] = json!({ "files": [{ "source": "a", "destination": "/etc/a", "owner": "me", "mode": "0600" }] });
+    changes["kernel"] = json!({ "source": "mainline", "version": "6.18.1" });
+    let plan = plan_on(&config("ubuntu", &changes), Some(&windows_computer("ntfs")));
+    assert_eq!(
+        action(&plan, "disk.partition")["partitions"][1]["label"],
+        "system"
+    );
+    let user = action(&plan, "users.me");
+    assert_eq!(user["full_name"], "Ada Example");
+    assert_eq!(user["login_shell"], "fish");
+    assert_eq!(action(&plan, "dotfiles.apply")["packages"], json!(["nvim"]));
+    let file = action(&plan, "post_install.file.1");
+    assert_eq!(
+        (&file["owner"], &file["mode"]),
+        (&json!("me"), &json!("0600"))
+    );
+    assert_eq!(action(&plan, "system.release.1")["version"], "6.18.1");
+    let release = plan.steps.iter().find(|step| step.id == "system.release.1");
+    assert!(release.unwrap().description.contains("6.18.1"));
+}
+
+#[test]
+fn package_managers_are_set_up_before_their_packages() {
+    let homebrew = plan_for(
+        "arch",
+        &json!({ "apps": { "custom": { "homebrew": ["jq"] } } }),
+    );
+    assert_order(&homebrew, &["packages.installer.1", "packages.homebrew"]);
+
+    let nix = json!({ "apps": { "custom": { "nix": ["hello"] } } });
+    let mut with_install = nix.clone();
+    with_install["config_management"] = json!({ "nix": { "install": true } });
+    for changes in [nix, with_install] {
+        let plan = plan_for("arch", &changes);
+        assert_order(&plan, &["packages.native", "packages.nix"]);
+        let count = installed(&plan)
+            .iter()
+            .filter(|name| *name == "nix")
+            .count();
+        assert_eq!(count, 1, "{changes}");
+        assert!(
+            action(&plan, "packages.native")["packages"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("nix"))
+        );
+    }
+
+    // mise provides Node.js, so npm only works after it's set up.
+    let npm = plan_for(
+        "arch",
+        &json!({
+            "apps": { "catalog": ["codex"] },
+            "dev_envs": { "version_manager": "mise", "envs": { "node": {} } },
+        }),
+    );
+    assert_order(&npm, &["configure.dev_envs", "packages.npm"]);
+}
+
+#[test]
+fn grub_packages_fit_the_firmware() {
+    for (distro, bios, uefi) in [
+        ("arch", "grub", "efibootmgr"),
+        ("debian", "grub-pc", "grub-efi-amd64"),
+        ("ubuntu", "grub-pc", "grub-efi-amd64"),
+        ("fedora", "grub2-pc", "grub2-efi-x64"),
+        ("alpine", "grub-bios", "grub-efi"),
+    ] {
+        let packages = |firmware: &str| {
+            let changes = json!({ "boot": { "firmware": firmware } });
+            action(&plan_for(distro, &changes), "boot.packages")["packages"].clone()
+        };
+        let has =
+            |packages: &Value, name: &str| packages.as_array().unwrap().contains(&json!(name));
+        let (on_bios, on_uefi) = (packages("bios"), packages("uefi"));
+        assert!(has(&on_bios, bios), "{distro}: {on_bios}");
+        assert!(!has(&on_bios, uefi), "{distro}: {on_bios}");
+        assert!(has(&on_uefi, uefi), "{distro}: {on_uefi}");
+    }
+}
+
+#[test]
+fn new_partitions_on_an_unknown_disk_may_erase_data() {
+    let config = config(
+        "arch",
+        &json!({ "boot": { "firmware": "uefi" }, "disk": { "scheme": "manual", "partitions": [
+            { "action": "create", "mount": "/boot/efi", "filesystem": "vfat", "size": "1G" },
+            { "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" },
+        ] } }),
+    );
+    let mut other = computer(&[]);
+    other.disks[0].path = "/dev/sda".to_owned();
+    other.disks[0].ids.clear();
+    assert!(!plan_on(&config, Some(&computer(&[]))).erases_data);
+    for hardware in [None, Some(&other)] {
+        assert!(plan_on(&config, hardware).erases_data);
+    }
+}
+
+#[test]
+fn dotfiles_that_are_only_files_need_no_consent() {
+    for method in ["stow", "bare", "copy"] {
+        let plan = plan_for(
+            "arch",
+            &json!({ "dotfiles": { "repo": "https://example.com/d", "user": "me", "method": method } }),
+        );
+        assert!(
+            !needs(&plan, NeedKind::Confirmation).contains(&"--allow-scripts"),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn users_join_groups_after_the_packages_that_create_them() {
+    let plan = plan_for(
+        "arch",
+        &json!({
+            "apps": { "catalog": ["docker"] },
+            "desktop": { "environments": ["kde"] },
+            "users": { "accounts": [
+                { "name": "me", "admin": true, "groups": ["docker", "video"] },
+                { "name": "ada" },
+            ] },
+        }),
+    );
+    assert_order(
+        &plan,
+        &[
+            "users.me",
+            "packages.native",
+            "desktop.packages",
+            "users.me.groups",
+            "services.enable",
+        ],
+    );
+    let join = action(&plan, "users.me.groups");
+    assert_eq!(join["user"], "me");
+    assert_eq!(join["groups"], json!(["docker", "video"]));
+    assert!(!ids(&plan).contains(&"users.ada.groups"));
+    assert!(plan.steps.is_sorted_by_key(|step| step.phase));
+}
+
+#[test]
+fn own_dotfiles_only_replace_the_shell_profile() {
+    let plan = |shell: Value| {
+        plan_for(
+            "arch",
+            &json!({
+                "shell": shell,
+                "dotfiles": { "repo": "https://example.com/d", "user": "me", "replace_builtin": true },
+            }),
+        )
+    };
+    let only_profile = plan(json!({ "profile": "modern-zsh" }));
+    assert!(!ids(&only_profile).contains(&"configure.shell"));
+
+    let both = plan(json!({ "profile": "modern-zsh", "desktop_shell": "waybar" }));
+    let settings = action(&both, "configure.shell")["settings"].clone();
+    assert_eq!(settings, json!({ "desktop_shell": "waybar" }));
+}
+
+#[test]
+fn the_surface_kernel_is_installed_before_the_bootloader() {
+    for distro in ["arch", "debian", "ubuntu", "fedora"] {
+        let plan = plan_for(
+            distro,
+            &json!({
+                "hardware": { "surface": true },
+                "package_management": { "third_party_repos": ["linux-surface"] },
+            }),
+        );
+        let kernel = plan.steps.iter().position(|step| {
+            let action = serde_json::to_value(&step.action).unwrap();
+            let packages = action["packages"].as_array();
+            packages.is_some_and(|packages| {
+                packages
+                    .iter()
+                    .any(|name| name.as_str().unwrap().contains("surface"))
+            })
+        });
+        let bootloader = ids(&plan).iter().position(|id| *id == "boot.install");
+        assert!(kernel.is_some() && kernel < bootloader, "{distro}");
+    }
+}
+
+#[test]
+fn only_gpt_disks_get_a_bios_partition() {
+    let names = |changes: Value| -> Vec<String> {
+        let plan = plan_on(&config("arch", &changes), None);
+        layout(&plan).into_iter().map(|(name, ..)| name).collect()
+    };
+    let bios = |table: &str| json!({ "boot": { "firmware": "bios" }, "disk": { "table": table } });
+    assert_eq!(names(bios("gpt")), ["bios", "root"]);
+    assert_eq!(names(bios("mbr")), ["root"]);
+
+    // Windows only starts from MBR disks on BIOS computers.
+    let windows = json!({ "boot": { "firmware": "bios" }, "dual_boot": { "system": "windows" } });
+    assert_eq!(names(windows.clone()), ["root"]);
+    let plan = plan_on(&config("arch", &windows), None);
+    assert_eq!(action(&plan, "disk.partition")["table"], "mbr");
 }

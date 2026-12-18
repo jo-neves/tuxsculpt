@@ -10,7 +10,7 @@ use crate::{
     config::{
         Config,
         storage::Filesystem,
-        system::{Bootloader, Firmware, Init},
+        system::{Bootloader, Init},
     },
     detect::Hardware,
 };
@@ -32,8 +32,6 @@ pub struct Resolved {
     pub init: Init,
     /// The bootloader.
     pub loader: Bootloader,
-    /// The firmware type.
-    pub firmware: Firmware,
     /// The root filesystem.
     pub filesystem: Filesystem,
     /// Everything to install from the catalog, including what other choices need.
@@ -53,6 +51,12 @@ impl Resolved {
     #[must_use]
     pub fn has(&self, key: &str) -> bool {
         self.selections.iter().any(|selection| selection.key == key)
+    }
+
+    /// Returns whether a version manager installs this language, instead of the distro's packages.
+    #[must_use]
+    pub fn uses_version_manager(&self, selection: &Selection) -> bool {
+        selection::uses_version_manager(&self.config, selection)
     }
 
     /// Returns whether the config allows a community repo.
@@ -80,6 +84,7 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
             .find(|driver| driver.is_nvidia())
             .map_or(CURRENT_NVIDIA_BRANCH, |driver| driver.branch.as_str())
             .to_owned(),
+        firmware: defaults.firmware,
     };
     Some(Resolved {
         selections: selection::select(&defaults.config, distro, &graphics, hardware.as_ref()),
@@ -88,7 +93,6 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
         target,
         init: defaults.init,
         loader: defaults.loader,
-        firmware: defaults.firmware,
         filesystem: defaults.filesystem,
         graphics,
     })

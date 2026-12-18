@@ -1,9 +1,12 @@
 //! Builds one config from files, presets, web addresses and command-line values.
 //!
 //! Layers are merged as JSON (RFC 7396): a later layer wins, replaces whole lists, and unsets a
-//! field with `null`. `extends` is resolved for each file before the files are merged.
+//! field with `null`. What a file extends is merged right before the file itself.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,8 +23,9 @@ const PRESETS: [(&str, &str); 2] = [
 ];
 
 /// Fields that hold the path of a file on this computer. `*` stands for every item in a list.
-const LOCAL_PATHS: [&[&str]; 6] = [
+const LOCAL_PATHS: [&[&str]; 7] = [
     &["apps", "file"],
+    &["disk", "image", "path"],
     &["kernel", "config", "fragments", "*"],
     &["kernel", "patches", "*"],
     &["network", "proxy", "ca_certificate"],
@@ -73,8 +77,8 @@ pub fn preset(name: &str) -> Option<&'static str> {
 pub fn load(sources: &[String], set: &[String], inputs: &dyn Inputs) -> Result<Config, Diagnostic> {
     let mut merged = json!({});
     for source in sources {
-        let layer = load_source(&Source::from_argument(source)?, inputs, &mut Vec::new())?;
-        json_patch::merge(&mut merged, &layer);
+        let source = Source::from_argument(source)?;
+        merge_source(&mut merged, &source, inputs, &mut Vec::new())?;
     }
     for pair in set {
         json_patch::merge(&mut merged, &set_layer(pair)?);
@@ -186,6 +190,16 @@ impl Source {
         }
     }
 
+    /// Returns the same source for every path that leads to the same file, to find loops.
+    fn identity(&self) -> Self {
+        let Self::File(path) = self else {
+            return self.clone();
+        };
+        // Reading a file that doesn't exist explains the problem later.
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+        Self::File(path.display().to_string())
+    }
+
     /// Returns what to call this source in messages.
     fn label(&self) -> String {
         match self {
@@ -197,14 +211,17 @@ impl Source {
     }
 }
 
-/// Loads a source and everything it extends. `chain` holds the sources that led here.
-fn load_source(
+/// Merges a source into `merged`, after everything it extends. `chain` holds the sources that led
+/// here.
+fn merge_source(
+    merged: &mut Value,
     source: &Source,
     inputs: &dyn Inputs,
     chain: &mut Vec<Source>,
-) -> Result<Value, Diagnostic> {
+) -> Result<(), Diagnostic> {
     let label = source.label();
-    if chain.contains(source) {
+    let identity = source.identity();
+    if chain.contains(&identity) {
         return Err(Diagnostic::error(
             "extends_loop",
             "extends",
@@ -213,7 +230,7 @@ fn load_source(
         .fix("Remove one of the \"extends\" fields.")
         .in_file(&label));
     }
-    chain.push(source.clone());
+    chain.push(identity);
 
     let text = source.read(inputs)?;
     let mut layer: Value = serde_json::from_str(&text).map_err(|error| {
@@ -224,12 +241,11 @@ fn load_source(
     let config = parse(&layer).map_err(|error| error.in_file(&label))?;
     resolve_local_paths(&mut layer, source)?;
 
-    let Some(extends) = config.extends else {
-        return Ok(layer);
-    };
-    let mut merged = load_source(&source.extended(extends)?, inputs, chain)?;
-    json_patch::merge(&mut merged, &layer);
-    Ok(merged)
+    if let Some(extends) = config.extends {
+        merge_source(merged, &source.extended(extends)?, inputs, chain)?;
+    }
+    json_patch::merge(merged, &layer);
+    Ok(())
 }
 
 /// Turns JSON into a config.
@@ -257,6 +273,14 @@ fn set_layer(pair: &str) -> Result<Value, Diagnostic> {
         )
         .fix("Write the field's full path, like \"--set kernel.variant=lts\"."));
     };
+    if path == "extends" {
+        return Err(Diagnostic::error(
+            "invalid_set",
+            "extends",
+            "\"--set\" can't change what a config extends.".to_owned(),
+        )
+        .fix("Add the other config with \"-c\", before the ones that change it."));
+    }
     let nested = |value: Value| {
         path.rsplit('.')
             .fold(value, |inner, name| json!({ name: inner }))

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{DISK, GIB, computer, config, windows_computer};
+use common::{DISK, GIB, add_disk, computer, config, manual, windows_computer};
 use jiff::civil::{Date, date};
 use serde_json::{Value, json};
 use tuxsculpt::{
@@ -517,22 +517,51 @@ fn raid_must_fit_the_disks_and_filesystem() {
         "target_not_in_raid",
         "disk.raid.disks",
     );
-    assert_fine("arch", &raid("btrfs", "native", DISK));
+    let mut hardware = computer(&[]);
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    for target in [DISK, "/dev/nvme0n1"] {
+        assert_eq!(
+            errors_on(&raid("btrfs", "native", target), &hardware),
+            [],
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn raid_needs_different_whole_disks_that_exist() {
+    let mut hardware = windows_computer("ntfs");
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    let part = format!("{DISK}-part2");
+    for (member, code) in [
+        ("/dev/nvme0n1", "duplicate_disk"),
+        (part.as_str(), "raid_disk_is_a_partition"),
+        ("/dev/disk/by-id/missing", "raid_disk_not_found"),
+    ] {
+        let raid = json!({ "disk": { "raid": {
+            "level": "raid1", "disks": [DISK, "/dev/disk/by-id/b", member],
+        } } });
+        assert_eq!(
+            errors_on(&raid, &hardware),
+            one(code, "disk.raid.disks[2]"),
+            "{member}"
+        );
+    }
 }
 
 #[test]
 fn a_manual_layout_needs_one_root_partition() {
-    let manual =
+    let layout =
         |partitions: Value| json!({ "disk": { "scheme": "manual", "partitions": partitions } });
     assert_error(
         "arch",
-        &manual(json!([{ "action": "create", "mount": "/home" }])),
+        &layout(json!([{ "action": "create", "mount": "/home" }])),
         "no_root_partition",
         "disk.partitions",
     );
     assert_error(
         "arch",
-        &manual(json!([
+        &layout(json!([
             { "action": "create", "mount": "/", "size": "20G" },
             { "action": "create", "mount": "/" },
         ])),
@@ -574,6 +603,62 @@ fn unlock_methods_need_encryption() {
         "needs_encryption",
         "encryption.unlock",
     );
+}
+
+#[test]
+fn encryption_settings_are_not_ignored_without_encryption() {
+    for (field, value) in [
+        ("passphrase", json!({ "secret": "disk" })),
+        ("keyfile", json!({ "secret": "disk_key" })),
+        ("tpm2_pcrs", json!([7])),
+        ("recovery_key", json!(true)),
+        ("encrypted_boot", json!(true)),
+    ] {
+        assert_eq!(
+            errors_on(&json!({ "encryption": { field: value } }), &computer(&[])),
+            one("needs_encryption", &format!("encryption.{field}"))
+        );
+    }
+    assert_fine(
+        "arch",
+        &json!({ "encryption": { "recovery_key": false, "encrypted_boot": false } }),
+    );
+}
+
+#[test]
+fn an_encrypted_disk_needs_a_way_to_unlock_it() {
+    assert_error(
+        "arch",
+        &json!({ "encryption": { "luks": true, "unlock": [] } }),
+        "no_unlock_method",
+        "encryption.unlock",
+    );
+}
+
+#[test]
+fn an_encrypted_boot_partition_must_be_new_and_readable() {
+    let layout = |boot: Value| {
+        json!({
+            "encryption": { "luks": true, "encrypted_boot": true },
+            "disk": { "scheme": "manual", "partitions": [
+                { "action": "keep", "device": "/dev/nvme0n1p1", "mount": "/boot/efi" },
+                { "action": "create", "mount": "/", "filesystem": "ext4", "size": "50G" },
+                boot,
+            ] },
+        })
+    };
+    let hardware = windows_computer("ext4");
+    for boot in [
+        json!({ "action": "create", "mount": "/boot", "filesystem": "vfat", "size": "1G" }),
+        json!({ "action": "keep", "mount": "/boot", "device": "/dev/nvme0n1p2" }),
+    ] {
+        assert_eq!(
+            errors_on(&layout(boot), &hardware),
+            one("boot_cannot_be_encrypted", "disk.partitions[2]")
+        );
+    }
+    let ext4 = json!({ "action": "create", "mount": "/boot", "filesystem": "ext4", "size": "1G" });
+    assert_eq!(errors_on(&layout(ext4), &hardware), []);
 }
 
 #[test]
@@ -698,7 +783,7 @@ fn debian_needs_nvidias_repo_for_rtx_50() {
     assert_graphics(
         "debian",
         RTX_5090,
-        &json!({ "policy": "auto" }),
+        &json!({ "policy": "proprietary" }),
         "driver_does_not_support_gpu",
         "graphics.policy",
     );
@@ -839,6 +924,18 @@ fn apps_must_be_available_on_the_distro() {
 }
 
 #[test]
+fn languages_from_a_version_manager_work_on_every_distro() {
+    // Fedora packages neither of them.
+    let envs = |manager: Value| json!({ "dev_envs": { "version_manager": manager, "envs": { "bun": {}, "kotlin": {} } } });
+    assert_fine("fedora", &envs(json!("mise")));
+    for manager in [Value::Null, json!("none")] {
+        let found = check("fedora", &envs(manager));
+        assert_has(&found, Severity::Error, "unavailable", "dev_envs.envs.bun");
+        assert!(found[0].fix.as_deref().unwrap().contains("\"mise\""));
+    }
+}
+
+#[test]
 fn passes_on_warnings_from_the_catalog() {
     assert_warning(
         "arch",
@@ -966,10 +1063,11 @@ fn apple_silicon_needs_fedora_and_other_arm_is_blocked() {
     hardware.product = Some("Apple MacBook Pro (14-inch, M1 Pro, 2021)".to_owned());
     let found = check_on("arch", &json!({}), Some(&hardware));
     assert_has(&found, Severity::Error, "needs_fedora", "distro.name");
-    assert_eq!(
-        check_on("fedora", &json!({}), Some(&hardware)),
-        [] as [tuxsculpt::diagnostic::Diagnostic; 0]
-    );
+    let codes: Vec<_> = check_on("fedora", &json!({}), Some(&hardware))
+        .iter()
+        .map(|problem| problem.code)
+        .collect();
+    assert_eq!(codes, ["not_supported_yet"]);
 
     hardware.product = Some("Raspberry Pi 5".to_owned());
     let found = check_on("fedora", &json!({}), Some(&hardware));
@@ -981,11 +1079,16 @@ fn apple_silicon_needs_fedora_and_other_arm_is_blocked() {
 }
 
 #[test]
-fn macs_with_a_t2_chip_are_not_supported_on_alpine() {
+fn macs_with_a_t2_chip_are_not_supported_yet() {
     let mut hardware = computer(&[]);
     hardware.apple_t2 = true;
     let found = check_on("alpine", &json!({}), Some(&hardware));
     assert_has(&found, Severity::Error, "no_t2_support", "distro.name");
+    for distro in ["arch", "debian", "ubuntu", "fedora"] {
+        let found = check_on(distro, &json!({}), Some(&hardware));
+        let codes: Vec<_> = found.iter().map(|problem| problem.code).collect();
+        assert_eq!(codes, ["not_supported_yet"], "{distro}");
+    }
 }
 
 #[test]
@@ -1053,12 +1156,15 @@ fn raid_cannot_share_its_disks() {
         "disk": { "scheme": "dual-boot", "raid": raid },
         "dual_boot": { "system": "windows", "linux_size": "100G" },
     });
-    let manual = json!({ "disk": { "scheme": "manual", "raid": raid, "partitions": [
+    let with_partitions = json!({ "disk": { "scheme": "manual", "raid": raid, "partitions": [
+        { "action": "keep", "device": "/dev/nvme0n1p1", "mount": "/boot/efi" },
         { "action": "create", "mount": "/", "filesystem": "ext4" },
     ] } });
-    for changes in [dual_boot, manual] {
+    let mut hardware = windows_computer("ntfs");
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/second");
+    for changes in [dual_boot, with_partitions] {
         assert_eq!(
-            errors_on(&changes, &windows_computer("ntfs")),
+            errors_on(&changes, &hardware),
             one("raid_uses_whole_disks", "disk.raid")
         );
     }
@@ -1085,11 +1191,260 @@ fn the_target_must_be_a_whole_disk() {
 fn partitions_in_a_manual_layout_must_exist() {
     let changes = json!({ "disk": { "scheme": "manual", "partitions": [
         { "action": "format", "device": "/dev/sdz9", "mount": "/", "filesystem": "ext4" },
+        { "action": "keep", "device": "/dev/nvme0n1p1", "mount": "/boot/efi" },
     ] } });
     assert_eq!(
         errors_on(&changes, &windows_computer("ntfs")),
         one("partition_not_found", "disk.partitions[0].device")
     );
+}
+
+#[test]
+fn a_partition_can_only_be_listed_once() {
+    let changes = manual(&[
+        json!({ "action": "format", "device": "/dev/nvme0n1p2", "mount": "/", "filesystem": "ext4" }),
+        json!({ "action": "keep", "device": format!("{DISK}-part2"), "mount": "/home" }),
+    ]);
+    assert_eq!(
+        errors_on(&changes, &windows_computer("ntfs")),
+        one("duplicate_partition", "disk.partitions[2].device")
+    );
+}
+
+#[test]
+fn a_deleted_partition_cannot_hold_the_system() {
+    let changes =
+        manual(&[json!({ "action": "delete", "device": "/dev/nvme0n1p2", "mount": "/" })]);
+    assert_eq!(
+        errors_on(&changes, &windows_computer("ntfs")),
+        [
+            one("deleted_partition_mounted", "disk.partitions[1].mount"),
+            one("no_root_partition", "disk.partitions"),
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn mounted_partitions_need_a_filesystem() {
+    let create = |mount: &str| json!({ "action": "create", "mount": mount, "size": "20G" });
+    assert_eq!(
+        errors_on(
+            &manual(&[create("/"), create("/home")]),
+            &windows_computer("ntfs")
+        ),
+        one("missing_field", "disk.partitions[2].filesystem")
+    );
+}
+
+#[test]
+fn a_manual_layout_on_uefi_needs_an_efi_partition() {
+    let root = json!({ "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" });
+    let with = |firmware: &str, efi: Value| {
+        json!({
+            "boot": { "firmware": firmware },
+            "disk": { "scheme": "manual", "partitions": [root, efi] },
+        })
+    };
+    let hardware = windows_computer("ntfs");
+    let create = |mount: &str, filesystem: &str| json!({ "action": "create", "mount": mount, "filesystem": filesystem, "size": "1G" });
+    let keep = |device: &str| json!({ "action": "keep", "device": device, "mount": "/efi" });
+    for fine in [
+        with("uefi", create("/boot", "vfat")),
+        with("uefi", create("/boot/efi", "vfat")),
+        with("uefi", keep("/dev/nvme0n1p1")),
+        with("bios", create("/home", "ext4")),
+    ] {
+        assert_eq!(errors_on(&fine, &hardware), [], "{fine}");
+    }
+    for wrong in [
+        with("uefi", create("/home", "vfat")),
+        with("uefi", create("/boot", "ext4")),
+        with("uefi", keep("/dev/nvme0n1p2")),
+    ] {
+        assert_eq!(
+            errors_on(&wrong, &hardware),
+            one("no_efi_partition", "disk.partitions"),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
+fn partitions_in_use_are_never_changed() {
+    let mut hardware = windows_computer("ntfs");
+    hardware.disks[0].partitions[1].mounted = true;
+    let action = |action: &str| {
+        manual(&[
+            json!({ "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" }),
+            json!({ "action": action, "device": "/dev/nvme0n1p2" }),
+        ])
+    };
+    for (changes, path) in [
+        (json!({}), "disk.target"),
+        (
+            json!({ "dual_boot": { "system": "windows", "linux_size": "100G" } }),
+            "dual_boot.linux_size",
+        ),
+        (action("format"), "disk.partitions[2].device"),
+        (action("delete"), "disk.partitions[2].device"),
+    ] {
+        assert_eq!(
+            errors_on(&changes, &hardware),
+            one("disk_in_use", path),
+            "{changes}"
+        );
+    }
+    assert_eq!(errors_on(&action("keep"), &hardware), []);
+}
+
+#[test]
+fn raid_never_erases_a_disk_in_use() {
+    let mut hardware = computer(&[]);
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    hardware.disks[1].mounted = true;
+    let raid =
+        json!({ "disk": { "raid": { "level": "raid1", "disks": [DISK, "/dev/disk/by-id/b"] } } });
+    assert_eq!(
+        errors_on(&raid, &hardware),
+        one("disk_in_use", "disk.raid.disks[1]")
+    );
+}
+
+#[test]
+fn dual_boot_can_only_free_space_that_is_there() {
+    let shrink = |size: &str| json!({ "dual_boot": { "system": "windows", "linux_size": size } });
+    let mut hardware = windows_computer("ntfs");
+    let too_much = one("cannot_shrink", "dual_boot.linux_size");
+    assert_eq!(errors_on(&shrink("500G"), &hardware), []);
+    assert_eq!(errors_on(&shrink("900G"), &hardware), too_much);
+    hardware.disks[0].partitions[1].used_bytes = Some(500 * GIB);
+    assert_eq!(errors_on(&shrink("300G"), &hardware), []);
+    assert_eq!(errors_on(&shrink("500G"), &hardware), too_much);
+}
+
+#[test]
+fn dual_boot_on_uefi_needs_the_existing_efi_partition() {
+    let changes = json!({ "dual_boot": { "system": "windows", "linux_size": "100G" } });
+    let mut hardware = windows_computer("ntfs");
+    hardware.disks[0].partitions.remove(0);
+    assert_eq!(
+        errors_on(&changes, &hardware),
+        one("no_efi_partition", "disk.target")
+    );
+}
+
+#[test]
+fn a_disk_image_is_a_file() {
+    let image = |path: &str| json!({ "disk": { "target": "image", "image": { "path": path, "size": "20G" } } });
+    let dir = tempfile::TempDir::new().unwrap();
+    for path in [
+        "/dev/sda",
+        "//dev/./sda",
+        "/dev/../dev/sda",
+        dir.path().to_str().unwrap(),
+    ] {
+        assert_eq!(
+            errors_on(&image(path), &computer(&[])),
+            one("image_is_not_a_file", "disk.image.path"),
+            "{path}"
+        );
+    }
+    assert_eq!(errors_on(&image("system.img"), &computer(&[])), []);
+}
+
+/// A computer with a `home` volume on LVM, inside LUKS, on `/dev/nvme0n1p2`.
+fn lvm_computer() -> Hardware {
+    let lsblk = json!({ "blockdevices": [{
+        "path": "/dev/nvme0n1", "kname": "nvme0n1", "type": "disk", "size": 1_000_204_886_016_u64,
+        "children": [
+            { "path": "/dev/nvme0n1p1", "kname": "nvme0n1p1", "type": "part", "size": 536_870_912, "fstype": "vfat" },
+            { "path": "/dev/nvme0n1p2", "kname": "nvme0n1p2", "type": "part", "size": 900_000_000_000_u64, "fstype": "crypto_LUKS",
+              "children": [{ "path": "/dev/mapper/open", "kname": "dm-0", "type": "crypt", "size": 900_000_000_000_u64, "fstype": "LVM2_member",
+                "children": [{ "path": "/dev/mapper/my--vg-home", "kname": "dm-1", "type": "lvm", "size": 800_000_000_000_u64, "fstype": "ext4" }] }] },
+        ],
+    }] });
+    let dir = tempfile::TempDir::new().unwrap();
+    tuxsculpt::detect::linux::read(dir.path(), &lsblk.to_string()).unwrap()
+}
+
+#[test]
+fn manual_layouts_can_use_mapped_volumes() {
+    let hardware = lvm_computer();
+    for (device, errors) in [
+        ("/dev/mapper/my--vg-home", Vec::new()),
+        ("/dev/my-vg/home", Vec::new()),
+        (
+            "/dev/my-vg/other",
+            one("partition_not_found", "disk.partitions[2].device"),
+        ),
+    ] {
+        let changes = json!({ "boot": { "firmware": "uefi" }, "disk": { "target": "/dev/nvme0n1", "scheme": "manual", "partitions": [
+            { "action": "keep", "device": "/dev/nvme0n1p1", "mount": "/boot/efi" },
+            { "action": "create", "mount": "/", "filesystem": "ext4", "size": "50G" },
+            { "action": "keep", "device": device, "mount": "/home" },
+        ] } });
+        assert_eq!(errors_on(&changes, &hardware), errors, "{device}");
+    }
+}
+
+#[test]
+fn a_volume_is_lost_with_the_partition_it_is_in() {
+    let hardware = lvm_computer();
+    for action in ["format", "delete"] {
+        let changes = json!({ "boot": { "firmware": "uefi" }, "disk": { "target": "/dev/nvme0n1", "scheme": "manual", "partitions": [
+            { "action": "keep", "device": "/dev/nvme0n1p1", "mount": "/boot/efi" },
+            { "action": "create", "mount": "/", "filesystem": "ext4", "size": "50G" },
+            { "action": "keep", "device": "/dev/my-vg/home", "mount": "/home" },
+            { "action": action, "device": "/dev/nvme0n1p2" },
+        ] } });
+        assert_eq!(
+            errors_on(&changes, &hardware),
+            one("volume_is_erased", "disk.partitions[2].device"),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn new_partitions_never_replace_a_filesystem_in_use() {
+    let mut hardware = windows_computer("ntfs");
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    hardware.disks[1].mounted = true;
+    let root = json!({ "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" });
+    assert_eq!(
+        errors_on(&manual(std::slice::from_ref(&root)), &hardware),
+        []
+    );
+
+    let mut on_other = root.clone();
+    on_other["disk"] = json!("/dev/sda");
+    assert_eq!(
+        errors_on(&manual(&[on_other]), &hardware),
+        one("disk_in_use", "disk.partitions[1].disk")
+    );
+
+    hardware.disks[0].mounted = true;
+    assert_eq!(
+        errors_on(&manual(&[root]), &hardware),
+        one("disk_in_use", "disk.target")
+    );
+}
+
+#[test]
+fn new_partitions_go_on_a_whole_disk_that_exists() {
+    for (disk, code) in [
+        ("/dev/sdz", "partition_disk_not_found"),
+        ("/dev/nvme0n1p2", "disk_is_a_partition"),
+    ] {
+        let changes = manual(&[
+            json!({ "action": "create", "disk": disk, "mount": "/", "filesystem": "ext4", "size": "20G" }),
+        ]);
+        assert_eq!(
+            errors_on(&changes, &windows_computer("ntfs")),
+            one(code, "disk.partitions[1].disk")
+        );
+    }
 }
 
 #[test]
@@ -1102,5 +1457,28 @@ fn dual_boot_needs_free_space_when_nothing_shrinks() {
     assert_eq!(
         errors_on(&changes, &hardware),
         one("disk_too_small", "dual_boot.linux_size")
+    );
+}
+
+#[test]
+fn every_account_is_a_new_user() {
+    let with = |names: &[&str]| {
+        let accounts: Vec<_> = names
+            .iter()
+            .map(|name| json!({ "name": name, "admin": true }))
+            .collect();
+        errors_on(
+            &json!({ "users": { "accounts": accounts } }),
+            &computer(&[]),
+        )
+    };
+    assert_eq!(with(&["me", "ada"]), []);
+    assert_eq!(
+        with(&["me", "ada", "me"]),
+        one("duplicate_user", "users.accounts[2].name")
+    );
+    assert_eq!(
+        with(&["me", "root"]),
+        one("root_account", "users.accounts[1].name")
     );
 }
