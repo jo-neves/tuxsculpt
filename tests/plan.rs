@@ -985,3 +985,151 @@ fn only_gpt_disks_get_a_bios_partition() {
     let plan = plan_on(&config("arch", &windows), None);
     assert_eq!(action(&plan, "disk.partition")["table"], "mbr");
 }
+
+/// Returns every package in a plan, with the manager that installs it.
+fn packages(plan: &Plan) -> Vec<(String, String)> {
+    plan.steps
+        .iter()
+        .map(|step| serde_json::to_value(&step.action).unwrap())
+        .flat_map(|action| {
+            let manager = action["manager"].as_str().unwrap_or_default().to_owned();
+            let names = action["packages"].as_array().cloned().unwrap_or_default();
+            names
+                .into_iter()
+                .filter_map(move |name| Some((manager.clone(), name.as_str()?.to_owned())))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn graphics_options_add_packages_that_match_the_driver() {
+    let options =
+        json!({ "graphics": { "video_acceleration": true, "lib32": true, "hybrid": "offload" } });
+    for (card, expected, unexpected) in [
+        (
+            "1002:744c",
+            ["intel-media-driver", "lib32-mesa"].as_slice(),
+            ["nvidia-prime", "libva-nvidia-driver"].as_slice(),
+        ),
+        (
+            RTX_4090,
+            &["libva-nvidia-driver", "lib32-nvidia-utils", "nvidia-prime"],
+            &["lib32-mesa", "lib32-nvidia-580xx-utils"],
+        ),
+        (
+            "10de:1b80",
+            &["libva-nvidia-driver", "lib32-nvidia-580xx-utils"],
+            &["lib32-nvidia-utils", "nvidia-open"],
+        ),
+    ] {
+        let plan = plan_on(&config("arch", &options), Some(&computer(&[card])));
+        let names: Vec<_> = packages(&plan).into_iter().map(|(_, name)| name).collect();
+        for name in expected {
+            assert!(
+                names.iter().any(|found| found == name),
+                "{card}: {name} in {names:?}"
+            );
+        }
+        for name in unexpected {
+            assert!(
+                !names.iter().any(|found| found == name),
+                "{card}: {name} in {names:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nvidia_is_only_compiled_for_kernels_without_a_ready_made_module() {
+    let names = |changes: &Value, card: &str| -> Vec<String> {
+        let mut config = config("arch", changes);
+        config.graphics = serde_json::from_value(json!({ "policy": "auto" })).unwrap();
+        let plan = plan_on(&config, Some(&computer(&[card])));
+        packages(&plan).into_iter().map(|(_, name)| name).collect()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|found| found == name);
+    for (kernel, module) in [
+        (json!({}), "nvidia-open"),
+        (json!({ "variant": "lts" }), "nvidia-open-lts"),
+    ] {
+        let names = names(&json!({ "kernel": kernel }), RTX_4090);
+        assert!(
+            has(&names, module) && has(&names, "nvidia-utils"),
+            "{names:?}"
+        );
+        for compiled in ["nvidia-open-dkms", "linux-headers", "linux-lts-headers"] {
+            assert!(!has(&names, compiled), "{kernel}: {names:?}");
+        }
+    }
+    for kernel in [
+        json!({ "variant": "zen" }),
+        json!({ "build": "source", "version": "6.12.8" }),
+    ] {
+        let names = names(&json!({ "kernel": kernel }), RTX_4090);
+        assert!(has(&names, "nvidia-open-dkms"), "{kernel}: {names:?}");
+        assert!(
+            !has(&names, "nvidia-open") && !has(&names, "nvidia-open-lts"),
+            "{names:?}"
+        );
+    }
+    // Driver 580 always has to be compiled, and ZFS too.
+    let old = names(&json!({}), "10de:1b80");
+    assert!(
+        has(&old, "nvidia-580xx-dkms") && has(&old, "linux-headers"),
+        "{old:?}"
+    );
+    let zfs = names(&json!({ "disk": { "filesystem": "zfs" } }), RTX_4090);
+    assert!(
+        has(&zfs, "nvidia-open") && has(&zfs, "linux-headers"),
+        "{zfs:?}"
+    );
+}
+
+#[test]
+fn graphics_extras_are_only_added_when_asked_for() {
+    let config = config("arch", &json!({ "graphics": { "policy": "auto" } }));
+    let plan = plan_on(&config, Some(&computer(&[RTX_4090])));
+    for (_, name) in packages(&plan) {
+        assert!(
+            !name.starts_with("lib32-") && !name.starts_with("libva"),
+            "{name}"
+        );
+    }
+    assert!(!ids(&plan).contains(&"repo.multilib"));
+}
+
+#[test]
+fn multilib_is_added_before_32_bit_libraries() {
+    let config = config("arch", &json!({ "graphics": { "lib32": true } }));
+    // The last card's 32-bit libraries come from the AUR, and need the repo too.
+    for card in ["1002:744c", RTX_4090, "10de:1b80"] {
+        let plan = plan_on(&config, Some(&computer(&[card])));
+        assert_order(
+            &plan,
+            &[
+                "repo.multilib",
+                "packages.repo.multilib",
+                "configure.graphics",
+            ],
+        );
+    }
+}
+
+#[test]
+fn manjaro_kde_like_preset() {
+    let plan = plan_on(
+        &preset_config("manjaro-kde-like"),
+        Some(&computer(&["1002:744c"])),
+    );
+    insta::assert_snapshot!(steps(&plan));
+}
+
+#[test]
+fn omarchy_like_preset() {
+    let plan = plan_on(
+        &preset_config("omarchy-like"),
+        Some(&computer(&["8086:a780"])),
+    );
+    insta::assert_snapshot!(steps(&plan));
+}

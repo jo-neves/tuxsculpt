@@ -3,6 +3,7 @@
 use std::{
     fs::File,
     io::{Read as _, Write as _},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
@@ -12,7 +13,6 @@ use std::{
 
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
 const FIRMWARE_VARIABLES: &str = "/usr/share/OVMF/OVMF_VARS.fd";
-const MEMORY: &str = "3G";
 const PROCESSORS: &str = "4";
 /// Printed by the shell after each command, before its exit code.
 const DONE: &str = "e2e-exit-code:";
@@ -38,6 +38,10 @@ pub(crate) struct Setup<'a> {
     pub(crate) shared: Option<(&'a Path, &'a str)>,
     /// Disk images. The file's name without its extension is the disk's serial number.
     pub(crate) disks: &'a [PathBuf],
+    /// Give it a graphics card that desktops can use.
+    pub(crate) has_graphics: bool,
+    /// Like `3G`.
+    pub(crate) memory: &'a str,
 }
 
 /// A running machine. Stops when dropped.
@@ -48,6 +52,8 @@ pub(crate) struct Vm {
     /// Everything on the console that wasn't waited for yet.
     unread: String,
     log: File,
+    /// Where QEMU itself takes commands.
+    monitor: PathBuf,
 }
 
 impl Vm {
@@ -56,9 +62,19 @@ impl Vm {
         let mut command = Command::new("qemu-system-x86_64");
         command
             .args(["-machine", "q35,accel=kvm", "-cpu", "host"])
-            .args(["-m", MEMORY, "-smp", PROCESSORS])
-            .args(["-display", "none", "-serial", "stdio", "-monitor", "none"])
-            .args(["-nic", "user,model=virtio-net-pci", "-no-reboot"]);
+            .args(["-m", setup.memory, "-smp", PROCESSORS])
+            .args(["-serial", "stdio", "-nic", "user,model=virtio-net-pci"])
+            .arg("-no-reboot");
+        let monitor = folder.join(format!("{}.sock", setup.name));
+        // Left behind by a machine that was stopped.
+        let _ = std::fs::remove_file(&monitor);
+        let socket = format!("unix:{},server=on,wait=off", monitor.display());
+        command.args(["-monitor", &socket]);
+        // Drawing with the host's graphics card would leave nothing for a screenshot to read.
+        command.args(["-display", "none"]);
+        if setup.has_graphics {
+            command.args(["-vga", "virtio"]);
+        }
         if setup.firmware == Firmware::Uefi {
             let settings_of = |name: &str| folder.join(format!("{name}-variables.fd"));
             let original = setup
@@ -116,6 +132,7 @@ impl Vm {
             output,
             unread: String::new(),
             log,
+            monitor,
         })
     }
 
@@ -214,6 +231,24 @@ impl Vm {
             ));
         }
         Ok(output)
+    }
+
+    /// Saves what's on the screen as a PNG file.
+    pub(crate) fn screenshot(&self, path: &Path) -> Result<(), String> {
+        let fail = |error: std::io::Error| format!("Couldn't take a screenshot: {error}.");
+        // Otherwise an old one could be taken for the new one.
+        let _ = std::fs::remove_file(path);
+        let mut monitor = UnixStream::connect(&self.monitor).map_err(fail)?;
+        let command = format!("screendump {} -f png\n", path.display());
+        monitor.write_all(command.as_bytes()).map_err(fail)?;
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            thread::sleep(Duration::from_millis(500));
+            if std::fs::metadata(path).is_ok_and(|file| file.len() > 0) {
+                return Ok(());
+            }
+        }
+        Err("The machine didn't save a screenshot.".to_owned())
     }
 
     /// Turns the machine off, so that its disks are complete.

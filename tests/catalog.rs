@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use tuxsculpt::{
-    catalog::{Availability, Catalog, ExplainError, Source, Target, explain, option_paths},
+    catalog::{Availability, Catalog, ExplainError, Extra, Source, Target, explain, option_paths},
     config::system::{DistroName, Firmware},
 };
 
@@ -211,7 +211,25 @@ fn kernels_have_headers_where_drivers_are_compiled() {
             .filter(|(path, _)| path.starts_with("kernel."))
         {
             if entry.distros().contains(&distro) {
-                assert!(!entry.headers(distro).is_empty(), "{path} on {distro}");
+                assert!(
+                    !entry.extra(Extra::Headers, distro).is_empty(),
+                    "{path} on {distro}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ready_made_modules_are_for_kernels_in_the_catalog() {
+    let catalog = Catalog::get();
+    for (path, entry) in catalog.entries() {
+        for distro in DistroName::ALL {
+            for kernel in entry.prebuilt_kernels(distro) {
+                let known = catalog
+                    .entry(kernel)
+                    .map(|entry| entry.distros().contains(&distro));
+                assert_eq!(known, Some(true), "{path}: {kernel} on {distro}");
             }
         }
     }

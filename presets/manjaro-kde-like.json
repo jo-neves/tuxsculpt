@@ -1,0 +1,14 @@
+{
+  "distro": { "name": "arch" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto", "video_acceleration": true },
+  "audio": { "server": "pipewire" },
+  "hardware": { "bluetooth": true, "firmware_updates": true, "power": "power-profiles-daemon" },
+  "desktop": { "environments": ["kde"], "display_manager": "sddm" },
+  "shell": { "profile": "modern-zsh" },
+  "fonts": { "families": ["noto", "noto-emoji"] },
+  "package_management": { "aur_helper": "paru", "flatpak": true, "flathub": true },
+  "security": { "firewall": "firewalld" },
+  "apps": { "catalog": ["firefox", "vlc"], "custom": { "aur": ["octopi"] } }
+}

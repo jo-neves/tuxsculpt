@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::{
     config::{
-        hardware::NetworkManager,
+        hardware::{HybridGraphics, NetworkManager},
         security::Firewall,
         storage::{DiskScheme, Filesystem, UnlockMethod},
         system::{Bootloader, DistroName, Init},
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 39] = [
+const SUPPORTED: [&str; 55] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -40,12 +40,28 @@ const SUPPORTED: [&str; 39] = [
     "locale.language",
     "locale.timezone",
     "locale.console_keymap",
+    "locale.keyboard_layouts",
     "locale.ntp",
     "network.hostname",
     "network.manager",
     "network.dns",
     "hardware.firmware",
     "hardware.microcode",
+    "hardware.bluetooth",
+    "hardware.firmware_updates",
+    "hardware.guest_tools",
+    "hardware.power",
+    "graphics",
+    "audio",
+    "desktop",
+    "shell",
+    "fonts",
+    "themes",
+    "dotfiles",
+    "package_management.aur_helper",
+    "package_management.flatpak",
+    "package_management.flathub",
+    "package_management.parallel_downloads",
     "users",
     "apps.catalog",
     "apps.custom",
@@ -123,6 +139,10 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
     let security = config.security.as_ref();
     let firewall = security.and_then(|security| security.firewall);
     let ssh_port = security.and_then(|security| security.ssh.as_ref()?.port);
+    let hybrid = config
+        .graphics
+        .as_ref()
+        .and_then(|graphics| graphics.hybrid);
     let scheme = config.disk.as_ref().and_then(|disk| disk.scheme);
     let checks = [
         (
@@ -166,6 +186,11 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             ),
             "network.manager",
             "Only NetworkManager and systemd-networkd can be set up so far.",
+        ),
+        (
+            matches!(hybrid, None | Some(HybridGraphics::Offload)),
+            "graphics.hybrid",
+            "Only \"offload\" can be set up so far.",
         ),
         (
             firewall != Some(Firewall::Ufw),
@@ -217,6 +242,13 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
             texts(locale.and_then(|locale| locale.console_keymap.as_ref())),
         ),
         (
+            "locale.keyboard_layouts",
+            "_-",
+            locale
+                .and_then(|locale| locale.keyboard_layouts.clone())
+                .unwrap_or_default(),
+        ),
+        (
             "locale.timezone",
             "_/+-",
             texts(locale.and_then(|locale| locale.timezone.as_ref())),
@@ -261,11 +293,27 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
 
 fn is_supported(action: &Action) -> bool {
     match action {
-        Action::InstallPackages { manager, .. } => *manager == Manager::Native,
+        Action::InstallPackages { manager, .. } => {
+            matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
+        }
+        Action::AddRepo { repo, .. } => matches!(repo.as_str(), "flathub" | "multilib"),
+        // It needs its own installer.
+        Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
-                "locale" | "network" | "security" | "disk.swap"
+                "audio"
+                    | "desktop"
+                    | "disk.swap"
+                    | "fonts"
+                    | "graphics"
+                    | "hardware"
+                    | "locale"
+                    | "network"
+                    | "package_management"
+                    | "security"
+                    | "shell"
+                    | "themes"
             )
         }
         Action::Check
@@ -283,17 +331,15 @@ fn is_supported(action: &Action) -> bool {
         | Action::DisableServices { .. }
         | Action::CopyFile { .. }
         | Action::RunScript { .. }
+        | Action::ApplyDotfiles { .. }
         | Action::WriteState
         | Action::Unmount => true,
         Action::Shrink { .. }
         | Action::Raid { .. }
         | Action::CreateVolumes { .. }
-        | Action::AddRepo { .. }
         | Action::RunInstaller { .. }
         | Action::InstallRelease { .. }
-        | Action::CloneRepository { .. }
-        | Action::BuildKernel { .. }
-        | Action::ApplyDotfiles { .. } => false,
+        | Action::BuildKernel { .. } => false,
     }
 }
 
@@ -302,7 +348,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::exec::testing::{plan_for, resolved};
+    use crate::{
+        config::layers::{preset, preset_names},
+        exec::testing::{plan_for, resolved},
+    };
 
     fn paths(changes: &Value) -> Vec<String> {
         unsupported(&plan_for(changes), &resolved(changes))
@@ -359,10 +408,21 @@ mod tests {
                 "network.manager",
             ),
             (
-                json!({ "desktop": { "environments": ["kde"] } }),
-                "desktop.environments",
+                json!({ "hardware": { "fingerprint": true } }),
+                "hardware.fingerprint",
             ),
-            (json!({ "themes": { "theme": "catppuccin" } }), "themes"),
+            (
+                json!({ "graphics": { "hybrid": "dedicated" } }),
+                "graphics.hybrid",
+            ),
+            (
+                json!({ "locale": { "keyboard_layouts": ["us\"\nexec"] } }),
+                "locale.keyboard_layouts",
+            ),
+            (
+                json!({ "apps": { "git": { "user": "ana" } } }),
+                "apps.git.user",
+            ),
         ] {
             let found = paths(&changes);
             assert!(
@@ -373,9 +433,48 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_is_supported() {
+        let desktop = json!({
+            "locale": { "keyboard_layouts": ["pt", "us"] },
+            "graphics": {
+                "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }],
+                "hybrid": "offload",
+                "lib32": true,
+                "video_acceleration": true,
+            },
+            "audio": { "server": "pipewire", "pro_audio": true },
+            "hardware": { "bluetooth": true, "power": "tlp" },
+            "desktop": { "environments": ["kde", "hyprland"], "display_manager": "sddm" },
+            "shell": { "profile": "modern-zsh", "desktop_shell": "eww" },
+            "fonts": { "families": ["noto"], "rendering": { "hinting": "slight" } },
+            "themes": { "theme": "catppuccin", "flavor": "mocha" },
+            "dotfiles": { "repo": "https://example.com/dots", "user": "ana" },
+            "package_management": { "aur_helper": "paru", "flathub": true, "parallel_downloads": 8 },
+            "apps": { "catalog": ["lazyvim"], "custom": { "aur": ["yay-bin"], "flatpak": ["org.example.App"] } },
+        });
+        assert_eq!(paths(&desktop), [""; 0]);
+    }
+
+    #[test]
+    fn every_arch_preset_can_be_installed() {
+        for name in preset_names() {
+            let preset: Value = serde_json::from_str(preset(name).unwrap()).unwrap();
+            if preset["distro"]["name"] == "arch" {
+                assert_eq!(paths(&preset), [""; 0], "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn packages_from_elsewhere_are_refused() {
-        let changes = json!({ "apps": { "custom": { "aur": ["yay-bin"] } } });
-        assert_ne!(paths(&changes), [""; 0]);
+        for changes in [
+            json!({ "apps": { "custom": { "snap": ["x"] } } }),
+            json!({ "apps": { "catalog": ["claude-code"] } }),
+            json!({ "apps": { "catalog": ["lunarvim"] } }),
+            json!({ "desktop": { "file_managers": ["xplorer"] } }),
+        ] {
+            assert_ne!(paths(&changes), [""; 0], "{changes}");
+        }
     }
 
     #[test]

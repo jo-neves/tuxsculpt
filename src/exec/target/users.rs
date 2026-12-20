@@ -71,7 +71,7 @@ pub(in crate::exec) fn create(
         &folder,
     ];
     chroot.run("install", args)?;
-    chroot.write_as(name, &format!("{folder}/authorized_keys"), "0600", keys)
+    chroot.write_for_user(name, &format!("{folder}/authorized_keys"), "0600", keys)
 }
 
 /// Returns whether an interrupted install created the user already. Fails when the name belongs to
@@ -145,7 +145,7 @@ fn allow_admins(chroot: Chroot, tool: PrivilegeTool) -> Result<(), Failure> {
     }
 }
 
-fn shell_path(shell: LoginShell) -> &'static str {
+pub(super) fn shell_path(shell: LoginShell) -> &'static str {
     match shell {
         LoginShell::Bash => "/usr/bin/bash",
         LoginShell::Zsh => "/usr/bin/zsh",
@@ -231,8 +231,9 @@ mod tests {
         let keys = json!({ "ssh_keys": ["ssh-ed25519 AAAA ana", "ssh-ed25519 BBBB"] });
         let runner = new_user(&account(&keys), PrivilegeTool::Sudo, None);
         runner.find("install --directory --owner ana --group ana --mode 0700 -- /home/ana/.ssh");
-        let file =
-            runner.find("--owner ana --mode 0600 -- /dev/stdin /home/ana/.ssh/authorized_keys");
+        let file = runner.find(
+            "--owner ana --group ana --mode 0600 -- /dev/stdin /home/ana/.ssh/authorized_keys",
+        );
         assert!(file.has_input("ssh-ed25519 AAAA ana\nssh-ed25519 BBBB\n"));
     }
 

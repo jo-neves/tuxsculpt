@@ -2,7 +2,7 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> `apply` can only install Arch with systemd so far, without a desktop. It refuses everything else with `not_supported_yet`, before it changes anything.
+> `apply` can only install Arch with systemd so far, with or without a desktop. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 

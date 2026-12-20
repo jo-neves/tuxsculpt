@@ -44,6 +44,7 @@ pub fn validate(config: &Config, hardware: Option<&Hardware>, today: Date) -> Ve
     checker.graphics();
     checker.catalog_choices();
     checker.packages();
+    checker.theme();
     checker.users();
     checker.privacy();
     found.append(&mut checker.found);

@@ -1,0 +1,374 @@
+//! Desktops, sign-in screens, sound and fonts.
+
+use std::fmt::Write as _;
+
+use super::{home, palette::Palette, shell::bar_command, system::Chroot, theme::WALLPAPER};
+use crate::{
+    config::desktop::{
+        DesktopEnvironment, DisplayManager, FontHinting, FontRendering, SubpixelOrder,
+    },
+    exec::Failure,
+    resolve::Resolved,
+};
+
+const HYPRLAND: &str = include_str!("../../../assets/desktop/hyprland.lua");
+const HYPRLAND_DEFAULT: &str = "/usr/share/hypr/hyprland.lua";
+const SWAY: &str = include_str!("../../../assets/desktop/sway.conf");
+const NIRI_DEFAULT: &str = "/usr/share/doc/niri/default-config.kdl";
+const RIVER_DEFAULT: &str = "/usr/share/river-classic/example/init";
+const BSPWM_DEFAULTS: &str = "/usr/share/doc/bspwm/examples";
+const PASSWORD_PROMPT: &str = "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1";
+/// Members can use the sound card before other programs.
+const REALTIME_GROUP: &str = "realtime";
+
+/// Sets up the sign-in screen, and the window managers that can't be used without a config.
+pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let Some(desktop) = &resolved.config.desktop else {
+        return Ok(());
+    };
+    if desktop.display_manager == Some(DisplayManager::Greetd) {
+        configure_greetd(chroot)?;
+    }
+    let has_kde = desktop
+        .environments
+        .as_ref()
+        .is_some_and(|environments| environments.contains(&DesktopEnvironment::Kde));
+    if desktop.display_manager == Some(DisplayManager::Sddm) && has_kde {
+        // Otherwise it looks nothing like the desktop, although Plasma comes with a matching one.
+        let settings = "# Written by tuxsculpt.\n[Theme]\nCurrent=breeze\n";
+        chroot.write("/etc/sddm.conf.d/10-tuxsculpt.conf", "0644", settings)?;
+    }
+    for environment in desktop.environments.iter().flatten() {
+        match environment {
+            DesktopEnvironment::Hyprland => hyprland(chroot, resolved)?,
+            DesktopEnvironment::Sway => sway(chroot, resolved)?,
+            DesktopEnvironment::Niri => niri(chroot, resolved)?,
+            DesktopEnvironment::River => river(chroot, resolved)?,
+            DesktopEnvironment::Bspwm => bspwm(chroot, resolved)?,
+            // These work without a config.
+            DesktopEnvironment::Kde
+            | DesktopEnvironment::Gnome
+            | DesktopEnvironment::Xfce
+            | DesktopEnvironment::Lxqt
+            | DesktopEnvironment::Cinnamon
+            | DesktopEnvironment::Mate
+            | DesktopEnvironment::Budgie
+            | DesktopEnvironment::Cosmic
+            | DesktopEnvironment::I3 => {}
+        }
+    }
+    Ok(())
+}
+
+/// greetd has no sign-in screen of its own. This one lists the installed desktops.
+fn configure_greetd(chroot: Chroot) -> Result<(), Failure> {
+    let settings = "# Written by tuxsculpt.\n\
+        [terminal]\n\
+        vt = 1\n\n\
+        [default_session]\n\
+        command = \"tuigreet --time --asterisks --remember --remember-user-session\"\n\
+        user = \"greeter\"\n";
+    chroot.write("/etc/greetd/config.toml", "0644", settings)?;
+    // It remembers the last user here.
+    let args = ["--directory", "--owner", "greeter", "--group", "greeter"];
+    let folder = ["--mode", "0755", "--", "/var/cache/tuigreet"];
+    chroot
+        .run("install", args.into_iter().chain(folder))
+        .map(|_| ())
+}
+
+/// Returns the keyboard layouts as a list separated by commas.
+fn keyboard(resolved: &Resolved) -> String {
+    let locale = resolved.config.locale.as_ref();
+    let layouts = locale.and_then(|locale| locale.keyboard_layouts.as_ref());
+    layouts.map_or_else(|| "us".to_owned(), |layouts| layouts.join(","))
+}
+
+/// Returns the programs that window managers start: the one that asks for the administrator's
+/// password, the wallpaper and the bar.
+fn startup(resolved: &Resolved) -> Vec<String> {
+    let wallpaper = resolved
+        .config
+        .themes
+        .as_ref()
+        .map(|_| format!("swaybg --mode fill --image {WALLPAPER}"));
+    let bar = bar_command(resolved).map(str::to_owned);
+    [PASSWORD_PROMPT.to_owned()]
+        .into_iter()
+        .chain(wallpaper)
+        .chain(bar)
+        .collect()
+}
+
+/// Adds settings to the config that Hyprland comes with, because it has every key binding.
+fn hyprland(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let default = chroot.run("cat", ["--", HYPRLAND_DEFAULT])?;
+    let commands: Vec<_> = startup(resolved)
+        .iter()
+        .map(|command| format!("\"{command}\""))
+        .collect();
+    let values = [
+        ("keyboard", keyboard(resolved)),
+        ("startup", commands.join(", ")),
+    ];
+    let values = values.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let added = Palette::of(resolved.config.themes.as_ref()).fill_in(HYPRLAND, &values);
+    for home in home::homes(chroot, resolved) {
+        home.write(".config/hypr/hyprland.lua", format!("{default}{added}"))?;
+    }
+    Ok(())
+}
+
+/// Sway's own config reads this folder.
+fn sway(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let palette = Palette::of(resolved.config.themes.as_ref());
+    let mut settings = palette.fill_in(SWAY, &[("keyboard", &keyboard(resolved))]);
+    for command in startup(resolved) {
+        let _ = writeln!(settings, "exec {command}");
+    }
+    if bar_command(resolved).is_some() {
+        settings.push_str("bar bar-0 mode invisible\n");
+    }
+    chroot.write("/etc/sway/config.d/60-tuxsculpt.conf", "0644", settings)
+}
+
+/// niri's own config already starts Waybar.
+fn niri(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    const BAR: &str = "spawn-at-startup \"waybar\"\n";
+    let default = chroot.run("cat", ["--", NIRI_DEFAULT])?;
+    let commands = startup(resolved)
+        .iter()
+        .fold(String::new(), |mut lines, command| {
+            let words: Vec<_> = command
+                .split(' ')
+                .map(|word| format!("\"{word}\""))
+                .collect();
+            let _ = writeln!(lines, "spawn-at-startup {}", words.join(" "));
+            lines
+        });
+    // Without that line, the programs still have to start.
+    let started = if default.contains(BAR) {
+        default.replacen(BAR, &commands, 1)
+    } else {
+        format!("{default}\n{commands}")
+    };
+    let settings = started.replacen(
+        "xkb {\n",
+        &format!("xkb {{\n            layout \"{}\"\n", keyboard(resolved)),
+        1,
+    );
+    for home in home::homes(chroot, resolved) {
+        home.write(".config/niri/config.kdl", settings.as_str())?;
+    }
+    Ok(())
+}
+
+/// Adds the keyboard and the programs to river's example config.
+fn river(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let default = chroot.run("cat", ["--", RIVER_DEFAULT])?;
+    let mut settings = format!(
+        "{default}\n# Added by tuxsculpt.\nriverctl keyboard-layout '{}'\n",
+        keyboard(resolved)
+    );
+    for command in startup(resolved) {
+        let _ = writeln!(settings, "riverctl spawn '{command}'");
+    }
+    for home in home::homes(chroot, resolved) {
+        home.write(".config/river/init", settings.as_str())?;
+        home.run("chmod", &["0755", "--", ".config/river/init"])?;
+    }
+    Ok(())
+}
+
+/// Copies bspwm's example configs, which it can't be used without.
+fn bspwm(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let read = |name: &str| chroot.run("cat", ["--", &format!("{BSPWM_DEFAULTS}/{name}")]);
+    let manager = read("bspwmrc")?;
+    // It uses a terminal that isn't installed.
+    let keys = read("sxhkdrc")?.replace("urxvt", "alacritty");
+    for home in home::homes(chroot, resolved) {
+        home.write(".config/bspwm/bspwmrc", manager.as_str())?;
+        home.run("chmod", &["0755", "--", ".config/bspwm/bspwmrc"])?;
+        home.write(".config/sxhkd/sxhkdrc", keys.as_str())?;
+    }
+    Ok(())
+}
+
+/// The sound servers start by themselves. Only low-latency sound needs more.
+pub(in crate::exec) fn configure_audio(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let audio = resolved.config.audio.as_ref();
+    if audio.is_none_or(|audio| audio.pro_audio != Some(true)) {
+        return Ok(());
+    }
+    for account in home::accounts(resolved) {
+        let args = ["--append", "--groups", REALTIME_GROUP, "--"];
+        chroot.run("usermod", args.into_iter().chain([account.name.as_str()]))?;
+    }
+    Ok(())
+}
+
+/// Sets how text is drawn, for every app that uses fontconfig.
+pub(in crate::exec) fn configure_fonts(
+    chroot: Chroot,
+    rendering: &FontRendering,
+) -> Result<(), Failure> {
+    let hinting = rendering.hinting.map(|hinting| match hinting {
+        FontHinting::None => "hintnone",
+        FontHinting::Slight => "hintslight",
+        FontHinting::Medium => "hintmedium",
+        FontHinting::Full => "hintfull",
+    });
+    let subpixel = rendering.subpixel.map(|order| match order {
+        SubpixelOrder::None => "none",
+        SubpixelOrder::Rgb => "rgb",
+        SubpixelOrder::Bgr => "bgr",
+        SubpixelOrder::Vrgb => "vrgb",
+        SubpixelOrder::Vbgr => "vbgr",
+    });
+    let options = [
+        (
+            "antialias",
+            "bool",
+            rendering
+                .antialiasing
+                .map(|on| if on { "true" } else { "false" }),
+        ),
+        ("hintstyle", "const", hinting),
+        ("rgba", "const", subpixel),
+    ];
+    let mut edits = String::new();
+    for (name, kind, value) in options {
+        let Some(value) = value else {
+            continue;
+        };
+        let _ = writeln!(
+            edits,
+            "    <edit name=\"{name}\" mode=\"assign\"><{kind}>{value}</{kind}></edit>"
+        );
+    }
+    let settings = format!(
+        "<?xml version=\"1.0\"?>\n\
+         <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+         <!-- Written by tuxsculpt. -->\n\
+         <fontconfig>\n  <match target=\"font\">\n{edits}  </match>\n</fontconfig>\n"
+    );
+    chroot.write("/etc/fonts/local.conf", "0644", settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::exec::testing::{Recorder, resolved};
+
+    fn run(runner: Recorder, changes: &Value) -> Recorder {
+        configure(Chroot { runner: &runner }, &resolved(changes)).unwrap();
+        runner
+    }
+
+    #[test]
+    fn hyprland_keeps_its_key_bindings() {
+        let runner = Recorder::default().answer(HYPRLAND_DEFAULT, "hl.bind(1)\n");
+        let runner = run(
+            runner,
+            &json!({
+                "desktop": { "environments": ["hyprland"] },
+                "locale": { "keyboard_layouts": ["pt", "us"] },
+                "shell": { "desktop_shell": "waybar" },
+                "themes": { "theme": "nord" },
+            }),
+        );
+        let settings = runner.find("/home/ana/.config/hypr/hyprland.lua");
+        for expected in [
+            "hl.bind(1)\n",
+            "kb_layout = \"pt,us\"",
+            "\"waybar\"",
+            "swaybg",
+            "rgb(88c0d0)",
+        ] {
+            assert!(settings.has_input(expected), "{expected}");
+        }
+        assert!(!settings.has_input("{{"));
+    }
+
+    #[test]
+    fn sway_only_replaces_its_bar_with_another() {
+        let sway = json!({ "desktop": { "environments": ["sway"] } });
+        let settings = run(Recorder::default(), &sway).find("60-tuxsculpt.conf");
+        assert!(!settings.has_input("invisible") && !settings.has_input("{{"));
+        let mut with_bar = sway;
+        json_patch::merge(
+            &mut with_bar,
+            &json!({ "shell": { "desktop_shell": "waybar" } }),
+        );
+        let settings = run(Recorder::default(), &with_bar).find("60-tuxsculpt.conf");
+        assert!(settings.has_input("exec waybar\nbar bar-0 mode invisible\n"));
+    }
+
+    #[test]
+    fn niri_starts_the_chosen_bar() {
+        let default = "input {\n    keyboard {\n        xkb {\n        }\n    }\n}\nspawn-at-startup \"waybar\"\n";
+        let with = |changes: Value| {
+            let mut config = json!({ "desktop": { "environments": ["niri"] } });
+            json_patch::merge(&mut config, &changes);
+            run(Recorder::default().answer(NIRI_DEFAULT, default), &config)
+                .find(".config/niri/config.kdl")
+        };
+        assert!(!with(json!({})).has_input("waybar"));
+        let chosen = with(json!({ "shell": { "desktop_shell": "eww" } }));
+        assert!(chosen.has_input("spawn-at-startup \"eww\" \"open\" \"bar\"\n"));
+        assert!(chosen.has_input("layout \"us\""));
+    }
+
+    #[test]
+    fn niri_starts_programs_without_a_bar_line_to_replace() {
+        let niri = json!({ "desktop": { "environments": ["niri"] } });
+        let runner = Recorder::default().answer(NIRI_DEFAULT, "input {\n}\n");
+        let settings = run(runner, &niri).find(".config/niri/config.kdl");
+        assert!(settings.has_input("polkit-gnome-authentication-agent-1\"\n"));
+    }
+
+    #[test]
+    fn greetd_gets_a_sign_in_screen() {
+        let greetd =
+            json!({ "desktop": { "environments": ["sway"], "display_manager": "greetd" } });
+        let runner = run(Recorder::default(), &greetd);
+        assert!(
+            runner
+                .find("/etc/greetd/config.toml")
+                .has_input("command = \"tuigreet")
+        );
+    }
+
+    #[test]
+    fn only_plasma_changes_the_look_of_sddm() {
+        let with = |environment| {
+            let desktop = json!({ "environments": [environment], "display_manager": "sddm" });
+            run(Recorder::default(), &json!({ "desktop": desktop }))
+        };
+        let settings = with("kde").find("/etc/sddm.conf.d/10-tuxsculpt.conf");
+        assert!(settings.has_input("Current=breeze"));
+        assert!(!with("lxqt").lines().concat().contains("sddm.conf.d"));
+    }
+
+    #[test]
+    fn low_latency_sound_is_for_every_user() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({ "audio": { "server": "pipewire", "pro_audio": true } }));
+        configure_audio(Chroot { runner: &runner }, &resolved).unwrap();
+        runner.find("usermod --append --groups realtime -- ana");
+    }
+
+    #[test]
+    fn only_chosen_font_settings_are_written() {
+        let runner = Recorder::default();
+        let rendering =
+            serde_json::from_value(json!({ "hinting": "slight", "antialiasing": true })).unwrap();
+        configure_fonts(Chroot { runner: &runner }, &rendering).unwrap();
+        let settings = runner.find("/etc/fonts/local.conf");
+        assert!(settings.has_input("<const>hintslight</const>"));
+        assert!(settings.has_input("<bool>true</bool>"));
+        assert!(!settings.has_input("rgba"));
+    }
+}

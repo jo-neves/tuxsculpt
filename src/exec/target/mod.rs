@@ -1,16 +1,24 @@
 //! Turns each step of a plan into work on the new system.
 
 pub(super) mod boot;
+mod desktop;
+mod dotfiles;
+mod graphics;
+mod home;
+mod packages;
+mod palette;
+mod shell;
 pub(super) mod storage;
 pub(super) mod system;
+mod theme;
 pub(super) mod users;
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, path::Path};
 
 use jiff::Timestamp;
 use serde_json::json;
 
-use self::{boot::Startup, storage::Storage, system::Chroot};
+use self::{boot::Startup, dotfiles::Dotfiles, storage::Storage, system::Chroot};
 use super::{
     Failure,
     command::Runner,
@@ -21,7 +29,7 @@ use super::{
 use crate::{
     catalog::CATALOG_VERSION,
     config::{security::PrivilegeTool, storage::Filesystem},
-    plan::{Action, Plan, Step},
+    plan::{Action, Manager, Plan, Step},
     resolve::Resolved,
 };
 
@@ -35,6 +43,8 @@ const SCRIPT: &str = "/var/lib/tuxsculpt/script";
 pub(in crate::exec) struct Installer<'a> {
     resolved: &'a Resolved,
     plan_id: &'a str,
+    /// The names of the packages in the plan.
+    packages: BTreeSet<&'a str>,
     secrets: &'a Secrets,
     chroot: Chroot<'a>,
     storage: Storage<'a>,
@@ -53,6 +63,7 @@ impl<'a> Installer<'a> {
         Self {
             resolved,
             plan_id: &plan.plan_id,
+            packages: package_names(plan),
             secrets,
             chroot: Chroot { runner },
             storage: Storage::new(runner, resolved, plan, passphrase),
@@ -103,7 +114,17 @@ impl<'a> Installer<'a> {
                 let fstab = self.storage.fstab()? + &system::swap_file_entry(swap);
                 system::bootstrap(chroot, self.resolved, &fstab, &self.storage.crypttab())
             }
-            Action::InstallPackages { packages, .. } => system::install_packages(chroot, packages),
+            Action::AddRepo { repo, .. } => packages::add_repo(chroot, repo),
+            Action::InstallPackages { manager, packages } => match manager {
+                Manager::Aur => {
+                    let options = config.package_management.as_ref();
+                    let helper = options.and_then(|options| options.aur_helper);
+                    packages::install_from_aur(chroot, packages, helper)
+                }
+                Manager::Flatpak => packages::install_flatpaks(chroot, packages),
+                // The other managers are refused before the first step.
+                _ => system::install_packages(chroot, packages),
+            },
             Action::Configure { section, .. } => self.configure(section),
             Action::InstallBootloader { .. } => self.install_bootloader(),
             Action::CreateUser { name, .. } => self.create_user(name),
@@ -130,9 +151,30 @@ impl<'a> Installer<'a> {
                 let (contents, _) = read(path)?;
                 chroot.write(SCRIPT, "0700", contents)?;
                 let result = chroot.run(SCRIPT, []);
-                chroot.run("rm", ["--force", "--", SCRIPT])?;
+                // Also when the install is cancelled, because the script may hold secrets.
+                let remove = Chroot::command("rm", ["--force", "--", SCRIPT]);
+                chroot.runner.run(&remove.must_finish())?;
                 result.map(|_| ())
             }
+            Action::CloneRepository { url } => {
+                dotfiles::install_neovim_setup(chroot, self.resolved, url)
+            }
+            Action::ApplyDotfiles {
+                repo,
+                reference,
+                method,
+                packages,
+                user,
+            } => dotfiles::apply(
+                chroot,
+                &Dotfiles {
+                    user,
+                    repo,
+                    reference: reference.as_deref(),
+                    method: *method,
+                    packages,
+                },
+            ),
             Action::WriteState => self.write_state(),
             // Refused before the first step.
             _ => Err(Failure::problem(
@@ -169,6 +211,25 @@ impl<'a> Installer<'a> {
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
                 system::configure_security(chroot, security)
             }),
+            "package_management" => config
+                .package_management
+                .as_ref()
+                .map_or(Ok(()), |options| packages::configure(chroot, options)),
+            "graphics" => graphics::configure(chroot, self.resolved),
+            // Its packages and services are all it needs.
+            "hardware" => Ok(()),
+            "audio" => desktop::configure_audio(chroot, self.resolved),
+            "desktop" => desktop::configure(chroot, self.resolved),
+            "shell" => shell::configure(chroot, self.resolved),
+            "fonts" => {
+                let fonts = config.fonts.as_ref();
+                fonts
+                    .and_then(|fonts| fonts.rendering.as_ref())
+                    .map_or(Ok(()), |rendering| {
+                        desktop::configure_fonts(chroot, rendering)
+                    })
+            }
+            "themes" => theme::configure(chroot, self.resolved, &self.packages),
             "disk.swap" => {
                 let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
                 let is_btrfs = self.resolved.filesystem == Filesystem::Btrfs;
@@ -242,6 +303,14 @@ impl<'a> Installer<'a> {
         }
         Ok(())
     }
+}
+
+fn package_names(plan: &Plan) -> BTreeSet<&str> {
+    let names = plan.steps.iter().filter_map(|step| match &step.action {
+        Action::InstallPackages { packages, .. } => Some(packages),
+        _ => None,
+    });
+    names.flatten().map(String::as_str).collect()
 }
 
 /// Returns a file's contents and its permissions, such as `0644`.

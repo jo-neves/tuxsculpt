@@ -1,0 +1,27 @@
+// Written by tuxsculpt. Change anything you like.
+{
+    "layer": "top",
+    "height": 32,
+    "spacing": 12,
+    "modules-left": ["hyprland/workspaces", "sway/workspaces", "sway/mode", "niri/workspaces", "river/tags"],
+    "modules-center": ["clock"],
+    "modules-right": ["tray", "pulseaudio", "network", "battery"],
+    "clock": {
+        "format": "{:%a %d %b  %H:%M}",
+        "tooltip-format": "<tt>{calendar}</tt>"
+    },
+    "pulseaudio": {
+        "format": "Volume {volume}%",
+        "format-muted": "Muted"
+    },
+    "network": {
+        "format-wifi": "{essid}",
+        "format-ethernet": "Wired",
+        "format-disconnected": "Offline"
+    },
+    "battery": {
+        "format": "Battery {capacity}%",
+        "format-charging": "Charging {capacity}%",
+        "states": { "critical": 15 }
+    }
+}

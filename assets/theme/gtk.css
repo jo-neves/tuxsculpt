@@ -1,0 +1,22 @@
+/* Written by tuxsculpt. Change anything you like. */
+@define-color accent_color {{accent}};
+@define-color accent_bg_color {{accent}};
+@define-color accent_fg_color {{background}};
+@define-color window_bg_color {{background}};
+@define-color window_fg_color {{text}};
+@define-color view_bg_color {{background}};
+@define-color view_fg_color {{text}};
+@define-color headerbar_bg_color {{panel}};
+@define-color headerbar_fg_color {{text}};
+@define-color sidebar_bg_color {{panel}};
+@define-color sidebar_fg_color {{text}};
+@define-color card_bg_color {{surface}};
+@define-color card_fg_color {{text}};
+@define-color dialog_bg_color {{background}};
+@define-color dialog_fg_color {{text}};
+@define-color popover_bg_color {{surface}};
+@define-color popover_fg_color {{text}};
+@define-color destructive_color {{red}};
+@define-color success_color {{green}};
+@define-color warning_color {{yellow}};
+@define-color error_color {{red}};

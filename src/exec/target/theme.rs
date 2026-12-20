@@ -1,0 +1,237 @@
+//! Applies one theme to the desktop, terminals, the editor and the wallpaper.
+
+use std::collections::BTreeSet;
+
+use super::{home, home::Home, palette::Palette, system::Chroot};
+use crate::{config::desktop::DesktopEnvironment, exec::Failure, resolve::Resolved};
+
+pub(super) const WALLPAPER: &str = "/usr/share/backgrounds/tuxsculpt.svg";
+
+const WALLPAPER_IMAGE: &str = include_str!("../../../assets/theme/wallpaper.svg");
+const GTK_COLORS: &str = include_str!("../../../assets/theme/gtk.css");
+const GTK_SETTINGS: &str = include_str!("../../../assets/theme/gtk-settings.ini");
+const DCONF: &str = include_str!("../../../assets/theme/dconf.ini");
+const XFCE: &str = include_str!("../../../assets/theme/xsettings.xml");
+const KDE: &str = include_str!("../../../assets/theme/kde.colors");
+const KONSOLE: &str = include_str!("../../../assets/theme/konsole.colorscheme");
+const QT: &str = include_str!("../../../assets/theme/qt6ct.conf");
+const QT_COLORS: &str = include_str!("../../../assets/theme/qt6ct-colors.conf");
+
+/// Apps that read their colors from a file in the home folder, by package name.
+const APPS: [(&str, &str, &str); 6] = [
+    (
+        "alacritty",
+        ".config/alacritty/alacritty.toml",
+        include_str!("../../../assets/theme/alacritty.toml"),
+    ),
+    (
+        "foot",
+        ".config/foot/foot.ini",
+        include_str!("../../../assets/theme/foot.ini"),
+    ),
+    (
+        "ghostty",
+        ".config/ghostty/config",
+        include_str!("../../../assets/theme/ghostty.conf"),
+    ),
+    (
+        "kitty",
+        ".config/kitty/kitty.conf",
+        include_str!("../../../assets/theme/kitty.conf"),
+    ),
+    (
+        "wezterm",
+        ".config/wezterm/wezterm.lua",
+        include_str!("../../../assets/theme/wezterm.lua"),
+    ),
+    (
+        // Outside ~/.config/nvim, which may hold a Neovim distribution or the user's own files.
+        "neovim",
+        ".local/share/nvim/site/plugin/tuxsculpt.lua",
+        include_str!("../../../assets/theme/neovim.lua"),
+    ),
+];
+
+/// Applies the theme for every user. `installed` has the names of the installed packages.
+pub(in crate::exec) fn configure(
+    chroot: Chroot,
+    resolved: &Resolved,
+    installed: &BTreeSet<&str>,
+) -> Result<(), Failure> {
+    let palette = Palette::of(resolved.config.themes.as_ref());
+    let is_dark = palette.is_dark();
+    let (gtk, scheme, kind) = if is_dark {
+        ("adw-gtk3-dark", "prefer-dark", "dark")
+    } else {
+        ("adw-gtk3", "default", "light")
+    };
+    let fill_in = |template: &str, home: &str| {
+        let values = [
+            ("gtk", gtk),
+            ("scheme", scheme),
+            ("background_kind", kind),
+            ("dark", if is_dark { "true" } else { "false" }),
+            ("wallpaper", WALLPAPER),
+            ("home", home),
+        ];
+        palette.fill_in(template, &values)
+    };
+    let desktop = resolved.config.desktop.as_ref();
+    let environments = desktop
+        .and_then(|desktop| desktop.environments.as_deref())
+        .unwrap_or_default();
+    let has = |environment| environments.contains(&environment);
+
+    if !environments.is_empty() {
+        chroot.write(WALLPAPER, "0644", fill_in(WALLPAPER_IMAGE, ""))?;
+        system_defaults(chroot, &fill_in(DCONF, ""))?;
+        // KDE and LXQt set the colors of Qt apps themselves.
+        if !has(DesktopEnvironment::Kde) && !has(DesktopEnvironment::Lxqt) {
+            let settings = "# Written by tuxsculpt.\nQT_QPA_PLATFORMTHEME=qt6ct\n";
+            chroot.write("/etc/environment", "0644", settings)?;
+        }
+    }
+    for home in home::homes(chroot, resolved) {
+        let folder = home.path();
+        let write = |path: &str, template: &str| home.write(path, fill_in(template, &folder));
+        for (package, path, template) in APPS {
+            if installed.contains(package) {
+                write(path, template)?;
+            }
+        }
+        if environments.is_empty() {
+            continue;
+        }
+        for version in ["3.0", "4.0"] {
+            write(&format!(".config/gtk-{version}/gtk.css"), GTK_COLORS)?;
+            write(&format!(".config/gtk-{version}/settings.ini"), GTK_SETTINGS)?;
+        }
+        write(".config/qt6ct/qt6ct.conf", QT)?;
+        write(".config/qt6ct/colors/tuxsculpt.conf", QT_COLORS)?;
+        if has(DesktopEnvironment::Xfce) {
+            let folder = ".config/xfce4/xfconf/xfce-perchannel-xml";
+            write(&format!("{folder}/xsettings.xml"), XFCE)?;
+        }
+        if has(DesktopEnvironment::Kde) {
+            kde(home, &fill_in(KDE, &folder), &fill_in(KONSOLE, &folder))?;
+        }
+    }
+    Ok(())
+}
+
+/// Sets the defaults of GNOME, and of desktops that keep their settings in the same place.
+fn system_defaults(chroot: Chroot, settings: &str) -> Result<(), Failure> {
+    let profile = "user-db:user\nsystem-db:local\n";
+    chroot.write("/etc/dconf/profile/user", "0644", profile)?;
+    chroot.write("/etc/dconf/db/local.d/10-tuxsculpt", "0644", settings)?;
+    chroot.run("dconf", ["update"]).map(|_| ())
+}
+
+/// Writes Plasma's colors, and applies them and the wallpaper at the first start.
+fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
+    const START: &str = ".config/autostart/tuxsculpt-theme.desktop";
+    const PROFILE: &str =
+        "[Appearance]\nColorScheme=Tuxsculpt\n\n[General]\nName=Tuxsculpt\nParent=FALLBACK/\n";
+    home.write(".local/share/color-schemes/Tuxsculpt.colors", colors)?;
+    home.write(
+        ".local/share/konsole/Tuxsculpt.colorscheme",
+        terminal_colors,
+    )?;
+    home.write(".local/share/konsole/Tuxsculpt.profile", PROFILE)?;
+    let default = "[Desktop Entry]\nDefaultProfile=Tuxsculpt.profile\n";
+    home.write(".config/konsolerc", default)?;
+    // Plasma can only change its wallpaper while it runs, so this does it once, at the first start.
+    // The colors have to be set the same way: Plasma forgets them if they're only in its file.
+    let file = format!("{}/{START}", home.path());
+    let start = format!(
+        "[Desktop Entry]\nType=Application\nName=Apply the theme\nOnlyShowIn=KDE;\n\
+         Exec=sh -c \"plasma-apply-colorscheme Tuxsculpt && \
+         plasma-apply-wallpaperimage {WALLPAPER} && rm -- {file}\"\n"
+    );
+    home.write(START, start)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{super::palette::tests::every_theme, *};
+    use crate::exec::testing::{Recorder, resolved};
+
+    fn run(changes: &Value, installed: &[&str]) -> Recorder {
+        let runner = Recorder::default();
+        let installed = installed.iter().copied().collect();
+        configure(Chroot { runner: &runner }, &resolved(changes), &installed).unwrap();
+        runner
+    }
+
+    #[test]
+    fn every_theme_fills_in_every_file() {
+        let packages = APPS.map(|(package, _, _)| package);
+        for themes in every_theme() {
+            let config = json!({
+                "themes": themes,
+                "desktop": { "environments": ["kde", "gnome", "xfce"] },
+            });
+            let runner = run(&config, &packages);
+            for command in runner.commands.borrow().iter() {
+                assert!(!command.has_input("{{"), "{themes:?}: {command}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_installed_apps_get_files() {
+        let server = json!({ "themes": { "theme": "nord" } });
+        let lines = run(&server, &["neovim"]).lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with("plugin/tuxsculpt.lua"))
+        );
+        for other in ["kitty", "gtk", "dconf", "kdeglobals", "backgrounds"] {
+            assert!(!lines.concat().contains(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn light_themes_are_not_dark() {
+        let latte = json!({
+            "themes": { "theme": "catppuccin", "flavor": "latte" },
+            "desktop": { "environments": ["gnome"] },
+        });
+        let runner = run(&latte, &[]);
+        assert!(
+            runner
+                .find("gtk-3.0/settings.ini")
+                .has_input("gtk-theme-name=adw-gtk3\n")
+        );
+        assert!(
+            runner
+                .find("local.d/10-tuxsculpt")
+                .has_input("color-scheme='default'")
+        );
+    }
+
+    #[test]
+    fn plasma_applies_its_colors_itself() {
+        let kde = json!({ "themes": { "theme": "nord" }, "desktop": { "environments": ["kde"] } });
+        let runner = run(&kde, &[]);
+        let start = runner.find("autostart/tuxsculpt-theme.desktop");
+        assert!(start.has_input("plasma-apply-colorscheme Tuxsculpt && plasma-apply-wallpaper"));
+        assert!(!runner.lines().concat().contains("kdeglobals"));
+    }
+
+    #[test]
+    fn kde_sets_the_colors_of_qt_apps_itself() {
+        let with = |environment| {
+            let config = json!({ "themes": { "theme": "nord" }, "desktop": { "environments": [environment] } });
+            run(&config, &[])
+                .lines()
+                .concat()
+                .contains("/etc/environment")
+        };
+        assert!(!with("kde"));
+        assert!(with("hyprland"));
+    }
+}

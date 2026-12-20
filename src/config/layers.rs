@@ -14,12 +14,20 @@ use sha2::{Digest, Sha256};
 use super::{Config, Extends, text::CatalogId};
 use crate::diagnostic::Diagnostic;
 
-const PRESETS: [(&str, &str); 2] = [
+const PRESETS: [(&str, &str); 4] = [
     (
         "endeavouros-like",
         include_str!("../../presets/endeavouros-like.json"),
     ),
     ("fedora-kde", include_str!("../../presets/fedora-kde.json")),
+    (
+        "manjaro-kde-like",
+        include_str!("../../presets/manjaro-kde-like.json"),
+    ),
+    (
+        "omarchy-like",
+        include_str!("../../presets/omarchy-like.json"),
+    ),
 ];
 
 /// Fields that hold the path of a file on this computer. `*` stands for every item in a list.

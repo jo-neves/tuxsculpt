@@ -129,10 +129,36 @@ pub struct Entry {
     /// What to install instead on BIOS computers.
     #[serde(default)]
     install_bios: PerDistro<Vec<String>>,
+    /// For drivers: what to install instead on kernels that the distro has a compiled module for,
+    /// by the kernel's path.
+    #[serde(default)]
+    prebuilt: PerDistro<BTreeMap<String, Vec<String>>>,
     #[serde(default)]
     services: PerDistro<Vec<String>>,
     #[serde(default)]
     headers: PerDistro<Vec<String>>,
+    /// For graphics drivers: what `graphics.video_acceleration` adds.
+    #[serde(default)]
+    video_acceleration: PerDistro<Vec<String>>,
+    /// For graphics drivers: what `graphics.lib32` adds.
+    #[serde(default)]
+    lib32: PerDistro<Vec<String>>,
+    /// For graphics drivers: what setting `graphics.hybrid` to `offload` adds.
+    #[serde(default)]
+    offload: PerDistro<Vec<String>>,
+}
+
+/// What an entry adds only when another option asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extra {
+    /// For kernels: what drivers need to compile a module for it.
+    Headers,
+    /// For graphics drivers: playing and recording video on the GPU.
+    VideoAcceleration,
+    /// For graphics drivers: 32-bit libraries.
+    Lib32,
+    /// For graphics drivers: running only chosen apps on the second GPU.
+    Offload,
 }
 
 impl Entry {
@@ -172,15 +198,37 @@ impl Entry {
             .collect()
     }
 
-    /// For kernels: returns what drivers need to compile a module for it.
+    /// Returns what to add for an option that isn't always wanted.
     #[must_use]
-    pub fn headers(&self, distro: DistroName) -> Vec<Source> {
-        self.headers
+    pub fn extra(&self, extra: Extra, distro: DistroName) -> Vec<Source> {
+        let sources = match extra {
+            Extra::Headers => &self.headers,
+            Extra::VideoAcceleration => &self.video_acceleration,
+            Extra::Lib32 => &self.lib32,
+            Extra::Offload => &self.offload,
+        };
+        sources
             .for_distro(distro)
             .into_iter()
             .flatten()
             .map(|source| Source::parse(source))
             .collect()
+    }
+
+    /// Returns the paths of the kernels that the distro has a compiled module for.
+    pub fn prebuilt_kernels(&self, distro: DistroName) -> impl Iterator<Item = &str> {
+        let kernels = self.prebuilt.for_distro(distro);
+        kernels.into_iter().flatten().map(|(path, _)| path.as_str())
+    }
+
+    /// Returns what to install so that nothing has to be compiled for `kernels`, or `None` if one
+    /// of them has no compiled module.
+    #[must_use]
+    pub fn prebuilt(&self, distro: DistroName, kernels: &[&str]) -> Option<Vec<Source>> {
+        let prebuilt = self.prebuilt.for_distro(distro)?;
+        let sources: Option<Vec<_>> = kernels.iter().map(|&path| prebuilt.get(path)).collect();
+        let sources = sources?.into_iter().flatten();
+        Some(sources.map(|source| Source::parse(source)).collect())
     }
 
     /// Returns the services to turn on.

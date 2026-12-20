@@ -1,12 +1,6 @@
 //! The programs an install runs, and how to get the missing ones.
 
-use std::{
-    collections::BTreeSet,
-    env,
-    ffi::{OsStr, OsString},
-    fs,
-    path::PathBuf,
-};
+use std::{collections::BTreeSet, env, ffi::OsStr, fs};
 
 use super::{
     Failure,
@@ -61,27 +55,6 @@ const BTRFS: [Tool; 2] = [
 ];
 const XFS: Tool = tool("mkfs.xfs", ["xfsprogs"; 4]);
 const F2FS: Tool = tool("mkfs.f2fs", ["f2fs-tools"; 4]);
-
-/// Where programs for administrators are. Some distros leave these out of a normal user's `PATH`.
-const ADMIN_FOLDERS: [&str; 3] = ["/usr/local/sbin", "/usr/sbin", "/sbin"];
-
-/// Returns where to look for programs: the folders in `PATH`, and those for administrators.
-pub(super) fn search_path() -> OsString {
-    with_admin_folders(&env::var_os("PATH").unwrap_or_default())
-}
-
-fn with_admin_folders(path: &OsStr) -> OsString {
-    let mut folders: Vec<_> = env::split_paths(path)
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .collect();
-    for folder in ADMIN_FOLDERS.map(PathBuf::from) {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    // These folders came from a list like this one, so none contains the separator.
-    env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
-}
 
 /// Returns every program that installing this config runs on this computer.
 pub(super) fn required(resolved: &Resolved) -> Vec<&'static Tool> {
@@ -209,18 +182,6 @@ mod tests {
 
     fn names(tools: &[&Tool]) -> Vec<&'static str> {
         tools.iter().map(|tool| tool.program).collect()
-    }
-
-    #[test]
-    fn programs_for_administrators_are_found_without_them_in_path() {
-        assert_eq!(
-            with_admin_folders(OsStr::new("/usr/bin:/usr/sbin")),
-            "/usr/bin:/usr/sbin:/usr/local/sbin:/sbin"
-        );
-        assert_eq!(
-            with_admin_folders(OsStr::new("")),
-            "/usr/local/sbin:/usr/sbin:/sbin"
-        );
     }
 
     #[test]

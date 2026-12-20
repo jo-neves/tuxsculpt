@@ -1,0 +1,15 @@
+{
+  "distro": { "name": "arch" },
+  "disk": { "scheme": "auto", "filesystem": "btrfs", "swap": { "type": "zram" } },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto", "video_acceleration": true },
+  "audio": { "server": "pipewire" },
+  "hardware": { "bluetooth": true, "power": "power-profiles-daemon" },
+  "desktop": { "environments": ["hyprland"], "display_manager": "greetd", "file_managers": ["nautilus"] },
+  "shell": { "profile": "modern-zsh", "desktop_shell": "waybar" },
+  "themes": { "theme": "tokyo-night" },
+  "fonts": { "families": ["noto", "noto-emoji", "jetbrains-mono-nerd"] },
+  "package_management": { "aur_helper": "yay" },
+  "security": { "firewall": "nftables" },
+  "apps": { "catalog": ["chromium", "lazyvim", "lazygit", "btop"] }
+}

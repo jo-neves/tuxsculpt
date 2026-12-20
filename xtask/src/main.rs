@@ -1,5 +1,6 @@
 //! Development tasks. Run them with `cargo xtask <task>`.
 
+mod desktops;
 mod e2e;
 mod vm;
 
@@ -13,7 +14,8 @@ const USAGE: &str = "Usage:
   cargo xtask schema          Write schema/tuxsculpt.schema.json
   cargo xtask schema --check  Check that the file is up to date
   cargo xtask e2e <iso>       Install in virtual machines, using the Arch ISO at <iso>
-  cargo xtask e2e --check     Only start the systems that the last run installed";
+  cargo xtask e2e --check     Only start the systems that the last run installed
+  cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -23,6 +25,8 @@ fn main() -> ExitCode {
         ["schema", "--check"] => check_schema(Path::new(SCHEMA_PATH)),
         ["e2e", "--check"] => e2e::check(),
         ["e2e", iso] => e2e::run(Path::new(iso)),
+        ["desktops", "--check", names @ ..] => desktops::check(names),
+        ["desktops", iso, names @ ..] => desktops::run(Path::new(iso), names),
         _ => Err(USAGE.to_owned()),
     };
     match result {

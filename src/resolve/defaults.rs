@@ -4,7 +4,7 @@ use crate::{
     catalog::Catalog,
     config::{
         Config,
-        desktop::DotfilesMethod,
+        desktop::{Desktop, DesktopEnvironment, DisplayManager, DotfilesMethod},
         hardware::GraphicsPolicy,
         security::{PrivilegeTool, Users},
         software::{GameLauncher, Gaming},
@@ -67,6 +67,9 @@ pub(super) fn fill_in(
         fill_in_disk(disk, dual_boot, firmware)
     });
 
+    if let Some(desktop) = &mut config.desktop {
+        fill_in_desktop(desktop);
+    }
     fill_in_graphics(&mut config);
     if let Some(users) = &mut config.users {
         fill_in_users(users);
@@ -128,6 +131,32 @@ fn fill_in_disk(disk: &mut Disk, dual_boot: Option<&DualBoot>, firmware: Firmwar
         disk.filesystem = manual_root;
     }
     *disk.filesystem.get_or_insert(Filesystem::Ext4)
+}
+
+/// Chooses the sign-in screen that fits the first desktop. Without one, nothing would start it.
+fn fill_in_desktop(desktop: &mut Desktop) {
+    let first = desktop
+        .environments
+        .as_ref()
+        .and_then(|environments| environments.first());
+    let Some(first) = first else {
+        return;
+    };
+    desktop.display_manager.get_or_insert(match first {
+        DesktopEnvironment::Kde | DesktopEnvironment::Lxqt => DisplayManager::Sddm,
+        DesktopEnvironment::Gnome => DisplayManager::Gdm,
+        DesktopEnvironment::Cosmic
+        | DesktopEnvironment::Hyprland
+        | DesktopEnvironment::Sway
+        | DesktopEnvironment::Niri
+        | DesktopEnvironment::River => DisplayManager::Greetd,
+        DesktopEnvironment::Xfce
+        | DesktopEnvironment::Cinnamon
+        | DesktopEnvironment::Mate
+        | DesktopEnvironment::Budgie
+        | DesktopEnvironment::I3
+        | DesktopEnvironment::Bspwm => DisplayManager::Lightdm,
+    });
 }
 
 fn fill_in_graphics(config: &mut Config) {

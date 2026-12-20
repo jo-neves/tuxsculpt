@@ -1552,3 +1552,15 @@ fn every_account_is_a_new_user() {
         );
     }
 }
+
+#[test]
+fn a_theme_says_which_desktops_keep_their_own_look() {
+    let with = |desktop: &str| json!({ "desktop": { "environments": [desktop] }, "themes": { "theme": "nord" } });
+    assert_warning(
+        "arch",
+        &with("cosmic"),
+        "theme_only_for_apps",
+        "themes.theme",
+    );
+    assert_fine("arch", &with("kde"));
+}

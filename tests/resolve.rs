@@ -6,6 +6,7 @@ use common::{computer, config};
 use serde_json::{Value, json};
 use tuxsculpt::{
     config::{
+        desktop::DisplayManager,
         hardware::GpuDriver,
         storage::Filesystem,
         system::{Bootloader, Init},
@@ -301,4 +302,24 @@ fn optional_guest_tools_never_block_an_install() {
     hardware.virtual_machine = Some("virtualbox".to_owned());
     let resolved = resolve(&config("debian", &json!({})), Some(&hardware)).unwrap();
     assert!(!resolved.has("hardware.guest_tools.virtualbox"));
+}
+
+#[test]
+fn a_desktop_gets_a_sign_in_screen_that_fits() {
+    let chosen = |changes: &Value| {
+        let resolved = resolved("arch", changes, &[]);
+        resolved.config.desktop.unwrap().display_manager
+    };
+    for (desktop, expected) in [
+        ("kde", DisplayManager::Sddm),
+        ("gnome", DisplayManager::Gdm),
+        ("hyprland", DisplayManager::Greetd),
+        ("xfce", DisplayManager::Lightdm),
+    ] {
+        let changes = json!({ "desktop": { "environments": [desktop] } });
+        assert_eq!(chosen(&changes), Some(expected), "{desktop}");
+    }
+    let none = json!({ "desktop": { "environments": ["kde"], "display_manager": "none" } });
+    assert_eq!(chosen(&none), Some(DisplayManager::None));
+    assert_eq!(chosen(&json!({ "desktop": { "environments": [] } })), None);
 }

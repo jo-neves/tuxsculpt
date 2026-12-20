@@ -4,6 +4,7 @@ use super::Checker;
 use crate::{
     catalog::{Availability, Catalog, Entry, RepoOwner, Source},
     config::{
+        desktop::DesktopEnvironment,
         security::{Account, Firewall, TorLevel, TorTransport},
         software::{AurHelper, GitSigning, PackageManager},
         system::DistroName,
@@ -241,6 +242,40 @@ impl Checker<'_> {
                 .fix("Remove it, or remove \"nvim\" from \"dotfiles.packages\"."),
             );
         }
+    }
+
+    /// Explains which desktops keep their own look.
+    pub(super) fn theme(&mut self) {
+        let desktop = self.config.desktop.as_ref();
+        let environments = desktop.and_then(|desktop| desktop.environments.as_ref());
+        if self.config.themes.is_none() {
+            return;
+        }
+        let names: Vec<_> = environments
+            .into_iter()
+            .flatten()
+            .filter_map(|environment| match environment {
+                DesktopEnvironment::Cosmic => Some("COSMIC"),
+                DesktopEnvironment::Lxqt => Some("LXQt"),
+                DesktopEnvironment::I3 => Some("i3"),
+                DesktopEnvironment::Bspwm => Some("bspwm"),
+                _ => None,
+            })
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        self.report(
+            Diagnostic::warning(
+                "theme_only_for_apps",
+                "themes.theme",
+                format!(
+                    "The theme changes apps, but not the panels and wallpaper of {}.",
+                    names.join(" and ")
+                ),
+            )
+            .fix("Nothing to change if you're fine with this. You can set them after you sign in."),
+        );
     }
 
     pub(super) fn packages(&mut self) {

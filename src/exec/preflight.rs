@@ -4,7 +4,7 @@ use std::{fs, path::Path, time::Duration};
 
 use super::{
     Failure,
-    command::Runner,
+    command::{self, Runner},
     target::storage::{TARGET, VOLUME_PREFIX, partial_image},
     tools::{self, HostManager},
 };
@@ -57,7 +57,7 @@ fn missing_tools(
     resolved: &Resolved,
     install: bool,
 ) -> Result<Option<Diagnostic>, Failure> {
-    let path = tools::search_path();
+    let path = command::search_path();
     let missing = tools::missing(resolved, &path);
     if missing.is_empty() {
         return Ok(None);

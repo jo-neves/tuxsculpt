@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 
 use super::action::{Manager, Phase};
 use crate::{
-    catalog::{Availability, Catalog, Source},
+    catalog::{Availability, Catalog, Entry, Extra, Source},
     config::{
         Config,
+        hardware::HybridGraphics,
         software::{AurHelper, PackageManager},
         system::{DistroName, KernelBuild},
     },
@@ -18,6 +19,8 @@ const HOMEBREW_INSTALLER: &str =
 const NIX: &str = "config_management.nix.install";
 /// `makepkg` expects these to be installed.
 const AUR_BUILD_TOOLS: [&str; 2] = ["base-devel", "git"];
+/// Brings a kernel of its own.
+const SURFACE_KERNEL: &str = "hardware.surface";
 /// What each phase installs, by the start of the entry's path. Anything else is an app.
 const PHASES: [(&str, Phase); 18] = [
     ("boot.", Phase::Bootloader),
@@ -30,7 +33,7 @@ const PHASES: [(&str, Phase); 18] = [
     ("hardware.firmware", Phase::Configure),
     ("hardware.microcode", Phase::Configure),
     // Its kernel has to be there when the bootloader is set up.
-    ("hardware.surface", Phase::Configure),
+    (SURFACE_KERNEL, Phase::Configure),
     ("init.", Phase::Configure),
     ("kernel.", Phase::Configure),
     ("locale.", Phase::Desktop),
@@ -131,21 +134,47 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
     groups
 }
 
-/// Returns where a selection is installed from. Kernels bring their headers when a driver needs
-/// them.
+/// Returns where a selection is installed from, with the extras that other options ask for.
 fn sources(resolved: &Resolved, selection: &Selection) -> Vec<Source> {
     let Some(entry) = Catalog::get().entry(&selection.key) else {
         return Vec::new();
     };
-    let mut sources = match entry.availability(&resolved.target) {
-        Availability::Available(sources) => sources,
+    let mut sources = match (
+        prebuilt(resolved, entry),
+        entry.availability(&resolved.target),
+    ) {
+        (Some(sources), _) | (None, Availability::Available(sources)) => sources,
         // Validation rejects these before planning.
-        Availability::Unavailable(_) => Vec::new(),
+        (None, Availability::Unavailable(_)) => Vec::new(),
     };
-    if builds_modules(resolved) {
-        sources.extend(entry.headers(resolved.target.distro));
+    for extra in extras(resolved) {
+        sources.extend(entry.extra(extra, resolved.target.distro));
     }
     sources
+}
+
+/// Returns the extras that the config asks for.
+fn extras(resolved: &Resolved) -> Vec<Extra> {
+    let graphics = resolved.config.graphics.as_ref();
+    let is_on = |option: Option<bool>| option == Some(true);
+    [
+        (Extra::Headers, builds_modules(resolved)),
+        (
+            Extra::VideoAcceleration,
+            graphics.is_some_and(|graphics| is_on(graphics.video_acceleration)),
+        ),
+        (
+            Extra::Lib32,
+            graphics.is_some_and(|graphics| is_on(graphics.lib32)),
+        ),
+        (
+            Extra::Offload,
+            graphics.is_some_and(|graphics| graphics.hybrid == Some(HybridGraphics::Offload)),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(extra, is_wanted)| is_wanted.then_some(extra))
+    .collect()
 }
 
 /// Returns the version the config wants, for a kernel package that keeps old ones.
@@ -164,12 +193,31 @@ fn uses_custom(config: &Config, manager: PackageManager) -> bool {
         .is_some_and(|custom| custom.contains_key(&manager))
 }
 
+/// Returns the packages of a driver that's already compiled for every kernel in the plan. Compiling
+/// it takes longer, also after each update, and can fail.
+fn prebuilt(resolved: &Resolved, entry: &Entry) -> Option<Vec<Source>> {
+    let kernel = resolved.config.kernel.as_ref();
+    let is_from_source = kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source));
+    let keys = || resolved.selections.iter().map(|selection| &selection.key);
+    if is_from_source || keys().any(|key| key.starts_with(SURFACE_KERNEL)) {
+        return None;
+    }
+    let kernels: Vec<_> = keys()
+        .filter(|key| key.starts_with("kernel."))
+        .map(String::as_str)
+        .collect();
+    entry.prebuilt(resolved.target.distro, &kernels)
+}
+
 fn builds_modules(resolved: &Resolved) -> bool {
     resolved
         .selections
         .iter()
         .filter_map(|selection| Catalog::get().entry(&selection.key))
-        .any(|entry| entry.builds_modules.contains(&resolved.target.distro))
+        .any(|entry| {
+            entry.builds_modules.contains(&resolved.target.distro)
+                && prebuilt(resolved, entry).is_none()
+        })
 }
 
 fn phase_of(key: &str) -> Phase {

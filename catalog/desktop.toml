@@ -66,23 +66,24 @@ install.alpine = ["cosmic-session"]
 ["desktop.environments.hyprland"]
 details = "A tiling window manager with animations. You set it up in a text file."
 pick_if = "You like building your own desktop and working from the keyboard."
-install.arch = ["hyprland"]
+install.arch = ["hyprland", "xdg-desktop-portal-hyprland", "hyprlauncher", "kitty", "brightnessctl", "playerctl", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
 install.ubuntu = ["hyprland"]
 install.alpine = ["hyprland"]
 
 ["desktop.environments.sway"]
 details = "A tiling window manager for Wayland that uses i3's config format."
 install.any = ["sway"]
+install.arch = ["sway", "foot", "wmenu", "brightnessctl", "xorg-xwayland", "xdg-desktop-portal-wlr", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
 
 ["desktop.environments.niri"]
 details = "Arranges windows in a strip you scroll through."
-install.arch = ["niri"]
+install.arch = ["niri", "alacritty", "fuzzel", "xwayland-satellite", "xdg-desktop-portal-gnome", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
 install.fedora = ["niri"]
 install.alpine = ["niri"]
 
 ["desktop.environments.i3"]
 details = "A tiling window manager for X11."
-install.arch = ["i3-wm"]
+install.arch = ["i3-wm", "i3status", "i3lock", "dmenu", "alacritty", "xorg-server"]
 install.debian = ["i3"]
 install.ubuntu = ["i3"]
 install.fedora = ["i3"]
@@ -90,9 +91,10 @@ install.alpine = ["i3wm"]
 
 ["desktop.environments.bspwm"]
 install.any = ["bspwm", "sxhkd"]
+install.arch = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-server"]
 
 ["desktop.environments.river"]
-install.arch = ["river"]
+install.arch = ["river-classic", "foot", "wmenu", "xdg-desktop-portal-wlr", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
 install.fedora = ["river"]
 install.alpine = ["river"]
 
@@ -124,6 +126,7 @@ services.any = ["lightdm"]
 ["desktop.display_manager.greetd"]
 pick_if = "You use a window manager such as Hyprland or Sway."
 install.any = ["greetd"]
+install.arch = ["greetd", "greetd-tuigreet"]
 services.any = ["greetd"]
 
 ["desktop.file_managers.dolphin"]
@@ -277,3 +280,27 @@ install.any = ["ibus-rime"]
 ["locale.input_method.engines.ibus.hangul"]
 summary = "Korean input."
 install.any = ["ibus-hangul"]
+
+["themes.theme.catppuccin"]
+install.any = []
+install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+
+["themes.theme.nord"]
+install.any = []
+install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+
+["themes.theme.dracula"]
+install.any = []
+install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+
+["themes.theme.gruvbox"]
+install.any = []
+install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+
+["themes.theme.tokyo-night"]
+install.any = []
+install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+
+["themes.theme.rose-pine"]
+install.any = []
+install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]

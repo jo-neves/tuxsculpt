@@ -38,6 +38,44 @@ impl Chroot<'_> {
         Cmd::new("arch-chroot", [TARGET, program].into_iter().chain(args))
     }
 
+    /// Returns a command that runs as a user, in `folder`, with only the variables of a new login.
+    /// The ones of this session lead to folders of this computer.
+    pub(in crate::exec) fn command_as<'b>(
+        user: &str,
+        home: &str,
+        folder: &str,
+        program: &str,
+        args: impl IntoIterator<Item = &'b str>,
+    ) -> Cmd {
+        let switch = [
+            TARGET,
+            "runuser",
+            "--user",
+            user,
+            "--",
+            "env",
+            "--ignore-environment",
+        ];
+        let login = [
+            format!("--chdir={folder}"),
+            format!("HOME={home}"),
+            format!("USER={user}"),
+            format!("LOGNAME={user}"),
+            "PATH=/usr/local/bin:/usr/bin".to_owned(),
+            "LANG=C.UTF-8".to_owned(),
+            program.to_owned(),
+        ];
+        let args = args.into_iter().map(str::to_owned);
+        Cmd::new(
+            "arch-chroot",
+            switch
+                .map(str::to_owned)
+                .into_iter()
+                .chain(login)
+                .chain(args),
+        )
+    }
+
     pub(in crate::exec) fn run<'b>(
         self,
         program: &'b str,
@@ -55,6 +93,30 @@ impl Chroot<'_> {
         text: impl Into<Vec<u8>>,
     ) -> Result<(), Failure> {
         self.write_as("root", path, mode, text)
+    }
+
+    /// Writes a file that belongs to a user and to the group of the same name.
+    pub(in crate::exec) fn write_for_user(
+        self,
+        user: &str,
+        path: &str,
+        mode: &str,
+        text: impl Into<Vec<u8>>,
+    ) -> Result<(), Failure> {
+        let args = [
+            "-D",
+            "--owner",
+            user,
+            "--group",
+            user,
+            "--mode",
+            mode,
+            "--",
+            "/dev/stdin",
+            path,
+        ];
+        let install = Self::command("install", args).input(text);
+        self.runner.run(&install).map(|_| ())
     }
 
     pub(in crate::exec) fn write_as(
@@ -92,20 +154,24 @@ pub(in crate::exec) fn bootstrap(
         .as_ref()
         .and_then(|distro| distro.mirrors.as_ref());
     let servers = mirrors.map(|mirrors| mirror_list(mirrors));
-    let install = if let Some(servers) = &servers {
+    let options = if let Some(servers) = &servers {
         std::fs::write(PACMAN_CONFIG, pacman_config(servers)).map_err(|error| {
             Failure::problem(
                 "file_not_written",
                 format!("Couldn't write {PACMAN_CONFIG}: {error}."),
             )
         })?;
-        Cmd::new(
-            "pacstrap",
-            ["-C", PACMAN_CONFIG, "-M", "-K", TARGET, "base"],
-        )
+        vec!["-C", PACMAN_CONFIG, "-M"]
     } else {
-        Cmd::new("pacstrap", ["-K", TARGET, "base"])
+        Vec::new()
     };
+    // An earlier try may have been stopped halfway. It leaves a lock, and files that belong to no
+    // package yet.
+    let lock = format!("{TARGET}{PACMAN_LOCK}");
+    let unlock = Cmd::new("rm", ["--force", "--", &lock]);
+    chroot.runner.run(&unlock)?;
+    let packages = ["-K", TARGET, "base", "--overwrite", "*"];
+    let install = Cmd::new("pacstrap", options.into_iter().chain(packages));
     run_with_retries(chroot.runner, &install)?;
     if let Some(servers) = &servers {
         chroot.write("/etc/pacman.d/mirrorlist", "0644", servers.as_str())?;
@@ -228,10 +294,26 @@ pub(in crate::exec) fn configure_locale(chroot: Chroot, locale: &Locale) -> Resu
             ["--symbolic", "--force", "--", &file, "/etc/localtime"],
         )?;
     }
+    if let Some(layouts) = &locale.keyboard_layouts {
+        configure_keyboard(chroot, locale, &layouts.join(","))?;
+    }
     if locale.ntp == Some(true) {
         enable_services(chroot, ["systemd-timesyncd"])?;
     }
     Ok(())
+}
+
+/// Sets the desktop's keyboard layouts. Each of these files is for other desktops.
+fn configure_keyboard(chroot: Chroot, locale: &Locale, layouts: &str) -> Result<(), Failure> {
+    let keymap = locale.console_keymap.as_deref().unwrap_or("us");
+    let console = format!("KEYMAP={keymap}\nXKBLAYOUT={layouts}\n");
+    chroot.write("/etc/vconsole.conf", "0644", console)?;
+    let x11 = format!(
+        "# Written by tuxsculpt.\nSection \"InputClass\"\n    Identifier \"keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" \"{layouts}\"\nEndSection\n"
+    );
+    chroot.write("/etc/X11/xorg.conf.d/00-keyboard.conf", "0644", x11)?;
+    let kde = format!("[Layout]\nLayoutList={layouts}\nUse=true\n");
+    chroot.write("/etc/xdg/kxkbrc", "0644", kde)
 }
 
 /// Adds the character set to a language such as `sr_RS@latin`, where it goes before the `@`. Returns
@@ -424,7 +506,8 @@ mod tests {
             &json!({ "encryption": { "luks": true }, "locale": { "console_keymap": "pt-latin9" } }),
         );
         bootstrap(chroot(&runner), &resolved, "FSTAB", "").unwrap();
-        runner.find(&format!("pacstrap -K {TARGET} base"));
+        runner.find(&format!("rm --force -- {TARGET}{PACMAN_LOCK}"));
+        runner.find(&format!("pacstrap -K {TARGET} base --overwrite *"));
         runner.find("passwd --lock root");
         assert!(runner.find("/etc/fstab").has_input("FSTAB"));
         assert!(
@@ -503,6 +586,28 @@ mod tests {
         );
         runner.find("ln --symbolic --force -- /usr/share/zoneinfo/Europe/Lisbon /etc/localtime");
         runner.find("systemctl enable -- systemd-timesyncd");
+    }
+
+    #[test]
+    fn keyboard_layouts_reach_every_desktop() {
+        let runner = Recorder::default();
+        let locale = serde_json::from_value(
+            json!({ "console_keymap": "pt-latin1", "keyboard_layouts": ["pt", "us"] }),
+        )
+        .unwrap();
+        configure_locale(chroot(&runner), &locale).unwrap();
+        let console = runner.find("/etc/vconsole.conf");
+        assert!(console.has_input("KEYMAP=pt-latin1\nXKBLAYOUT=pt,us\n"));
+        assert!(
+            runner
+                .find("00-keyboard.conf")
+                .has_input("\"XkbLayout\" \"pt,us\"")
+        );
+        assert!(
+            runner
+                .find("/etc/xdg/kxkbrc")
+                .has_input("LayoutList=pt,us\n")
+        );
     }
 
     #[test]

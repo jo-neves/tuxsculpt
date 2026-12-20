@@ -12,19 +12,19 @@ use serde_json::{Value, json};
 
 use crate::vm::{Firmware, Setup, Vm};
 
-const USER: &str = "plantedana";
+pub(crate) const USER: &str = "plantedana";
 const FULL_NAME: &str = "Planted Name";
 const HOSTNAME: &str = "planted-host";
-const PASSWORD: &str = "planted-password-1";
+pub(crate) const PASSWORD: &str = "planted-password-1";
 const PASSPHRASE: &str = "planted-passphrase-2";
 const DISK_BYTES: u64 = 12 << 30;
 const LIVE: &str = "live";
-const LABEL: &str = "CIDATA";
+pub(crate) const LABEL: &str = "CIDATA";
 /// Makes the live system show a login on the serial console. cloud-init runs it.
 const USER_DATA: &str = "#!/bin/bash\nsystemctl start serial-getty@ttyS0.service\n";
 /// Where the live system finds the shared folder.
-const SHARED: &str = "/root/shared";
-const AGREE: &str = "--yes --i-understand-data-risk";
+pub(crate) const SHARED: &str = "/root/shared";
+pub(crate) const AGREE: &str = "--yes --i-understand-data-risk";
 
 /// Runs everything. Takes a while, and downloads packages.
 pub(crate) fn run(iso: &Path) -> Result<String, String> {
@@ -34,13 +34,12 @@ pub(crate) fn run(iso: &Path) -> Result<String, String> {
     build(&shared)?;
     let disks = disks(&root);
     for disk in &disks {
-        new_disk(disk)?;
+        new_disk(disk, DISK_BYTES)?;
     }
     for (name, config) in configs() {
         write(&shared.join(name), &format!("{config:#}\n"))?;
     }
-    write(&shared.join("user-data"), USER_DATA)?;
-    write(&shared.join("meta-data"), "instance-id: e2e\n")?;
+    share_login(&shared)?;
 
     let setup = Setup {
         name: LIVE,
@@ -49,6 +48,8 @@ pub(crate) fn run(iso: &Path) -> Result<String, String> {
         iso: Some(iso),
         shared: Some((&shared, LABEL)),
         disks: &disks,
+        has_graphics: false,
+        memory: "3G",
     };
     step("Starting the live system");
     let mut live = Vm::start(&root, &setup)?;
@@ -61,6 +62,12 @@ pub(crate) fn run(iso: &Path) -> Result<String, String> {
     live.power_off()?;
 
     check()
+}
+
+/// Writes the files that let the live system be used through its serial console.
+pub(crate) fn share_login(shared: &Path) -> Result<(), String> {
+    write(&shared.join("user-data"), USER_DATA)?;
+    write(&shared.join("meta-data"), "instance-id: e2e\n")
 }
 
 /// Starts the systems that the last run installed, and checks them.
@@ -87,13 +94,15 @@ pub(crate) fn check() -> Result<String, String> {
             iso: None,
             shared: None,
             disks: std::slice::from_ref(disk),
+            has_graphics: false,
+            memory: "3G",
         };
         starts(&root, &setup, encrypted)?;
     }
     Ok("Every install works.".to_owned())
 }
 
-fn folder() -> PathBuf {
+pub(crate) fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/e2e")
 }
 
@@ -102,12 +111,12 @@ fn disks(root: &Path) -> [PathBuf; 5] {
     ["plain", "encrypted", "images", "built", "old"].map(|name| root.join(format!("{name}.img")))
 }
 
-fn step(text: &str) {
+pub(crate) fn step(text: &str) {
     println!("{text}");
 }
 
 /// Builds `tuxsculpt` with the code that can force failures.
-fn build(shared: &Path) -> Result<(), String> {
+pub(crate) fn build(shared: &Path) -> Result<(), String> {
     step("Building tuxsculpt");
     let status = Command::new(env!("CARGO"))
         .args(["build", "--package", "tuxsculpt"])
@@ -123,13 +132,13 @@ fn build(shared: &Path) -> Result<(), String> {
 }
 
 /// Creates an empty disk that only uses space for what's written to it.
-fn new_disk(path: &PathBuf) -> Result<(), String> {
+pub(crate) fn new_disk(path: &PathBuf, bytes: u64) -> Result<(), String> {
     File::create(path)
-        .and_then(|file| file.set_len(DISK_BYTES))
+        .and_then(|file| file.set_len(bytes))
         .map_err(|error| format!("Couldn't create {}: {error}.", path.display()))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|error| format!("Couldn't write {}: {error}.", path.display()))
 }
 
@@ -194,7 +203,7 @@ fn configs() -> [(&'static str, Value); 4] {
     ]
 }
 
-fn prepare(live: &mut Vm) -> Result<(), String> {
+pub(crate) fn prepare(live: &mut Vm) -> Result<(), String> {
     live.run(&format!(
         "mkdir -p {SHARED} && mount -o ro /dev/disk/by-label/{LABEL} {SHARED} && \
          install -m 755 {SHARED}/tuxsculpt /usr/local/bin/ && cp {SHARED}/*.json /root/ && cd /root"
@@ -204,7 +213,7 @@ fn prepare(live: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
-fn secrets() -> String {
+pub(crate) fn secrets() -> String {
     format!("env tuxsculpt_e2e_user={PASSWORD} tuxsculpt_e2e_disk={PASSPHRASE}")
 }
 
@@ -308,7 +317,7 @@ fn builds_images(live: &mut Vm) -> Result<(), String> {
 }
 
 /// Checks that an install left nothing mounted or unlocked.
-fn is_unmounted(live: &mut Vm) -> Result<(), String> {
+pub(crate) fn is_unmounted(live: &mut Vm) -> Result<(), String> {
     live.run("! grep -q /run/tuxsculpt /proc/mounts && ! ls /dev/mapper/tuxsculpt-* 2>/dev/null")?;
     Ok(())
 }
@@ -377,7 +386,7 @@ fn starts(root: &Path, setup: &Setup, encrypted: bool) -> Result<(), String> {
     vm.power_off()
 }
 
-fn contains(output: &str, expected: &str) -> Result<(), String> {
+pub(crate) fn contains(output: &str, expected: &str) -> Result<(), String> {
     if output.contains(expected) {
         return Ok(());
     }

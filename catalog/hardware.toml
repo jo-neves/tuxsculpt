@@ -14,6 +14,8 @@ pick_if = "You need CUDA or the best NVIDIA performance."
 
 ["graphics.gpus.driver.mesa"]
 install.arch = ["mesa", "vulkan-radeon", "vulkan-intel"]
+video_acceleration.arch = ["intel-media-driver"]
+lib32.arch = ["repo:multilib/lib32-mesa", "repo:multilib/lib32-vulkan-radeon", "repo:multilib/lib32-vulkan-intel"]
 install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
@@ -23,6 +25,7 @@ install.alpine = ["mesa-dri-gallium", "mesa-vulkan-ati", "mesa-vulkan-intel"]
 details = "Best on GTX 16, RTX 20 and newer. GTX 900 to Volta cards run at low speed."
 pick_if = "You want an open-source driver for NVIDIA, or use Alpine."
 install.arch = ["mesa", "vulkan-nouveau"]
+lib32.arch = ["repo:multilib/lib32-mesa", "repo:multilib/lib32-vulkan-nouveau"]
 install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
@@ -32,6 +35,11 @@ install.alpine = ["mesa-dri-gallium", "mesa-vulkan-nouveau"]
 details = "Only the kernel module is open source. The OpenGL and Vulkan libraries are proprietary. Needs GTX 16, RTX 20 or newer."
 pick_if = "You have an RTX card and want the best performance."
 install.arch = ["nvidia-open-dkms", "nvidia-utils"]
+prebuilt.arch."kernel.official.default" = ["nvidia-open", "nvidia-utils"]
+prebuilt.arch."kernel.official.lts" = ["nvidia-open-lts", "nvidia-utils"]
+video_acceleration.arch = ["libva-nvidia-driver"]
+lib32.arch = ["repo:multilib/lib32-nvidia-utils"]
+offload.arch = ["nvidia-prime"]
 install.debian = ["repo:debian-contrib/nvidia-open-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
 install.ubuntu = ["nvidia-driver-{nvidia}-open"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia"]
@@ -41,6 +49,10 @@ builds_modules = ["arch", "debian"]
 ["graphics.gpus.driver.nvidia-proprietary"]
 details = "For GTX 900 to Volta cards. Driver 580 is the last one that supports them."
 install.arch = ["aur:nvidia-580xx-dkms", "aur:nvidia-580xx-utils"]
+video_acceleration.arch = ["libva-nvidia-driver"]
+# The AUR package needs the multilib repo, which only a package from it turns on.
+lib32.arch = ["repo:multilib/lib32-glibc", "aur:lib32-nvidia-580xx-utils"]
+offload.arch = ["nvidia-prime"]
 install.debian = ["repo:debian-non-free/nvidia-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
 install.ubuntu = ["nvidia-driver-{nvidia}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia-580xx"]
@@ -60,7 +72,7 @@ install.arch = ["rocm-hip-runtime"]
 install.fedora = ["rocm-hip", "rocm-opencl"]
 
 ["graphics.compute.oneapi"]
-install.arch = ["intel-oneapi-basekit"]
+install.arch = ["intel-oneapi-toolkit"]
 
 ["graphics.compute.opencl"]
 install.arch = ["ocl-icd", "opencl-mesa"]

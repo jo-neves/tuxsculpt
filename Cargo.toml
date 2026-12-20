@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-include = ["/src", "/catalog", "/presets", "/README.md", "/LICENSE"]
+include = ["/assets", "/src", "/catalog", "/presets", "/README.md", "/LICENSE", "/THIRD_PARTY.md"]
 
 [dependencies]
 clap.workspace = true

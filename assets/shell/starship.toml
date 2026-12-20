@@ -1,0 +1,27 @@
+# Written by tuxsculpt. Change anything you like.
+"$schema" = "https://starship.rs/config-schema.json"
+
+palette = "tuxsculpt"
+
+[character]
+success_symbol = "[>](bold green)"
+error_symbol = "[>](bold red)"
+
+# The default symbol needs a special font.
+[git_branch]
+symbol = ""
+style = "bold accent"
+
+[directory]
+style = "bold blue"
+read_only = " (read-only)"
+
+[palettes.tuxsculpt]
+accent = "{{accent}}"
+red = "{{red}}"
+green = "{{green}}"
+yellow = "{{yellow}}"
+blue = "{{blue}}"
+purple = "{{magenta}}"
+cyan = "{{cyan}}"
+white = "{{text}}"

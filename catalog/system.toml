@@ -328,6 +328,7 @@ install.alpine = ["yadm", "git"]
 
 ["dotfiles.method.auto"]
 install.any = ["git"]
+install.arch = ["git", "stow", "chezmoi"]
 ["dotfiles.method.bare"]
 install.any = ["git"]
 ["dotfiles.method.copy"]

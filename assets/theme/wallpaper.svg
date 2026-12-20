@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 3840 2160">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="{{panel}}"/>
+      <stop offset="1" stop-color="{{surface}}"/>
+    </linearGradient>
+  </defs>
+  <rect width="3840" height="2160" fill="url(#sky)"/>
+  <path d="M0 1500 C700 1250 1250 1700 1950 1480 S3200 1180 3840 1420 V2160 H0 Z" fill="{{accent}}" opacity="0.18"/>
+  <path d="M0 1720 C800 1500 1500 1900 2300 1690 S3400 1520 3840 1660 V2160 H0 Z" fill="{{accent}}" opacity="0.28"/>
+  <path d="M0 1930 C900 1790 1700 2050 2600 1900 S3500 1830 3840 1890 V2160 H0 Z" fill="{{background}}"/>
+</svg>

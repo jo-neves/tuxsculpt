@@ -2,22 +2,24 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt,
     fs::File,
     io::{self, Read as _, Seek as _, Write as _},
-    os::unix::process::CommandExt as _,
+    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 
-use super::{Failure, cancel::Cancel, tools};
+use super::{Failure, cancel::Cancel};
 use crate::{config::text::SecretRef, record::secret};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How long programs get to stop by themselves. Some ignore the request.
+const STOP_TIME: Duration = Duration::from_secs(3);
 /// How many bytes to log from each end of a long output.
 const LOGGED_END: usize = 8 * 1024;
 const MAX_ATTEMPTS: u32 = 5;
@@ -190,8 +192,6 @@ impl System {
             })
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?)
-            // Ctrl+C in the terminal goes to tuxsculpt only, which decides when to stop.
-            .process_group(0)
             .spawn()?;
         if let (Some(mut pipe), Some(input)) = (child.stdin.take(), command.input.clone()) {
             // In a thread, because a program that doesn't read its input would block this one. It
@@ -201,44 +201,90 @@ impl System {
             });
         }
         let (status, was_stopped) = self.finish(&mut child, command.can_be_stopped)?;
+        let stderr = contents(stderr)?;
+        // `setsid` started, but the program itself didn't.
+        let not_started = format!("setsid: failed to execute {}: ", command.program);
+        if let Some(reason) = stderr.strip_prefix(&not_started) {
+            return Err(io::Error::other(reason.trim_end().to_owned()));
+        }
         Ok(Finished {
             status,
             stdout: contents(stdout)?,
-            stderr: contents(stderr)?,
+            stderr,
             was_stopped,
         })
     }
 
-    /// Waits for a program, and stops it when the user insists.
+    /// Waits for a program, and stops it when the user insists. Then it also waits for everything
+    /// the program started, which could otherwise keep writing to the disk.
     fn finish(&self, child: &mut Child, can_be_stopped: bool) -> io::Result<(ExitStatus, bool)> {
-        let mut was_stopped = false;
+        let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+        // These fail when nothing is left to stop.
+        let signal = |signal| group.map(|group| kill_process_group(group, signal));
+        let is_running = || group.is_some_and(|group| test_kill_process_group(group).is_ok());
+        let mut stopped: Option<Instant> = None;
+        let mut status = None;
         loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok((status, was_stopped));
+            if status.is_none() {
+                status = child.try_wait()?;
             }
-            if self.cancel.is_urgent() && !was_stopped {
-                if can_be_stopped {
-                    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-                    // It may have just finished by itself.
-                    let _ = group.map(|group| kill_process_group(group, Signal::TERM));
-                    was_stopped = true;
-                } else {
-                    self.cancel.explain_wait();
+            if let Some(status) = status {
+                let has_waited_enough = stopped.is_none_or(|at| at.elapsed() > 2 * STOP_TIME);
+                if has_waited_enough || !is_running() {
+                    return Ok((status, stopped.is_some()));
                 }
+            }
+            match stopped {
+                Some(at) if at.elapsed() > STOP_TIME => {
+                    signal(Signal::KILL);
+                }
+                None if self.cancel.is_urgent() && can_be_stopped => {
+                    signal(Signal::TERM);
+                    stopped = Some(Instant::now());
+                }
+                None if self.cancel.is_urgent() => self.cancel.explain_wait(),
+                _ => {}
             }
             thread::sleep(POLL_INTERVAL);
         }
     }
 }
 
+/// Where programs for administrators are. Some distros leave these out of a normal user's `PATH`.
+const ADMIN_FOLDERS: [&str; 3] = ["/usr/local/sbin", "/usr/sbin", "/sbin"];
+
+/// Returns where to look for programs: the folders in `PATH`, and those for administrators.
+pub(super) fn search_path() -> OsString {
+    with_admin_folders(&env::var_os("PATH").unwrap_or_default())
+}
+
+fn with_admin_folders(path: &OsStr) -> OsString {
+    let mut folders: Vec<_> = env::split_paths(path)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .collect();
+    for folder in ADMIN_FOLDERS.map(PathBuf::from) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    // These folders came from a list like this one, so none contains the separator.
+    env::join_paths(folders).unwrap_or_else(|_| path.to_owned())
+}
+
 /// Returns the command to start. It doesn't get the secrets among `variables`, because scripts and
 /// packages of the new system would see them too.
+///
+/// It starts in a session of its own, without a terminal. Nobody is there to answer, so a program
+/// that asks, such as `sudo` or `ssh`, has to fail instead of waiting forever. It also means that
+/// Ctrl+C only reaches `tuxsculpt`, which decides when to stop. `setsid` keeps the process ID, so
+/// the program leads a group with that ID.
 fn prepare(command: &Cmd, variables: impl Iterator<Item = OsString>) -> Command {
-    let mut prepared = Command::new(&command.program);
+    let mut prepared = Command::new("setsid");
     prepared
+        .args(["--", &command.program])
         .args(&command.args)
         .env("LC_ALL", "C")
-        .env("PATH", tools::search_path());
+        .env("PATH", search_path());
     for name in variables {
         if name
             .as_encoded_bytes()
@@ -360,6 +406,37 @@ mod tests {
     }
 
     #[test]
+    fn programs_have_no_terminal_to_ask_on() {
+        // In a session of its own, which starts without a terminal.
+        let script = "read -r pid _ _ _ group session _ < /proc/$$/stat; echo $pid $group $session";
+        let output = system().run(&Cmd::new("bash", ["-c", script])).unwrap();
+        let ids: Vec<_> = output.split_whitespace().collect();
+        assert_eq!(ids, [ids[0]; 3]);
+    }
+
+    #[test]
+    fn stopping_waits_for_everything_the_command_started() {
+        let system = system();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("pid");
+        // Like pacstrap, which stops at once, while the pacman it started ignores the signal.
+        let script = "(trap '' TERM; echo $BASHPID > \"$1\"; exec sleep 60) & wait";
+        let args = ["-c", script, "bash", file.to_str().unwrap()];
+        let (cancel, ready) = (system.cancel.clone(), file.clone());
+        thread::spawn(move || {
+            while !std::fs::read_to_string(&ready).is_ok_and(|id| id.ends_with('\n')) {
+                thread::sleep(POLL_INTERVAL);
+            }
+            cancel.request();
+            cancel.request();
+        });
+        let result = system.run(&Cmd::new("bash", args));
+        assert!(matches!(result, Err(Failure::Cancelled)));
+        let id = std::fs::read_to_string(&file).unwrap();
+        assert!(!std::path::Path::new("/proc").join(id.trim()).exists());
+    }
+
+    #[test]
     fn a_command_that_must_finish_is_not_stopped() {
         let system = system();
         system.cancel.request();
@@ -422,5 +499,17 @@ mod tests {
         let runner = flaky(99);
         assert!(run_with_retries(&runner, &Cmd::new("pacman", [""; 0])).is_err());
         assert_eq!(runner.delays.into_inner().len(), 4);
+    }
+
+    #[test]
+    fn programs_for_administrators_are_found_without_them_in_path() {
+        assert_eq!(
+            with_admin_folders(OsStr::new("/usr/bin:/usr/sbin")),
+            "/usr/bin:/usr/sbin:/usr/local/sbin:/sbin"
+        );
+        assert_eq!(
+            with_admin_folders(OsStr::new("")),
+            "/usr/local/sbin:/usr/sbin:/sbin"
+        );
     }
 }
