@@ -2,7 +2,7 @@
 
 use super::system::Chroot;
 use crate::{
-    config::hardware::GpuDriver,
+    config::system::DistroName,
     exec::Failure,
     resolve::{GraphicsDriver, Resolved},
 };
@@ -11,6 +11,9 @@ use crate::{
 const NVIDIA_MODULES: &str = "MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)\n";
 const MODULE_SETTINGS: &str = "/etc/modprobe.d/tuxsculpt-graphics.conf";
 const INITRAMFS_SETTINGS: &str = "/etc/mkinitcpio.conf.d/tuxsculpt-graphics.conf";
+const DRACUT_SETTINGS: &str = "/etc/dracut.conf.d/20-tuxsculpt-graphics.conf";
+/// Debian names its modules after the driver series it packages, and loads them under this name.
+const DEBIAN_MODULE: &str = "nvidia-current";
 
 /// Sets up the drivers, after their packages are installed. Mesa needs nothing.
 pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
@@ -18,45 +21,129 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
     if !drivers.iter().any(GraphicsDriver::is_nvidia) {
         return Ok(());
     }
-    let uses_nouveau = drivers
-        .iter()
-        .any(|driver| driver.driver == GpuDriver::Nouveau);
-    // Nouveau would take the card first.
-    let block = if uses_nouveau {
-        ""
-    } else {
-        "blacklist nouveau\n"
-    };
-    let settings = format!("# Written by tuxsculpt.\n{block}options nvidia_drm modeset=1\n");
-    chroot.write(MODULE_SETTINGS, "0644", settings)?;
+    // Validation refuses Nouveau beside NVIDIA's driver, so Nouveau is always blocked here.
+    match resolved.target.distro {
+        DistroName::Arch => configure_arch(chroot),
+        DistroName::Debian => configure_debian(chroot),
+        DistroName::Ubuntu => configure_ubuntu(chroot),
+        DistroName::Fedora => configure_fedora(chroot),
+        // Alpine is refused before the first step.
+        DistroName::Alpine => Ok(()),
+    }
+}
+
+/// Blocks Nouveau, which would take the card first, and turns on modesetting.
+const MODULE_SETTINGS_TEXT: &str =
+    "# Written by tuxsculpt.\nblacklist nouveau\noptions nvidia_drm modeset=1\n";
+
+/// Blocks Nouveau, loads NVIDIA's modules from the initramfs and checks that they were built.
+fn configure_arch(chroot: Chroot) -> Result<(), Failure> {
+    chroot.write(MODULE_SETTINGS, "0644", MODULE_SETTINGS_TEXT)?;
     chroot.write(INITRAMFS_SETTINGS, "0644", NVIDIA_MODULES)?;
-    check_modules(chroot)?;
+    let kernels = chroot.run("find", find_kernels("pkgbase"))?;
+    check_modules(chroot, &folder_versions(&kernels), "nvidia")?;
     // The bootloader step built it before the driver was there.
     chroot.run("mkinitcpio", ["--allpresets"]).map(|_| ())
 }
 
-/// Checks that every installed kernel has the driver. DKMS only prints a warning when it can't compile
-/// it, and the system would start to a black screen.
-fn check_modules(chroot: Chroot) -> Result<(), Failure> {
-    let kernels = chroot.run(
-        "find",
-        [
-            "/usr/lib/modules",
-            "-mindepth",
-            "2",
-            "-maxdepth",
-            "2",
-            "-name",
-            "pkgbase",
-            "-printf",
-            "%h\\n",
-        ],
-    )?;
-    let versions = kernels
+/// Ubuntu's packages block Nouveau and turn on modesetting themselves, and its prebuilt modules
+/// are in place when the packages are.
+fn configure_ubuntu(chroot: Chroot) -> Result<(), Failure> {
+    check_modules(chroot, &boot_kernels(chroot)?, "nvidia")?;
+    update_initramfs(chroot)
+}
+
+/// Debian's open module doesn't compile on its kernel, so this is always the closed one, which
+/// DKMS compiles when the package is installed.
+fn configure_debian(chroot: Chroot) -> Result<(), Failure> {
+    // Its modules are loaded through `modprobe -i`, which reads the options of their own names.
+    let settings = "# Written by tuxsculpt.\noptions nvidia-current-drm modeset=1\n";
+    chroot.write(MODULE_SETTINGS, "0644", settings)?;
+    check_modules(chroot, &boot_kernels(chroot)?, DEBIAN_MODULE)?;
+    update_initramfs(chroot)
+}
+
+/// RPM Fusion's package compiles the module with `akmods`, which only does so at the next start
+/// unless it's told to. Waiting for that would leave the first start without a driver.
+fn configure_fedora(chroot: Chroot) -> Result<(), Failure> {
+    let kernels = chroot.run("find", find_kernels("vmlinuz"))?;
+    let versions = folder_versions(&kernels);
+    for version in &versions {
+        // Stopping it would leave a module package half installed.
+        let command = Chroot::command("akmods", ["--force", "--kernels", version]).must_finish();
+        chroot.runner.run(&command)?;
+    }
+    chroot.write(MODULE_SETTINGS, "0644", MODULE_SETTINGS_TEXT)?;
+    // NVIDIA's modules stay out of the initramfs, as RPM Fusion wants: akmods rebuilds them after
+    // each update, and a copy in the initramfs would be older than the driver's libraries.
+    chroot.write(DRACUT_SETTINGS, "0644", "omit_drivers+=\" nouveau \"\n")?;
+    check_modules(chroot, &versions, "nvidia")?;
+    chroot
+        .run("dracut", ["--force", "--regenerate-all"])
+        .map(|_| ())
+}
+
+/// Rebuilds the initramfs of every kernel on Debian and Ubuntu, so it has the new settings.
+fn update_initramfs(chroot: Chroot) -> Result<(), Failure> {
+    chroot
+        .run("update-initramfs", ["-u", "-k", "all"])
+        .map(|_| ())
+}
+
+/// The arguments that find the folder of each kernel's modules, by a file that only kernels have.
+fn find_kernels(marker: &str) -> [&str; 9] {
+    [
+        "/usr/lib/modules",
+        "-mindepth",
+        "2",
+        "-maxdepth",
+        "2",
+        "-name",
+        marker,
+        "-printf",
+        "%h\\n",
+    ]
+}
+
+/// Returns the versions of the kernels in the folders `find` printed.
+fn folder_versions(folders: &str) -> Vec<String> {
+    let versions = folders
         .lines()
         .filter_map(|folder| folder.rsplit('/').next());
+    versions.map(str::to_owned).collect()
+}
+
+/// Returns the versions of the kernels in `/boot`, where Debian and Ubuntu keep them.
+fn boot_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
+    let args = [
+        "/boot",
+        "-maxdepth",
+        "1",
+        "-name",
+        "vmlinuz-*",
+        "-printf",
+        "%f\\n",
+    ];
+    let files = chroot.run("find", args)?;
+    let versions = files
+        .lines()
+        .filter_map(|file| file.strip_prefix("vmlinuz-"));
+    Ok(versions.map(str::to_owned).collect())
+}
+
+/// Checks that every installed kernel has the driver. DKMS only prints a warning when it can't compile
+/// it, and the system would start to a black screen.
+/// No kernel found means nothing was checked, so it's a failure too.
+fn check_modules(chroot: Chroot, versions: &[String], module: &str) -> Result<(), Failure> {
+    if versions.is_empty() {
+        return Err(Failure::problem(
+            "kernel_not_found",
+            "No kernel was found in the new system, so NVIDIA's driver couldn't be checked."
+                .to_owned(),
+        ));
+    }
     for version in versions {
-        let args = ["-k", version, "--field", "filename", "nvidia"];
+        let args = ["-k", version, "--field", "filename", module];
         chroot.run("modinfo", args).map_err(|failure| match failure {
             Failure::Cancelled => failure,
             Failure::Problem(_) => Failure::in_config(
@@ -86,6 +173,81 @@ mod tests {
         resolved(&json!({ "graphics": { "gpus": gpus } }))
     }
 
+    fn on(distro: &str, driver: &str) -> Resolved {
+        let mut changes = json!({
+            "distro": { "name": distro },
+            "graphics": { "gpus": [{ "match": "nvidia", "driver": driver }] },
+        });
+        if distro == "fedora" {
+            changes["package_management"] = json!({ "third_party_repos": ["rpmfusion"] });
+        }
+        resolved(&changes)
+    }
+
+    const BOOT: &str = "vmlinuz-7.0.0-48-generic\nvmlinuz-7.0.0-40-generic\n";
+
+    #[test]
+    fn ubuntu_checks_the_prebuilt_module_and_rebuilds_the_initramfs() {
+        let runner = Recorder::default().answer("find /boot", BOOT);
+        configure(Chroot { runner: &runner }, &on("ubuntu", "nvidia-open")).unwrap();
+        runner.find("modinfo -k 7.0.0-48-generic --field filename nvidia");
+        runner.find("modinfo -k 7.0.0-40-generic --field filename nvidia");
+        let last = runner.lines().pop().unwrap();
+        assert!(last.ends_with("update-initramfs -u -k all"), "{last}");
+        // Ubuntu's packages already block Nouveau and turn on modesetting.
+        assert!(!runner.lines().concat().contains(MODULE_SETTINGS));
+    }
+
+    #[test]
+    fn debian_checks_the_module_under_debians_name_and_turns_on_modesetting() {
+        let runner = Recorder::default().answer("find /boot", BOOT);
+        configure(
+            Chroot { runner: &runner },
+            &on("debian", "nvidia-proprietary"),
+        )
+        .unwrap();
+        runner.find("modinfo -k 7.0.0-48-generic --field filename nvidia-current");
+        let settings = runner.find(MODULE_SETTINGS);
+        assert!(settings.has_input("options nvidia-current-drm modeset=1\n"));
+        runner.find("update-initramfs -u -k all");
+    }
+
+    #[test]
+    fn fedora_compiles_the_module_for_every_kernel_before_checking_it() {
+        let kernels = "/usr/lib/modules/7.3.9-300.fc45.x86_64\n";
+        let runner = Recorder::default().answer("find /usr/lib/modules", kernels);
+        configure(Chroot { runner: &runner }, &on("fedora", "nvidia-open")).unwrap();
+        let lines = runner.lines();
+        let at = |part: &str| lines.iter().position(|line| line.contains(part)).unwrap();
+        let build = at("akmods --force --kernels 7.3.9-300.fc45.x86_64");
+        let check = at("modinfo -k 7.3.9-300.fc45.x86_64 --field filename nvidia");
+        assert!(build < check);
+        assert!(
+            runner
+                .find(MODULE_SETTINGS)
+                .has_input("blacklist nouveau\n")
+        );
+        let initramfs = runner.find("dracut.conf.d");
+        assert!(initramfs.has_input("omit_drivers+=\" nouveau \"\n"));
+        assert!(!initramfs.has_input("force_drivers"));
+        let last = lines.last().unwrap();
+        assert!(last.ends_with("dracut --force --regenerate-all"), "{last}");
+    }
+
+    #[test]
+    fn a_module_that_fails_to_compile_stops_the_install_on_fedora() {
+        let kernels = "/usr/lib/modules/7.3.9-300.fc45.x86_64\n";
+        let runner = Recorder::default()
+            .answer("find /usr/lib/modules", kernels)
+            .fail("modinfo");
+        let result = configure(Chroot { runner: &runner }, &on("fedora", "nvidia-open"));
+        let Err(Failure::Problem(problem)) = result else {
+            panic!("it worked");
+        };
+        assert_eq!(problem.code, "driver_not_built");
+        assert!(!runner.lines().concat().contains("dracut --force"));
+    }
+
     #[test]
     fn mesa_needs_no_setup() {
         let runner = Recorder::default();
@@ -109,11 +271,28 @@ mod tests {
     }
 
     #[test]
-    fn nouveau_is_not_blocked_when_another_card_uses_it() {
-        let runner = Recorder::default();
-        let resolved = with_drivers(&["nvidia-open", "nouveau"]);
-        configure(Chroot { runner: &runner }, &resolved).unwrap();
-        assert!(!runner.find(MODULE_SETTINGS).has_input("blacklist"));
+    fn no_kernel_found_stops_the_install_on_every_distro() {
+        for distro in ["arch", "debian", "ubuntu", "fedora"] {
+            let driver = if distro == "debian" {
+                "nvidia-proprietary"
+            } else {
+                "nvidia-open"
+            };
+            let runner = Recorder::default();
+            let result = configure(Chroot { runner: &runner }, &on(distro, driver));
+            let Err(Failure::Problem(problem)) = result else {
+                panic!("{distro}: it worked");
+            };
+            assert_eq!(problem.code, "kernel_not_found", "{distro}");
+            let lines = runner.lines().concat();
+            for rebuild in [
+                "update-initramfs",
+                "dracut --force",
+                "mkinitcpio --allpresets",
+            ] {
+                assert!(!lines.contains(rebuild), "{distro}: {rebuild}");
+            }
+        }
     }
 
     #[test]

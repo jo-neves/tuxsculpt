@@ -200,7 +200,7 @@ impl Entry {
 
     /// Returns what to add for an option that isn't always wanted.
     #[must_use]
-    pub fn extra(&self, extra: Extra, distro: DistroName) -> Vec<Source> {
+    pub fn extra(&self, extra: Extra, target: &Target) -> Vec<Source> {
         let sources = match extra {
             Extra::Headers => &self.headers,
             Extra::VideoAcceleration => &self.video_acceleration,
@@ -208,10 +208,10 @@ impl Entry {
             Extra::Offload => &self.offload,
         };
         sources
-            .for_distro(distro)
+            .for_distro(target.distro)
             .into_iter()
             .flatten()
-            .map(|source| Source::parse(source))
+            .map(|source| Source::parse(&target.fill_in(source)))
             .collect()
     }
 
@@ -224,11 +224,15 @@ impl Entry {
     /// Returns what to install so that nothing has to be compiled for `kernels`, or `None` if one
     /// of them has no compiled module.
     #[must_use]
-    pub fn prebuilt(&self, distro: DistroName, kernels: &[&str]) -> Option<Vec<Source>> {
-        let prebuilt = self.prebuilt.for_distro(distro)?;
+    pub fn prebuilt(&self, target: &Target, kernels: &[&str]) -> Option<Vec<Source>> {
+        let prebuilt = self.prebuilt.for_distro(target.distro)?;
         let sources: Option<Vec<_>> = kernels.iter().map(|&path| prebuilt.get(path)).collect();
         let sources = sources?.into_iter().flatten();
-        Some(sources.map(|source| Source::parse(source)).collect())
+        Some(
+            sources
+                .map(|source| Source::parse(&target.fill_in(source)))
+                .collect(),
+        )
     }
 
     /// Returns the services to turn on.

@@ -8,6 +8,11 @@ name = "Arch multilib (32-bit packages)"
 owner = "official"
 homepage = "https://wiki.archlinux.org/title/Official_repositories"
 
+[i386]
+name = "32-bit packages (i386)"
+owner = "official"
+homepage = "https://wiki.debian.org/Multiarch/HOWTO"
+
 [debian-contrib]
 name = "Debian contrib"
 owner = "official"

@@ -15,6 +15,7 @@ use crate::{
 
 /// Where the repos for the first packages are written, outside the new system.
 const REPOS_FOLDER: &str = "/run/tuxsculpt/dnf";
+const KEYS_FOLDER: &str = "/usr/share/distribution-gpg-keys/rpmfusion";
 const SELINUX_CONTEXTS: &str = "/etc/selinux/targeted/contexts/files/file_contexts";
 /// What the next steps need. Fedora labels its files for `SELinux`, so it comes with its policy.
 const BASE_PACKAGES: [&str; 12] = [
@@ -158,6 +159,31 @@ pub(super) fn install_packages(chroot: Chroot, packages: &[String]) -> Result<()
         .map(|_| ())
 }
 
+/// Adds RPM Fusion, which has the NVIDIA driver. Fedora ships RPM Fusion's signing keys, so the
+/// release packages are checked against them instead of being trusted for coming from the web.
+pub(super) fn add_rpm_fusion(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    install_packages(chroot, &["distribution-gpg-keys".to_owned()])?;
+    let mut packages = Vec::new();
+    for kind in ["free", "nonfree"] {
+        let key = format!("{KEYS_FOLDER}/RPM-GPG-KEY-rpmfusion-{kind}-fedora-2020");
+        chroot.run("rpm", ["--import", "--", &key])?;
+        let release = &resolved.target.release;
+        packages.push(format!(
+            "https://mirrors.rpmfusion.org/{kind}/fedora/rpmfusion-{kind}-release-{release}.noarch.rpm"
+        ));
+    }
+    let options = [
+        "install",
+        "--assumeyes",
+        "--setopt=localpkg_gpgcheck=1",
+        "--",
+    ];
+    let args = options
+        .into_iter()
+        .chain(packages.iter().map(String::as_str));
+    run_with_retries(chroot.runner, &Chroot::command("dnf", args)).map(|_| ())
+}
+
 /// Sets the language, time zone, keyboard and clock. Each language needs its own package.
 pub(super) fn configure_locale(chroot: Chroot, locale: &Locale) -> Result<(), Failure> {
     if let Some(language) = &locale.language {
@@ -291,6 +317,29 @@ mod tests {
         configure_locale(Chroot { runner: &runner }, &locale).unwrap();
         assert!(!runner.lines().concat().contains("glibc-langpack"));
         assert!(runner.find("/etc/locale.conf").has_input("LANG=C.UTF-8\n"));
+    }
+
+    #[test]
+    fn rpm_fusion_is_added_with_the_signing_keys_that_fedora_ships() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
+        add_rpm_fusion(Chroot { runner: &runner }, &resolved).unwrap();
+        let lines = runner.lines();
+        let at = |part: &str| lines.iter().position(|line| line.contains(part)).unwrap();
+        let keys = at("-- distribution-gpg-keys");
+        let import = at(
+            "rpm --import -- /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020",
+        );
+        let install = at("rpmfusion-nonfree-release-45.noarch.rpm");
+        assert!(keys < import && import < install, "{lines:#?}");
+        let line = &lines[install];
+        assert!(line.contains("--setopt=localpkg_gpgcheck=1"), "{line}");
+        assert!(
+            line.contains(
+                "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm"
+            ),
+            "{line}"
+        );
     }
 
     #[test]

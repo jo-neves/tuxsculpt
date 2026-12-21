@@ -212,7 +212,7 @@ fn kernels_have_headers_where_drivers_are_compiled() {
         {
             if entry.distros().contains(&distro) {
                 assert!(
-                    !entry.extra(Extra::Headers, distro).is_empty(),
+                    !entry.extra(Extra::Headers, &target(distro)).is_empty(),
                     "{path} on {distro}"
                 );
             }

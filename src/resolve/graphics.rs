@@ -164,10 +164,47 @@ fn from_policy(
         return GpuDriver::Nouveau;
     }
     match generation {
+        // Debian's open module doesn't compile on its kernel, so its closed one is used instead.
+        Some(NvidiaGeneration::TuringToAda) if distro == DistroName::Debian => {
+            GpuDriver::NvidiaProprietary
+        }
         Some(NvidiaGeneration::TuringToAda | NvidiaGeneration::BlackwellOrNewer) => {
             GpuDriver::NvidiaOpen
         }
         Some(NvidiaGeneration::MaxwellToVolta) => GpuDriver::NvidiaProprietary,
         Some(NvidiaGeneration::Legacy) | None => GpuDriver::Nouveau,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nvidia(pci_id: &str) -> Gpu {
+        Gpu {
+            vendor: GpuVendor::Nvidia,
+            pci_id: pci_id.to_owned(),
+        }
+    }
+
+    fn choice(distro: DistroName, pci_id: &str, policy: GraphicsPolicy) -> GpuDriver {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        from_policy(&nvidia(pci_id), policy, distro, &config)
+    }
+
+    #[test]
+    fn debian_uses_the_closed_module_because_its_open_one_does_not_compile() {
+        // 10de:2684 is an RTX 4090, which works with both modules elsewhere.
+        for policy in [GraphicsPolicy::Auto, GraphicsPolicy::Proprietary] {
+            assert_eq!(
+                choice(DistroName::Debian, "10de:2684", policy),
+                GpuDriver::NvidiaProprietary,
+                "{policy:?}"
+            );
+        }
+        assert_eq!(
+            choice(DistroName::Ubuntu, "10de:2684", GraphicsPolicy::Auto),
+            GpuDriver::NvidiaOpen
+        );
     }
 }

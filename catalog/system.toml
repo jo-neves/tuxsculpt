@@ -11,6 +11,7 @@ install.fedora = ["kernel"]
 install.alpine = ["linux-lts"]
 headers.arch = ["linux-headers"]
 headers.debian = ["linux-headers-amd64"]
+headers.fedora = ["kernel-devel"]
 
 ["kernel.official.lts"]
 summary = "A long-term support kernel. It changes less often."
@@ -68,6 +69,7 @@ headers.debian = ["repo:liquorix/linux-headers-liquorix-amd64"]
 ["kernel.kernel-vanilla.default"]
 summary = "Unmodified kernels built for Fedora. They're unofficial."
 install.fedora = ["repo:kernel-vanilla/kernel"]
+headers.fedora = ["repo:kernel-vanilla/kernel-devel"]
 
 ["kernel.mainline.default"]
 summary = "Unmodified kernels built by Ubuntu for testing. They get no security updates."

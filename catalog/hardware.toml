@@ -24,6 +24,9 @@ install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
 install.alpine = ["mesa-dri-gallium", "mesa-vulkan-ati", "mesa-vulkan-intel"]
+lib32.debian = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
+lib32.ubuntu = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
+lib32.fedora = ["mesa-libGL.i686", "mesa-dri-drivers.i686", "mesa-vulkan-drivers.i686"]
 
 ["graphics.gpus.driver.nouveau"]
 details = "Best on GTX 16, RTX 20 and newer. GTX 900 to Volta cards run at low speed."
@@ -35,6 +38,9 @@ install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
 install.alpine = ["mesa-dri-gallium", "mesa-vulkan-nouveau"]
+lib32.debian = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
+lib32.ubuntu = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
+lib32.fedora = ["mesa-libGL.i686", "mesa-dri-drivers.i686", "mesa-vulkan-drivers.i686"]
 
 ["graphics.gpus.driver.nvidia-open"]
 details = "Only the kernel module is open source. The OpenGL and Vulkan libraries are proprietary. Needs GTX 16, RTX 20 or newer."
@@ -45,11 +51,20 @@ prebuilt.arch."kernel.official.lts" = ["nvidia-open-lts", "nvidia-utils"]
 video_acceleration.arch = ["libva-nvidia-driver"]
 lib32.arch = ["repo:multilib/lib32-nvidia-utils"]
 offload.arch = ["nvidia-prime"]
-install.debian = ["repo:debian-contrib/nvidia-open-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
+# The module ships compiled for Ubuntu's kernels. Any other kernel compiles it with DKMS.
 install.ubuntu = ["nvidia-driver-{nvidia}-open"]
+prebuilt.ubuntu."kernel.official.default" = ["nvidia-driver-{nvidia}-open", "linux-modules-nvidia-{nvidia}-open-generic"]
+prebuilt.ubuntu."kernel.official.hwe" = ["nvidia-driver-{nvidia}-open", "linux-modules-nvidia-{nvidia}-open-generic-hwe-{release}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia"]
+video_acceleration.debian = ["repo:debian-contrib/nvidia-vaapi-driver"]
+video_acceleration.ubuntu = ["nvidia-vaapi-driver"]
+video_acceleration.fedora = ["repo:rpmfusion/libva-nvidia-driver"]
+lib32.ubuntu = ["repo:i386/libnvidia-gl-{nvidia}:i386"]
+lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-libs.i686"]
+offload.ubuntu = ["nvidia-prime"]
+unsupported.debian = "Debian's open NVIDIA module doesn't compile on its kernel yet (Debian bug 1143204). Use \"nvidia-proprietary\" for GTX 900 to RTX 40 cards, or \"nouveau\" for newer ones."
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
-builds_modules = ["arch", "debian"]
+builds_modules = ["arch", "debian", "fedora"]
 
 ["graphics.gpus.driver.nvidia-proprietary"]
 details = "For GTX 900 to Volta cards. Driver 580 is the last one that supports them."
@@ -60,9 +75,18 @@ lib32.arch = ["repo:multilib/lib32-glibc", "aur:lib32-nvidia-580xx-utils"]
 offload.arch = ["nvidia-prime"]
 install.debian = ["repo:debian-non-free/nvidia-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
 install.ubuntu = ["nvidia-driver-{nvidia}"]
+prebuilt.ubuntu."kernel.official.default" = ["nvidia-driver-{nvidia}", "linux-modules-nvidia-{nvidia}-generic"]
+prebuilt.ubuntu."kernel.official.hwe" = ["nvidia-driver-{nvidia}", "linux-modules-nvidia-{nvidia}-generic-hwe-{release}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia-580xx"]
+video_acceleration.debian = ["repo:debian-contrib/nvidia-vaapi-driver"]
+video_acceleration.ubuntu = ["nvidia-vaapi-driver"]
+video_acceleration.fedora = ["repo:rpmfusion/libva-nvidia-driver"]
+lib32.debian = ["repo:i386/nvidia-driver-libs:i386"]
+lib32.ubuntu = ["repo:i386/libnvidia-gl-{nvidia}:i386"]
+lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-libs.i686"]
+offload.ubuntu = ["nvidia-prime"]
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
-builds_modules = ["arch", "debian"]
+builds_modules = ["arch", "debian", "fedora"]
 
 ["graphics.compute.cuda"]
 details = "Only works with NVIDIA's own driver."

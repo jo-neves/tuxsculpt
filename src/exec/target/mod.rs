@@ -112,6 +112,9 @@ impl<'a> Installer<'a> {
             Action::Mount => self.storage.mount(),
             Action::Unmount => self.storage.release(),
             Action::Bootstrap { .. } => self.bootstrap(),
+            Action::AddRepo { repo, .. } if repo == "rpmfusion" => {
+                fedora::add_rpm_fusion(chroot, self.resolved)
+            }
             Action::AddRepo { repo, .. } => match repo.strip_prefix("debian-") {
                 Some(component) => apt::add_component(chroot, self.resolved, component),
                 None => packages::add_repo(chroot, repo),

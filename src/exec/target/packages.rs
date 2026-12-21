@@ -23,6 +23,11 @@ pub(in crate::exec) fn add_repo(chroot: Chroot, repo: &str) -> Result<(), Failur
     if repo == "multilib" {
         return change_pacman_settings(chroot, with_multilib);
     }
+    if repo == "i386" {
+        // The package lists are updated before the next install.
+        let command = Chroot::command("dpkg", ["--add-architecture", "i386"]);
+        return chroot.runner.run(&command).map(|_| ());
+    }
     let [name, address] = FLATHUB;
     let args = [
         "remote-add",
@@ -247,6 +252,14 @@ mod tests {
         assert_eq!(settings.matches("ParallelDownloads").count(), 1);
         assert!(settings.contains("[core]"));
         assert_eq!(with_parallel_downloads(&settings, 8), settings);
+    }
+
+    #[test]
+    fn i386_packages_are_turned_on_before_they_are_installed() {
+        let runner = Recorder::default();
+        add_repo(Chroot { runner: &runner }, "i386").unwrap();
+        runner.find("dpkg --add-architecture i386");
+        assert!(!runner.lines().concat().contains("flatpak"));
     }
 
     #[test]

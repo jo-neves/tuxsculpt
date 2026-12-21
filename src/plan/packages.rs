@@ -151,7 +151,7 @@ fn sources(resolved: &Resolved, selection: &Selection) -> Vec<Source> {
         (None, Availability::Unavailable(_)) => Vec::new(),
     };
     for extra in extras(resolved) {
-        sources.extend(entry.extra(extra, resolved.target.distro));
+        sources.extend(entry.extra(extra, &resolved.target));
     }
     sources
 }
@@ -209,7 +209,7 @@ fn prebuilt(resolved: &Resolved, entry: &Entry) -> Option<Vec<Source>> {
         .filter(|key| key.starts_with("kernel."))
         .map(String::as_str)
         .collect();
-    entry.prebuilt(resolved.target.distro, &kernels)
+    entry.prebuilt(&resolved.target, &kernels)
 }
 
 /// Returns whether a driver in the plan compiles a kernel module, so the kernels need headers.

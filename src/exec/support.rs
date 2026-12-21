@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 55] = [
+const SUPPORTED: [&str; 56] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -64,6 +64,7 @@ const SUPPORTED: [&str; 55] = [
     "package_management.flatpak",
     "package_management.flathub",
     "package_management.parallel_downloads",
+    "package_management.third_party_repos",
     "users",
     "apps.catalog",
     "apps.custom",
@@ -101,12 +102,12 @@ pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<
         .collect();
     problems.extend(unsupported_values(resolved));
     problems.extend(ended_release(resolved, today));
-    problems.extend(arch_only_graphics(resolved));
+    problems.extend(arch_only_compute(resolved));
     problems.extend(unsafe_text(resolved));
     problems.extend(
         plan.steps
             .iter()
-            .filter(|step| !is_supported(&step.action, is_arch))
+            .filter(|step| !is_supported(&step.action, resolved.target.distro))
             .map(|step| {
                 // The step's description says it best, and it has no field of its own.
                 Diagnostic {
@@ -263,44 +264,19 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Finds the graphics options that only work on Arch so far. Mesa and Nouveau work everywhere.
-fn arch_only_graphics(resolved: &Resolved) -> Vec<Diagnostic> {
+/// Finds the GPU computing options that only work on Arch so far. Only `OpenCL` works everywhere.
+fn arch_only_compute(resolved: &Resolved) -> Option<Diagnostic> {
     if resolved.target.distro == DistroName::Arch {
-        return Vec::new();
+        return None;
     }
-    let mut problems: Vec<_> = resolved
-        .graphics
-        .iter()
-        .filter(|driver| driver.is_nvidia())
-        .map(|driver| {
-            // The policy chose it when no GPU in the config did.
-            let fix = if driver.field == "graphics.policy" {
-                "Set \"graphics.policy\" to \"open-source\". Nothing was changed."
-            } else {
-                "Use \"nouveau\" in \"graphics.gpus\". Nothing was changed."
-            };
-            not_yet(
-                &driver.field,
-                "NVIDIA's driver can only be installed on Arch so far.",
-            )
-            .fix(fix)
-        })
-        .collect();
     let graphics = resolved.config.graphics.as_ref();
-    if graphics.is_some_and(|graphics| graphics.lib32 == Some(true)) {
-        let message = "32-bit graphics libraries can only be installed on Arch so far.";
-        problems.push(not_yet("graphics.lib32", message));
-    }
     let compute = graphics.and_then(|graphics| graphics.compute.as_ref());
-    if compute
+    let is_other = compute
         .into_iter()
         .flatten()
-        .any(|&platform| platform != ComputePlatform::Opencl)
-    {
-        let message = "Only OpenCL can be set up outside Arch so far.";
-        problems.push(not_yet("graphics.compute", message));
-    }
-    problems
+        .any(|&platform| platform != ComputePlatform::Opencl);
+    let message = "Only OpenCL can be set up outside Arch so far.";
+    is_other.then(|| not_yet("graphics.compute", message))
 }
 
 /// Finds text that would mean something else in the file or command it ends up in.
@@ -384,16 +360,25 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
         .collect()
 }
 
-fn is_supported(action: &Action, is_arch: bool) -> bool {
+/// Returns whether `apply` can run a step on `distro` so far.
+fn is_supported(action: &Action, distro: DistroName) -> bool {
+    let is_arch = distro == DistroName::Arch;
     match action {
         Action::InstallPackages { manager, .. } => {
             matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
         }
-        Action::AddRepo { repo, .. } if !is_arch => matches!(
-            repo.as_str(),
-            "flathub" | "debian-contrib" | "debian-non-free" | "debian-non-free-firmware"
+        // Each repo is added with its own distro's tools, and a config may allow any of them.
+        Action::AddRepo { repo, .. } => matches!(
+            (distro, repo.as_str()),
+            (_, "flathub")
+                | (DistroName::Arch, "multilib")
+                | (DistroName::Debian | DistroName::Ubuntu, "i386")
+                | (
+                    DistroName::Debian,
+                    "debian-contrib" | "debian-non-free" | "debian-non-free-firmware",
+                )
+                | (DistroName::Fedora, "rpmfusion")
         ),
-        Action::AddRepo { repo, .. } => matches!(repo.as_str(), "flathub" | "multilib"),
         // It needs its own installer.
         Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } if !is_arch => matches!(
@@ -663,35 +648,102 @@ mod tests {
     }
 
     #[test]
-    fn graphics_that_only_work_on_arch_are_refused_elsewhere() {
-        for (distro, graphics, path) in [
-            (
-                "debian",
-                json!({ "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] }),
-                "graphics.gpus[0].driver",
-            ),
-            ("debian", json!({ "lib32": true }), "graphics.lib32"),
-            ("fedora", json!({ "compute": ["rocm"] }), "graphics.compute"),
+    fn debian_ubuntu_and_fedora_get_32_bit_graphics_libraries() {
+        for (distro, package) in [
+            ("debian", "mesa-vulkan-drivers:i386"),
+            ("ubuntu", "mesa-vulkan-drivers:i386"),
+            ("fedora", "mesa-vulkan-drivers.i686"),
         ] {
-            let changes = json!({ "distro": { "name": distro }, "graphics": graphics });
-            let found = paths(&changes);
-            assert!(found.iter().any(|found| found == path), "{path}: {found:?}");
+            let changes = json!({
+                "distro": { "name": distro },
+                "graphics": { "gpus": [{ "match": "amd", "driver": "mesa" }], "lib32": true },
+            });
+            assert_eq!(paths(&changes), [""; 0], "{distro}");
+            let steps = format!("{:?}", plan_for(&changes).steps);
+            assert!(steps.contains(package), "{distro}: {steps}");
+        }
+    }
+
+    fn steps_of(changes: &Value) -> String {
+        format!("{:?}", plan_for(changes).steps)
+    }
+
+    #[test]
+    fn nvidia_drivers_come_from_each_distros_own_sources() {
+        let driver = |distro: &str, driver: &str| {
+            let mut changes = json!({
+                "distro": { "name": distro },
+                "graphics": {
+                    "gpus": [{ "match": "nvidia", "driver": driver }],
+                    "video_acceleration": true,
+                    "lib32": true,
+                },
+            });
+            if distro == "fedora" {
+                changes["package_management"] = json!({ "third_party_repos": ["rpmfusion"] });
+            }
+            changes
+        };
+        for (distro, driver_name, wanted) in [
+            // Prebuilt for Ubuntu's kernel, so nothing is compiled.
+            (
+                "ubuntu",
+                "nvidia-open",
+                "linux-modules-nvidia-580-open-generic",
+            ),
+            ("ubuntu", "nvidia-open", "libnvidia-gl-580:i386"),
+            (
+                "ubuntu",
+                "nvidia-proprietary",
+                "linux-modules-nvidia-580-generic",
+            ),
+            ("debian", "nvidia-proprietary", "nvidia-kernel-dkms"),
+            ("debian", "nvidia-proprietary", "nvidia-driver-libs:i386"),
+            ("fedora", "nvidia-open", "akmod-nvidia"),
+            ("fedora", "nvidia-open", "xorg-x11-drv-nvidia-libs.i686"),
+            ("fedora", "nvidia-proprietary", "akmod-nvidia-580xx"),
+        ] {
+            let changes = driver(distro, driver_name);
+            assert_eq!(paths(&changes), [""; 0], "{distro} {driver_name}");
+            let steps = steps_of(&changes);
+            assert!(
+                steps.contains(wanted),
+                "{distro} {driver_name} {wanted}: {steps}"
+            );
         }
     }
 
     #[test]
-    fn nvidia_from_the_policy_is_fixed_in_the_policy() {
-        let mut resolved = resolved(&json!({ "distro": { "name": "debian" } }));
-        resolved.graphics.push(crate::resolve::GraphicsDriver {
-            gpu: None,
-            driver: crate::config::hardware::GpuDriver::NvidiaOpen,
-            branch: "580".to_owned(),
-            field: "graphics.policy".to_owned(),
+    fn rpm_fusion_is_added_for_nvidia_on_fedora() {
+        let changes = json!({
+            "distro": { "name": "fedora" },
+            "package_management": { "third_party_repos": ["rpmfusion"] },
+            "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] },
         });
-        let problems = arch_only_graphics(&resolved);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        let fix = problems[0].fix.as_deref().unwrap_or_default();
-        assert!(fix.contains("\"open-source\""), "{fix}");
+        assert!(steps_of(&changes).contains("rpmfusion"));
+    }
+
+    #[test]
+    fn a_repo_of_another_distro_is_refused_before_anything_changes() {
+        let changes = json!({
+            "distro": { "name": "debian" },
+            "package_management": { "third_party_repos": ["rpmfusion"] },
+        });
+        let problems = unsupported(&plan_for(&changes), &resolved(&changes), TODAY);
+        let messages: Vec<_> = problems.iter().map(|problem| &problem.message).collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("RPM Fusion")),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn gpu_computing_other_than_opencl_is_refused_outside_arch() {
+        let changes =
+            json!({ "distro": { "name": "fedora" }, "graphics": { "compute": ["rocm"] } });
+        assert_eq!(paths(&changes), ["graphics.compute"]);
     }
 
     #[test]
