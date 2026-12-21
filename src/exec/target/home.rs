@@ -11,6 +11,7 @@ pub(super) struct Home<'a> {
 }
 
 impl Home<'_> {
+    /// Returns the home folder's path on the new system.
     pub(super) fn path(self) -> String {
         format!("/home/{}", self.user)
     }
@@ -49,4 +50,53 @@ pub(super) fn homes<'a>(
         chroot,
         user: account.name.as_str(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::exec::testing::{Recorder, resolved};
+
+    #[test]
+    fn files_belong_to_the_user_and_go_in_the_home_folder() {
+        let runner = Recorder::default().fail("test -d");
+        let home = Home {
+            chroot: Chroot { runner: &runner },
+            user: "ana",
+        };
+        home.write(".config/app/settings", "x").unwrap();
+        runner
+            .find("--owner ana --group ana --mode 0755 -- /home/ana/.config /home/ana/.config/app");
+        let file = runner.find(
+            "--owner ana --group ana --mode 0644 -- /dev/stdin /home/ana/.config/app/settings",
+        );
+        assert!(file.has_input("x"));
+    }
+
+    #[test]
+    fn programs_run_as_the_user_in_the_home_folder() {
+        let runner = Recorder::default();
+        let home = Home {
+            chroot: Chroot { runner: &runner },
+            user: "ana",
+        };
+        home.run("git", &["status"]).unwrap();
+        runner.find(
+            "runuser --user ana -- env --ignore-environment --chdir=/home/ana HOME=/home/ana",
+        );
+        runner.find("git status");
+    }
+
+    #[test]
+    fn every_account_has_a_home() {
+        let config = json!({ "users": { "accounts": [{ "name": "ana" }, { "name": "rui" }] } });
+        let resolved = resolved(&config);
+        let runner = Recorder::default();
+        let paths: Vec<_> = homes(Chroot { runner: &runner }, &resolved)
+            .map(Home::path)
+            .collect();
+        assert_eq!(paths, ["/home/ana", "/home/rui"]);
+    }
 }

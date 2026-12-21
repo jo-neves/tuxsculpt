@@ -250,7 +250,8 @@ pub struct Dotfiles {
 #[serde(rename_all = "kebab-case")]
 pub enum DotfilesMethod {
     /// Detect the method from the repository's layout. It may run scripts, so it needs
-    /// `--allow-scripts`.
+    /// `--allow-scripts`. A repository with both Stow package folders and dotfiles at the top
+    /// needs a method set.
     Auto,
     /// GNU Stow.
     Stow,

@@ -116,12 +116,31 @@ pub(in crate::exec) fn install_from_aur(
         .map(String::as_str)
         .filter(|package| *package != helper && *package != source)
         .collect();
+    // An earlier phase may have installed it, or a variant of it that provides it. Only a variant
+    // that is asked for has to be there by name.
+    let is_present = if variant.is_some() {
+        succeeded(chroot.run("pacman", ["--query", "--", source]))?
+    } else {
+        succeeded(chroot.run("pacman", ["--deptest", "--", helper]))?
+    };
     create_builder(chroot)?;
-    let built = build(chroot, helper, source, &packages);
+    let built = build(chroot, helper, (!is_present).then_some(source), &packages);
     // Also after a failure, because this user can install anything without a password.
     let removed = remove_builder(chroot);
-    built.and(removed)?;
-    if is_wanted {
+    // One that was there before belongs to an earlier phase, which decided whether it stays.
+    // Also after a failure, because a resumed install would take a helper left here for such a one.
+    let dropped = if is_present || is_wanted {
+        Ok(())
+    } else {
+        remove_helper(chroot, helper)
+    };
+    built.and(removed).and(dropped)
+}
+
+/// Removes the helper, if it got installed. It must finish, also when the install is cancelled.
+fn remove_helper(chroot: Chroot, helper: &str) -> Result<(), Failure> {
+    let query = Chroot::command("pacman", ["--query", "--", helper]).must_finish();
+    if !succeeded(chroot.runner.run(&query))? {
         return Ok(());
     }
     let remove = Chroot::command(
@@ -170,12 +189,18 @@ fn remove_builder(chroot: Chroot) -> Result<(), Failure> {
     run("rm", &["--recursive", "--force", "--", BUILDER_HOME]).map(|_| ())
 }
 
-/// Builds `source`, the package that provides the `helper` program, then installs `packages`.
-fn build(chroot: Chroot, helper: &str, source: &str, packages: &[&str]) -> Result<(), Failure> {
+/// Builds `source`, the package that provides the `helper` program, unless it's `None` because the
+/// helper is there already. Then installs `packages`.
+fn build(
+    chroot: Chroot,
+    helper: &str,
+    source: Option<&str>,
+    packages: &[&str],
+) -> Result<(), Failure> {
     let as_builder = |folder: &str, program: &str, args: &[&str]| -> Cmd {
         Chroot::command_as(BUILDER, BUILDER_HOME, folder, program, args.iter().copied())
     };
-    if !succeeded(chroot.run("pacman", ["--query", "--", source]))? {
+    if let Some(source) = source {
         let address = format!("https://aur.archlinux.org/{source}.git");
         let folder = format!("{BUILDER_HOME}/{source}");
         let clone = as_builder(BUILDER_HOME, "git", &["clone", "--depth=1", "--", &address]);
@@ -239,7 +264,9 @@ mod tests {
 
     #[test]
     fn aur_packages_are_never_built_as_root() {
-        let runner = Recorder::default().fail("id --user").fail("pacman --query");
+        let runner = Recorder::default()
+            .fail("id --user")
+            .fail("pacman --deptest");
         install_from_aur(Chroot { runner: &runner }, &names(&["eww"]), None).unwrap();
         for line in runner.lines() {
             let builds = line.contains("makepkg") || line.contains(" yay --sync");
@@ -256,7 +283,7 @@ mod tests {
 
     #[test]
     fn the_builder_is_removed_even_after_a_failure() {
-        let runner = Recorder::default().fail("makepkg").fail("pacman --query");
+        let runner = Recorder::default().fail("makepkg").fail("pacman --deptest");
         let result = install_from_aur(Chroot { runner: &runner }, &names(&["eww"]), None);
         assert!(result.is_err());
         let lines = runner.lines();
@@ -293,6 +320,31 @@ mod tests {
         let packages = names(&["paru", "eww"]);
         install_from_aur(Chroot { runner: &runner }, &packages, Some(AurHelper::Paru)).unwrap();
         runner.find("paru --sync --noconfirm --needed --removemake -- eww");
+        let lines = runner.lines().concat();
+        assert!(
+            !lines.contains("makepkg") && !lines.contains("pacman --remove"),
+            "{lines}"
+        );
+    }
+
+    #[test]
+    fn a_helper_that_isnt_wanted_is_removed_after_a_failure() {
+        let runner = Recorder::default()
+            .fail("id --user")
+            .fail("pacman --deptest")
+            .fail("yay --sync");
+        let result = install_from_aur(Chroot { runner: &runner }, &names(&["eww"]), None);
+        assert!(result.is_err());
+        runner.find("pacman --remove --recursive --nosave --noconfirm -- yay");
+    }
+
+    #[test]
+    fn a_helper_from_an_earlier_phase_is_neither_built_again_nor_removed() {
+        // `yay-bin` from an earlier phase provides `yay`, but isn't named `yay`.
+        let runner = Recorder::default().fail("id --user").fail("pacman --query");
+        install_from_aur(Chroot { runner: &runner }, &names(&["eww"]), None).unwrap();
+        runner.find("pacman --deptest -- yay");
+        runner.find("yay --sync --noconfirm --needed --removemake -- eww");
         let lines = runner.lines().concat();
         assert!(
             !lines.contains("makepkg") && !lines.contains("pacman --remove"),

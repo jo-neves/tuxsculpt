@@ -18,6 +18,9 @@ const NIRI_DEFAULT: &str = "/usr/share/doc/niri/default-config.kdl";
 const RIVER_DEFAULT: &str = "/usr/share/river-classic/example/init";
 const BSPWM_DEFAULTS: &str = "/usr/share/doc/bspwm/examples";
 const PASSWORD_PROMPT: &str = "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1";
+/// After the distro's defaults, which are numbered 10, and before `50-user.conf`, so that each user's
+/// own settings still win. `/etc/fonts/local.conf` is read after those and would replace them.
+const FONT_SETTINGS: &str = "/etc/fonts/conf.d/20-tuxsculpt-rendering.conf";
 /// Members can use the sound card before other programs.
 const REALTIME_GROUP: &str = "realtime";
 
@@ -252,7 +255,7 @@ pub(in crate::exec) fn configure_fonts(
          <!-- Written by tuxsculpt. -->\n\
          <fontconfig>\n  <match target=\"font\">\n{edits}  </match>\n</fontconfig>\n"
     );
-    chroot.write("/etc/fonts/local.conf", "0644", settings)
+    chroot.write(FONT_SETTINGS, "0644", settings)
 }
 
 #[cfg(test)]
@@ -366,7 +369,7 @@ mod tests {
         let rendering =
             serde_json::from_value(json!({ "hinting": "slight", "antialiasing": true })).unwrap();
         configure_fonts(Chroot { runner: &runner }, &rendering).unwrap();
-        let settings = runner.find("/etc/fonts/local.conf");
+        let settings = runner.find(FONT_SETTINGS);
         assert!(settings.has_input("<const>hintslight</const>"));
         assert!(settings.has_input("<bool>true</bool>"));
         assert!(!settings.has_input("rgba"));

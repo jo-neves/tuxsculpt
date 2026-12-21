@@ -84,7 +84,7 @@ fn exists(chroot: Chroot, name: &str) -> Result<bool, Failure> {
     };
     let is_person = id.trim().parse().is_ok_and(|id| USER_IDS.contains(&id));
     if !is_person {
-        return Err(Failure::problem(
+        return Err(Failure::in_config(
             "system_account",
             format!("The system uses the name \"{name}\" itself. Give the user another name."),
         ));

@@ -27,7 +27,7 @@ pub(super) struct ApplyArgs {
     )]
     config: Vec<String>,
     /// Change 1 value, as in "tuxsculpt plan".
-    #[arg(long, value_name = "FIELD=VALUE")]
+    #[arg(long, value_name = "FIELD=VALUE", requires = "config")]
     set: Vec<String>,
     /// Only show the plan. Changes nothing.
     #[arg(long, conflicts_with = "resume")]
@@ -221,7 +221,10 @@ mod linux {
             };
         }
         let mut stderr = text::problems(&stop.problems);
-        stderr.push_str(&text::interrupted(stop.reason == Reason::Failed, &log));
+        // While installing, only a problem that resuming can't solve says how to fix it.
+        let can_resume = stop.problems.iter().all(|problem| problem.fix.is_none());
+        let has_failed = stop.reason == Reason::Failed;
+        stderr.push_str(&text::interrupted(has_failed, can_resume, &log));
         Reply {
             stdout: String::new(),
             stderr,

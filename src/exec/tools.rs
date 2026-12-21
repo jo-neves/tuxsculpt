@@ -32,7 +32,12 @@ const fn tool(program: &'static str, [arch, debian, fedora, alpine]: [&'static s
     }
 }
 
-const ALWAYS: [Tool; 9] = [
+const ALWAYS: [Tool; 10] = [
+    // Every command starts through it.
+    tool(
+        "setsid",
+        ["util-linux", "util-linux", "util-linux", "util-linux-misc"],
+    ),
     tool("sfdisk", ["util-linux", "fdisk", "util-linux", "sfdisk"]),
     tool("blkid", ["util-linux", "util-linux", "util-linux", "blkid"]),
     tool("mount", ["util-linux", "mount", "util-linux", "mount"]),
@@ -188,7 +193,9 @@ mod tests {
     fn only_what_the_config_needs_is_required() {
         let plain = names(&required(&resolved(&json!({}))));
         assert!(
-            plain.contains(&"pacstrap") && plain.contains(&"mkfs.ext4"),
+            ["pacstrap", "mkfs.ext4", "setsid"]
+                .iter()
+                .all(|program| plain.contains(program)),
             "{plain:?}"
         );
         assert!(

@@ -59,7 +59,7 @@ fn check_modules(chroot: Chroot) -> Result<(), Failure> {
         let args = ["-k", version, "--field", "filename", "nvidia"];
         chroot.run("modinfo", args).map_err(|failure| match failure {
             Failure::Cancelled => failure,
-            Failure::Problem(_) => Failure::problem(
+            Failure::Problem(_) => Failure::in_config(
                 "driver_not_built",
                 format!("NVIDIA's driver wasn't installed for Linux {version}. Set the driver to \"nouveau\" in \"graphics.gpus\", or choose another kernel."),
             ),

@@ -86,12 +86,17 @@ pub(super) const RESUME: &str = "Run the same command again with \"--resume\" to
 
 /// Says what to do after an install stopped before it finished.
 #[cfg(target_os = "linux")]
-pub(super) fn interrupted(has_failed: bool, log: &str) -> String {
+pub(super) fn interrupted(has_failed: bool, can_resume: bool, log: &str) -> String {
+    let resume = if can_resume {
+        format!("\n{RESUME}\n")
+    } else {
+        String::new()
+    };
     if !has_failed {
-        return format!("\n{RESUME}\n");
+        return resume;
     }
     format!(
-        "\n{RESUME}\n\n\
+        "{resume}\n\
          The log is {log}. It's lost when this computer restarts.\n\
          If this looks like a bug, create a report, which leaves out secrets and personal details. \
          Use \"--output\" to save it on another disk, such as a USB stick:\n  \

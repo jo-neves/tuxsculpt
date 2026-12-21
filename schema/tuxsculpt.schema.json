@@ -1310,7 +1310,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Detect the method from the repository's layout. It may run scripts, so it needs\n`--allow-scripts`.",
+          "description": "Detect the method from the repository's layout. It may run scripts, so it needs\n`--allow-scripts`. A repository with both Stow package folders and dotfiles at the top\nneeds a method set.",
           "type": "string"
         },
         {

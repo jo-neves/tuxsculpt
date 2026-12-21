@@ -123,7 +123,7 @@ tuxsculpt apply -c my.json --plan-id <id> --yes --json
 - `--yes` agrees to install, not to lose data. **Ask the user before you add any of these flags.**
 - Secrets come from environment variables, or from `--secrets-file <file>`, a JSON object like `{ "my_password": "…" }`.
 - `--log-format json` prints a `step_started`, `step_done` or `error` event on each line of standard error.
-- **To continue an install** that failed, crashed or was cancelled, run the same command with `--resume`. After a restart, it reads what was done from the disk, so keep `-c my.json`. A config with a `password_hash` always needs it.
+- **To continue an install** that failed, crashed or was cancelled, run the same command with `--resume`. After a restart, it reads what was done from the disk, so keep `-c my.json`. A config with a `password_hash` always needs it. When the `fix` of a problem says to change the config, start again without `--resume`: the plan changes with the config.
 - Ctrl+C or SIGTERM stops after the current step. A second one stops the step too, unless that would leave it half done, like while packages are being installed.
 
 For a disk image, set `disk.target` to `image`. The result has its path in `image`.

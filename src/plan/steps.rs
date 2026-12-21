@@ -405,7 +405,7 @@ impl Builder<'_> {
         let homebrew = group.packages.remove(&Manager::Homebrew);
         for (manager, packages) in group.packages {
             if manager == Manager::Flatpak {
-                self.flathub(phase);
+                self.flathub(phase, prefix);
             }
             self.install(phase, prefix, manager, packages);
         }
@@ -457,10 +457,11 @@ impl Builder<'_> {
         }
     }
 
-    fn flathub(&mut self, phase: Phase) {
+    /// Adds the step that adds Flathub. `prefix` starts its ID, so that each phase gets its own.
+    fn flathub(&mut self, phase: Phase, prefix: &str) {
         self.add(
             phase,
-            "packages.flathub",
+            &format!("{prefix}.flathub"),
             "Add Flathub",
             Action::AddRepo {
                 repo: "flathub".to_owned(),
@@ -514,7 +515,7 @@ impl Builder<'_> {
             .as_ref()
             .is_some_and(|packages| packages.flathub == Some(true));
         if wants_flathub && !has_flatpak_apps {
-            self.flathub(Phase::Packages);
+            self.flathub(Phase::Packages, "packages");
         }
         let git = self
             .resolved

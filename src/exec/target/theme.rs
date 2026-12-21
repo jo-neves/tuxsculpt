@@ -6,6 +6,9 @@ use super::{home, home::Home, palette::Palette, system::Chroot};
 use crate::{config::desktop::DesktopEnvironment, exec::Failure, resolve::Resolved};
 
 pub(super) const WALLPAPER: &str = "/usr/share/backgrounds/tuxsculpt.svg";
+const ENVIRONMENT: &str = "/etc/environment";
+const QT_THEME_VARIABLE: &str = "QT_QPA_PLATFORMTHEME=";
+const QT_THEME: &str = "QT_QPA_PLATFORMTHEME=qt6ct";
 
 const WALLPAPER_IMAGE: &str = include_str!("../../../assets/theme/wallpaper.svg");
 const GTK_COLORS: &str = include_str!("../../../assets/theme/gtk.css");
@@ -87,8 +90,8 @@ pub(in crate::exec) fn configure(
         system_defaults(chroot, &fill_in(DCONF, ""))?;
         // KDE and LXQt set the colors of Qt apps themselves.
         if !has(DesktopEnvironment::Kde) && !has(DesktopEnvironment::Lxqt) {
-            let settings = "# Written by tuxsculpt.\nQT_QPA_PLATFORMTHEME=qt6ct\n";
-            chroot.write("/etc/environment", "0644", settings)?;
+            let current = chroot.run("cat", ["--", ENVIRONMENT])?;
+            chroot.write(ENVIRONMENT, "0644", with_qt_theme(&current))?;
         }
     }
     for home in home::homes(chroot, resolved) {
@@ -117,6 +120,21 @@ pub(in crate::exec) fn configure(
         }
     }
     Ok(())
+}
+
+/// Returns the environment file with Qt apps taking their colors from qt6ct. Other lines stay,
+/// because packages and the user may set variables there too.
+fn with_qt_theme(environment: &str) -> String {
+    let others = environment
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(QT_THEME_VARIABLE));
+    others
+        .chain([QT_THEME])
+        .fold(String::new(), |mut text, line| {
+            text.push_str(line);
+            text.push('\n');
+            text
+        })
 }
 
 /// Sets the defaults of GNOME, and of desktops that keep their settings in the same place.
@@ -233,5 +251,14 @@ mod tests {
         };
         assert!(!with("kde"));
         assert!(with("hyprland"));
+    }
+
+    #[test]
+    fn the_qt_theme_keeps_other_variables() {
+        let current = "# Comment.\nEDITOR=nvim\nQT_QPA_PLATFORMTHEME=gtk3\n";
+        let expected = "# Comment.\nEDITOR=nvim\nQT_QPA_PLATFORMTHEME=qt6ct\n";
+        assert_eq!(with_qt_theme(current), expected);
+        assert_eq!(with_qt_theme(expected), expected);
+        assert_eq!(with_qt_theme(""), "QT_QPA_PLATFORMTHEME=qt6ct\n");
     }
 }

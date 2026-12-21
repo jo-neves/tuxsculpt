@@ -284,7 +284,7 @@ pub(in crate::exec) fn configure_locale(chroot: Chroot, locale: &Locale) -> Resu
             .run("test", ["-f", &file])
             .map_err(|failure| match failure {
                 Failure::Cancelled => failure,
-                Failure::Problem(_) => Failure::problem(
+                Failure::Problem(_) => Failure::in_config(
                     "unknown_timezone",
                     format!("There's no time zone named \"{timezone}\"."),
                 ),

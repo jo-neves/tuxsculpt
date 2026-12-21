@@ -67,6 +67,14 @@ impl Failure {
         Self::Problem(Box::new(Diagnostic::general(code, message)))
     }
 
+    /// A problem that only a change to the config solves. The plan changes with the config, so the
+    /// install can't be continued.
+    fn in_config(code: &'static str, message: String) -> Self {
+        let problem = Diagnostic::general(code, message)
+            .fix("Change the config, then install again without \"--resume\".");
+        Self::Problem(Box::new(problem))
+    }
+
     pub(crate) fn into_diagnostic(self) -> Diagnostic {
         match self {
             Self::Cancelled => Diagnostic::general(

@@ -19,7 +19,7 @@ const SCRIPT: &str = "install.sh";
 const NEOVIM_FOLDER: &str = ".config/nvim";
 /// Files for Git, its hosts, Stow and editors. They say nothing about the layout. Matched by whole
 /// name, so that `.gitconfig` still counts.
-const NOT_DOTFILES: [&str; 10] = [
+const NOT_DOTFILES: [&str; 11] = [
     ".gitattributes",
     ".github",
     ".gitignore",
@@ -28,6 +28,7 @@ const NOT_DOTFILES: [&str; 10] = [
     ".gitlab-ci.yml",
     ".gitmodules",
     ".stow-local-ignore",
+    ".stowrc",
     ".editorconfig",
     ".pre-commit-config.yaml",
 ];
@@ -68,12 +69,8 @@ pub(in crate::exec) fn apply(chroot: Chroot, dotfiles: &Dotfiles) -> Result<(), 
     let listed = home.run("git", &list)?;
     let files: Vec<_> = listed.split('\0').filter(|file| !file.is_empty()).collect();
     let method = match dotfiles.method {
-        DotfilesMethod::Auto => detect(&files).ok_or_else(|| {
-            Failure::problem(
-                "unknown_dotfiles_layout",
-                "The layout of the dotfiles isn't one that tuxsculpt knows. Set \"dotfiles.method\" to how they're applied.".to_owned(),
-            )
-        })?,
+        DotfilesMethod::Auto => detect(&files)
+            .map_err(|message| Failure::in_config("unknown_dotfiles_layout", message.to_owned()))?,
         method => method,
     };
     match method {
@@ -106,27 +103,38 @@ fn download_submodules(home: Home) -> Result<(), Failure> {
     run_with_retries(home.chroot.runner, &command).map(|_| ())
 }
 
-/// Finds out how a repository is meant to be applied, from the files in it.
-fn detect(files: &[&str]) -> Option<DotfilesMethod> {
+/// Finds out how a repository is meant to be applied, from the files in it. Fails with a message
+/// for the user when the layout is unknown, or could be either a copy or Stow packages.
+fn detect(files: &[&str]) -> Result<DotfilesMethod, &'static str> {
     let is_chezmoi = |file: &&str| file.starts_with("dot_") || file.starts_with(".chezmoi");
     if files.iter().any(is_chezmoi) {
-        return Some(DotfilesMethod::Chezmoi);
+        return Ok(DotfilesMethod::Chezmoi);
     }
     if files.contains(&SCRIPT) {
-        return Some(DotfilesMethod::Script);
+        return Ok(DotfilesMethod::Script);
     }
     let is_in_home = |file: &&str| {
         let name = file.split_once('/').map_or(*file, |(folder, _)| folder);
         name.starts_with('.') && !NOT_DOTFILES.contains(&name)
     };
-    if files.iter().any(is_in_home) {
-        return Some(DotfilesMethod::Copy);
-    }
     let is_package = |file: &&str| {
-        file.split_once('/')
-            .is_some_and(|(_, inside)| inside.starts_with('.'))
+        file.split_once('/').is_some_and(|(folder, inside)| {
+            let top = inside.split_once('/').map_or(inside, |(top, _)| top);
+            // Such as `docs/.gitkeep`, which doesn't make `docs` a package.
+            !folder.starts_with('.') && top.starts_with('.') && !NOT_DOTFILES.contains(&top)
+        })
     };
-    files.iter().any(is_package).then_some(DotfilesMethod::Stow)
+    // Guessing wrong would put package folders in the home folder, or leave dotfiles out.
+    match (files.iter().any(is_in_home), files.iter().any(is_package)) {
+        (true, true) => Err(
+            "The dotfiles have both Stow package folders and dotfiles at the top, so tuxsculpt can't tell how they're applied. Set \"dotfiles.method\" to \"stow\" or \"copy\".",
+        ),
+        (true, false) => Ok(DotfilesMethod::Copy),
+        (false, true) => Ok(DotfilesMethod::Stow),
+        (false, false) => Err(
+            "The layout of the dotfiles isn't one that tuxsculpt knows. Set \"dotfiles.method\" to how they're applied.",
+        ),
+    }
 }
 
 /// Moves the repository to where chezmoi expects it, and applies it.
@@ -281,28 +289,58 @@ mod tests {
     #[test]
     fn the_layout_decides_the_method() {
         for (files, expected) in [
-            (
-                &["README.md", "dot_zshrc"][..],
-                Some(DotfilesMethod::Chezmoi),
-            ),
-            (
-                &[".chezmoiroot", "home/dot_zshrc"],
-                Some(DotfilesMethod::Chezmoi),
-            ),
-            (&["install.sh", "zsh/.zshrc"], Some(DotfilesMethod::Script)),
+            (&["README.md", "dot_zshrc"][..], DotfilesMethod::Chezmoi),
+            (&[".chezmoiroot", "home/dot_zshrc"], DotfilesMethod::Chezmoi),
+            (&["install.sh", "zsh/.zshrc"], DotfilesMethod::Script),
             (
                 &[".gitignore", ".config/nvim/init.lua"],
-                Some(DotfilesMethod::Copy),
+                DotfilesMethod::Copy,
             ),
             (
                 &[".gitignore", "nvim/.config/nvim/init.lua"],
-                Some(DotfilesMethod::Stow),
+                DotfilesMethod::Stow,
             ),
-            (&["README.md", ".gitconfig"], Some(DotfilesMethod::Copy)),
-            (&["README.md", "docs/setup.md", ".github/x.yml"], None),
+            (&["README.md", ".gitconfig"], DotfilesMethod::Copy),
+            (&[".github/x.yml", ".config/.keep"], DotfilesMethod::Copy),
+            (&[".zshrc", "docs/.gitkeep"], DotfilesMethod::Copy),
+            (&[".stowrc", "zsh/.zshrc"], DotfilesMethod::Stow),
         ] {
-            assert_eq!(detect(files), expected, "{files:?}");
+            assert_eq!(detect(files), Ok(expected), "{files:?}");
         }
+    }
+
+    #[test]
+    fn a_layout_that_isnt_clear_isnt_guessed() {
+        for files in [
+            &["README.md", "docs/setup.md", ".github/x.yml"][..],
+            // Stow packages next to dotfiles that Copy would apply.
+            &["zsh/.zshrc", "nvim/.config/nvim/init.lua", ".stylua.toml"],
+        ] {
+            assert!(detect(files).is_err(), "{files:?}");
+        }
+    }
+
+    #[test]
+    fn a_mixed_layout_says_what_to_do() {
+        let runner = Recorder::default().answer("ls-files", "zsh/.zshrc\0.envrc\0");
+        let dotfiles = Dotfiles {
+            user: "ana",
+            repo: REPO,
+            reference: None,
+            method: DotfilesMethod::Auto,
+            packages: &[],
+        };
+        let result = apply(Chroot { runner: &runner }, &dotfiles);
+        let Err(Failure::Problem(problem)) = result else {
+            panic!("it worked");
+        };
+        assert_eq!(problem.code, "unknown_dotfiles_layout");
+        assert!(
+            problem.message.contains("dotfiles.method"),
+            "{}",
+            problem.message
+        );
+        assert!(!runner.lines().concat().contains("checkout-index"));
     }
 
     #[test]
