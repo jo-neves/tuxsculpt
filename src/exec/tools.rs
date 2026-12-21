@@ -1,20 +1,24 @@
 //! The programs an install runs, and how to get the missing ones.
 
-use std::{collections::BTreeSet, env, ffi::OsStr, fs};
+use std::{borrow::Cow, collections::BTreeSet, env, ffi::OsStr, fs};
 
 use super::{
     Failure,
     command::{Cmd, Runner, run_with_retries},
 };
 use crate::{
-    config::storage::{Filesystem, ImageFormat},
+    config::{
+        storage::{Filesystem, ImageFormat},
+        system::DistroName,
+    },
     resolve::Resolved,
 };
 
 /// A program, and the package that has it on each distro `tuxsculpt` may run on.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Tool {
-    pub(super) program: &'static str,
+    /// Its name, or its full path when it's a file other than a program.
+    pub(super) program: Cow<'static, str>,
     arch: &'static str,
     /// Debian and Ubuntu.
     debian: &'static str,
@@ -24,7 +28,7 @@ pub(super) struct Tool {
 
 const fn tool(program: &'static str, [arch, debian, fedora, alpine]: [&'static str; 4]) -> Tool {
     Tool {
-        program,
+        program: Cow::Borrowed(program),
         arch,
         debian,
         fedora,
@@ -32,7 +36,7 @@ const fn tool(program: &'static str, [arch, debian, fedora, alpine]: [&'static s
     }
 }
 
-const ALWAYS: [Tool; 10] = [
+const ALWAYS: [Tool; 9] = [
     // Every command starts through it.
     tool(
         "setsid",
@@ -45,9 +49,32 @@ const ALWAYS: [Tool; 10] = [
     tool("udevadm", ["systemd", "udev", "systemd-udev", "eudev"]),
     tool("mkfs.ext4", ["e2fsprogs"; 4]),
     tool("mkfs.fat", ["dosfstools"; 4]),
-    tool("pacstrap", ["arch-install-scripts"; 4]),
     tool("arch-chroot", ["arch-install-scripts"; 4]),
 ];
+const PACSTRAP: Tool = tool("pacstrap", ["arch-install-scripts"; 4]);
+const DEBOOTSTRAP: Tool = tool("debootstrap", ["debootstrap"; 4]);
+// The keys that packages are checked with are files, so they're named by their full path.
+const DEBIAN_KEYS: Tool = tool(
+    "/usr/share/keyrings/debian-archive-keyring.gpg",
+    [
+        "debian-archive-keyring",
+        "debian-archive-keyring",
+        "debian-keyring",
+        "debian-archive-keyring",
+    ],
+);
+const UBUNTU_KEYS: Tool = tool(
+    "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+    [
+        "ubuntu-keyring",
+        "ubuntu-keyring",
+        "ubu-keyring",
+        "ubuntu-keyring",
+    ],
+);
+const DNF: Tool = tool("dnf5", ["dnf5"; 4]);
+/// The package with Fedora's keys. Each release has its own, so the file is named in [`fedora_keys`].
+const FEDORA_KEYS: Tool = tool("", ["distribution-gpg-keys"; 4]);
 const LUKS: Tool = tool("cryptsetup", ["cryptsetup"; 4]);
 const LOOP: Tool = tool("losetup", ["util-linux", "mount", "util-linux", "losetup"]);
 const CONVERT: Tool = tool(
@@ -61,13 +88,29 @@ const BTRFS: [Tool; 2] = [
 const XFS: Tool = tool("mkfs.xfs", ["xfsprogs"; 4]);
 const F2FS: Tool = tool("mkfs.f2fs", ["f2fs-tools"; 4]);
 
+/// Returns the file with the key that checks the packages of a Fedora `release`.
+fn fedora_keys(release: &str) -> Tool {
+    Tool {
+        program: Cow::Owned(format!(
+            "/usr/share/distribution-gpg-keys/fedora/RPM-GPG-KEY-fedora-{release}-primary"
+        )),
+        ..FEDORA_KEYS
+    }
+}
+
 /// Returns every program that installing this config runs on this computer.
-pub(super) fn required(resolved: &Resolved) -> Vec<&'static Tool> {
-    let mut tools: Vec<_> = ALWAYS.iter().collect();
+pub(super) fn required(resolved: &Resolved) -> Vec<Tool> {
+    let mut tools: Vec<_> = ALWAYS.to_vec();
+    match resolved.target.distro {
+        DistroName::Debian => tools.extend([DEBOOTSTRAP, DEBIAN_KEYS]),
+        DistroName::Ubuntu => tools.extend([DEBOOTSTRAP, UBUNTU_KEYS]),
+        DistroName::Fedora => tools.extend([DNF, fedora_keys(&resolved.target.release)]),
+        DistroName::Arch | DistroName::Alpine => tools.push(PACSTRAP),
+    }
     match resolved.filesystem {
-        Filesystem::Btrfs => tools.extend(&BTRFS),
-        Filesystem::Xfs => tools.push(&XFS),
-        Filesystem::F2fs => tools.push(&F2FS),
+        Filesystem::Btrfs => tools.extend(BTRFS),
+        Filesystem::Xfs => tools.push(XFS),
+        Filesystem::F2fs => tools.push(F2FS),
         Filesystem::Ext4 | Filesystem::Vfat | Filesystem::Zfs => {}
     }
     if resolved
@@ -76,10 +119,10 @@ pub(super) fn required(resolved: &Resolved) -> Vec<&'static Tool> {
         .as_ref()
         .is_some_and(|encryption| encryption.luks == Some(true))
     {
-        tools.push(&LUKS);
+        tools.push(LUKS);
     }
     if resolved.is_image() {
-        tools.push(&LOOP);
+        tools.push(LOOP);
         let image = resolved
             .config
             .disk
@@ -87,19 +130,19 @@ pub(super) fn required(resolved: &Resolved) -> Vec<&'static Tool> {
             .and_then(|disk| disk.image.as_ref());
         let format = image.and_then(|image| image.format);
         if !matches!(format, None | Some(ImageFormat::Raw)) {
-            tools.push(&CONVERT);
+            tools.push(CONVERT);
         }
     }
     tools
 }
 
 /// Returns the required programs that aren't in any folder of `path`.
-pub(super) fn missing(resolved: &Resolved, path: &OsStr) -> Vec<&'static Tool> {
+pub(super) fn missing(resolved: &Resolved, path: &OsStr) -> Vec<Tool> {
     let folders: Vec<_> = env::split_paths(path).collect();
-    let is_missing = |tool: &&Tool| {
+    let is_missing = |tool: &Tool| {
         !folders
             .iter()
-            .any(|folder| folder.join(tool.program).is_file())
+            .any(|folder| folder.join(tool.program.as_ref()).is_file())
     };
     required(resolved).into_iter().filter(is_missing).collect()
 }
@@ -138,7 +181,7 @@ impl HostManager {
     }
 
     /// Returns the command that installs the packages of `tools`.
-    pub(super) fn install_command(self, tools: &[&Tool]) -> Cmd {
+    pub(super) fn install_command(self, tools: &[Tool]) -> Cmd {
         let packages: BTreeSet<_> = tools.iter().map(|tool| self.package(tool)).collect();
         let (program, options): (_, &[&str]) = match self {
             Self::Pacman => (
@@ -157,7 +200,7 @@ impl HostManager {
 pub(super) fn install(
     runner: &dyn Runner,
     manager: HostManager,
-    tools: &[&Tool],
+    tools: &[Tool],
 ) -> Result<(), Failure> {
     if manager == HostManager::Apt {
         run_with_retries(runner, &Cmd::new("apt-get", ["update"]))?;
@@ -185,8 +228,8 @@ mod tests {
     use super::*;
     use crate::exec::testing::{Recorder, resolved};
 
-    fn names(tools: &[&Tool]) -> Vec<&'static str> {
-        tools.iter().map(|tool| tool.program).collect()
+    fn names(tools: &[Tool]) -> Vec<String> {
+        tools.iter().map(|tool| tool.program.to_string()).collect()
     }
 
     #[test]
@@ -195,11 +238,12 @@ mod tests {
         assert!(
             ["pacstrap", "mkfs.ext4", "setsid"]
                 .iter()
-                .all(|program| plain.contains(program)),
+                .all(|program| plain.iter().any(|name| name == program)),
             "{plain:?}"
         );
         assert!(
-            !plain.contains(&"cryptsetup") && !plain.contains(&"qemu-img"),
+            !plain.iter().any(|name| name == "cryptsetup")
+                && !plain.iter().any(|name| name == "qemu-img"),
             "{plain:?}"
         );
         let image = json!({
@@ -208,7 +252,7 @@ mod tests {
         });
         let more = names(&required(&resolved(&image)));
         for program in ["cryptsetup", "qemu-img", "losetup", "mkfs.btrfs"] {
-            assert!(more.contains(&program), "{program}");
+            assert!(more.iter().any(|name| name == program), "{program}");
         }
     }
 
@@ -218,7 +262,10 @@ mod tests {
         std::fs::write(folder.path().join("sfdisk"), "").unwrap();
         let resolved = resolved(&json!({}));
         let missing = names(&missing(&resolved, folder.path().as_os_str()));
-        assert!(!missing.contains(&"sfdisk") && missing.contains(&"pacstrap"));
+        assert!(
+            !missing.iter().any(|name| name == "sfdisk")
+                && missing.iter().any(|name| name == "pacstrap")
+        );
     }
 
     #[test]
@@ -233,5 +280,49 @@ mod tests {
         install(&runner, HostManager::Apt, &required(&resolved)).unwrap();
         assert_eq!(runner.lines()[0], "apt-get update");
         runner.find("apt-get install --yes -- ");
+    }
+
+    #[test]
+    fn debian_and_ubuntu_are_bootstrapped_with_their_own_keys() {
+        for (distro, keyring) in [("debian", "debian-archive"), ("ubuntu", "ubuntu-archive")] {
+            let needed = names(&required(&resolved(
+                &json!({ "distro": { "name": distro } }),
+            )));
+            assert!(
+                needed.iter().any(|name| name == "debootstrap"),
+                "{needed:?}"
+            );
+            assert!(!needed.iter().any(|name| name == "pacstrap"), "{needed:?}");
+            assert!(
+                needed.iter().any(|name| name.contains(keyring)),
+                "{needed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fedora_is_bootstrapped_with_dnf_and_its_keys() {
+        let needed = names(&required(&resolved(
+            &json!({ "distro": { "name": "fedora" } }),
+        )));
+        assert!(needed.iter().any(|name| name == "dnf5"), "{needed:?}");
+        assert!(
+            needed
+                .iter()
+                .any(|name| name.ends_with("RPM-GPG-KEY-fedora-45-primary")),
+            "{needed:?}"
+        );
+    }
+
+    #[test]
+    fn fedora_needs_the_key_of_the_release_it_installs() {
+        let changes = json!({ "distro": { "name": "fedora", "release": "44" } });
+        let needed = names(&required(&resolved(&changes)));
+        assert!(
+            needed
+                .iter()
+                .any(|name| name.ends_with("RPM-GPG-KEY-fedora-44-primary")),
+            "{needed:?}"
+        );
     }
 }

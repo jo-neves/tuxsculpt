@@ -4,12 +4,17 @@ use std::{ops::RangeInclusive, path::Path};
 
 use super::system::Chroot;
 use crate::{
-    config::security::{Account, LoginShell, PrivilegeTool},
+    config::{
+        security::{Account, LoginShell, PrivilegeTool},
+        system::DistroName,
+    },
     exec::{Failure, succeeded},
 };
 
-/// The group whose members can run commands as root.
-const ADMIN_GROUP: &str = "wheel";
+/// Returns the group whose members can run commands as root.
+fn admin_group(distro: DistroName) -> &'static str {
+    if distro.uses_apt() { "sudo" } else { "wheel" }
+}
 /// The IDs that `useradd` gives to people. Lower ones are for the system.
 const USER_IDS: RangeInclusive<u32> = 1000..=60_000;
 
@@ -19,15 +24,20 @@ pub(in crate::exec) fn create(
     account: &Account,
     tool: PrivilegeTool,
     password: Option<&str>,
+    distro: DistroName,
 ) -> Result<(), Failure> {
     let name = account.name.as_str();
     let is_admin = account.admin == Some(true);
     if !exists(chroot, name)? {
         let mut args = vec!["--create-home"];
         if is_admin {
-            args.extend(["--groups", ADMIN_GROUP]);
+            args.extend(["--groups", admin_group(distro)]);
         }
-        if let Some(shell) = account.login_shell {
+        // Debian's and Ubuntu's `useradd` would give them `sh`.
+        let shell = account
+            .login_shell
+            .or_else(|| distro.uses_apt().then_some(LoginShell::Bash));
+        if let Some(shell) = shell {
             args.extend(["--shell", shell_path(shell)]);
         }
         if let Some(full_name) = &account.full_name {
@@ -48,7 +58,7 @@ pub(in crate::exec) fn create(
             .run(&command.input(format!("{name}:{password}\n")))?;
     }
     if is_admin {
-        allow_admins(chroot, tool)?;
+        allow_admins(chroot, tool, admin_group(distro))?;
     }
     let mut keys = String::new();
     for key in account.ssh_keys.iter().flatten() {
@@ -131,16 +141,16 @@ pub(in crate::exec) fn create_home_folders(
     chroot.run("install", args).map(|_| ())
 }
 
-fn allow_admins(chroot: Chroot, tool: PrivilegeTool) -> Result<(), Failure> {
+fn allow_admins(chroot: Chroot, tool: PrivilegeTool, group: &str) -> Result<(), Failure> {
     match tool {
         PrivilegeTool::Sudo => {
-            let rule = format!("%{ADMIN_GROUP} ALL=(ALL:ALL) ALL\n");
+            let rule = format!("%{group} ALL=(ALL:ALL) ALL\n");
             chroot.write("/etc/sudoers.d/10-tuxsculpt", "0440", rule)
         }
         PrivilegeTool::Doas => chroot.write(
             "/etc/doas.conf",
             "0400",
-            format!("permit persist :{ADMIN_GROUP}\n"),
+            format!("permit persist :{group}\n"),
         ),
     }
 }
@@ -184,7 +194,14 @@ mod tests {
 
     fn new_user(account: &Account, tool: PrivilegeTool, password: Option<&str>) -> Recorder {
         let runner = Recorder::default().fail("id --user");
-        create(Chroot { runner: &runner }, account, tool, password).unwrap();
+        create(
+            Chroot { runner: &runner },
+            account,
+            tool,
+            password,
+            DistroName::Arch,
+        )
+        .unwrap();
         runner
     }
 
@@ -245,6 +262,7 @@ mod tests {
             &account(&json!({ "name": "ftp" })),
             PrivilegeTool::Sudo,
             Some(PASSWORD),
+            DistroName::Arch,
         );
         let Err(Failure::Problem(problem)) = result else {
             panic!("it worked");
@@ -288,6 +306,7 @@ mod tests {
             &account(&json!({})),
             PrivilegeTool::Sudo,
             Some(PASSWORD),
+            DistroName::Arch,
         )
         .unwrap();
         assert!(!runner.lines().concat().contains("useradd"));
@@ -305,5 +324,39 @@ mod tests {
         .unwrap();
         runner.find("groupadd --force -- docker");
         runner.find("usermod --append --groups docker,video -- ana");
+    }
+
+    #[test]
+    fn debian_administrators_are_in_the_sudo_group() {
+        let runner = Recorder::default().fail("id --user");
+        let admin = account(&json!({ "admin": true }));
+        let chroot = Chroot { runner: &runner };
+        create(
+            chroot,
+            &admin,
+            PrivilegeTool::Sudo,
+            None,
+            DistroName::Debian,
+        )
+        .unwrap();
+        runner.find("useradd --create-home --groups sudo --shell /usr/bin/bash -- ana");
+        assert!(
+            runner
+                .find("sudoers")
+                .has_input("%sudo ALL=(ALL:ALL) ALL\n")
+        );
+    }
+
+    #[test]
+    fn debian_users_get_bash_unless_they_choose_another_shell() {
+        let shell_of = |changes: Value| {
+            let runner = Recorder::default().fail("id --user");
+            let chroot = Chroot { runner: &runner };
+            let user = account(&changes);
+            create(chroot, &user, PrivilegeTool::Sudo, None, DistroName::Ubuntu).unwrap();
+            runner.find("useradd").to_string()
+        };
+        assert!(shell_of(json!({})).contains("--shell /usr/bin/bash"));
+        assert!(shell_of(json!({ "login_shell": "zsh" })).contains("--shell /usr/bin/zsh"));
     }
 }

@@ -11,7 +11,7 @@ expression: steps(&plan)
   system.packages: Install 10 packages [kernel linux-firmware amd-ucode-firmware btrfs-progs zram-generator fwupd systemd NetworkManager NetworkManager-wifi sudo]
   configure.network: Set up the network
   configure.disk.swap: Set up swap
-  boot.packages: Install 3 packages [grub2-common grub2-efi-x64 efibootmgr]
+  boot.packages: Install 4 packages [grub2-common grub2-efi-x64 shim-x64 efibootmgr]
   boot.install: Install the bootloader
   users.me: Create the user me
   packages.native: Install 14 packages [firefox pipewire wireplumber pipewire-pulseaudio bluez cups cups-filters avahi nss-mdns selinux-policy-targeted firewalld mesa-dri-drivers mesa-vulkan-drivers flatpak]

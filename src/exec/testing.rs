@@ -92,9 +92,11 @@ pub(super) fn resolved(changes: &Value) -> Resolved {
     resolve(&config(changes), None).unwrap()
 }
 
+/// The day that tests plan on.
+pub(super) const TODAY: jiff::civil::Date = jiff::civil::date(2026, 12, 18);
+
 /// Returns the plan for the same config.
 #[track_caller]
 pub(super) fn plan_for(changes: &Value) -> Plan {
-    let today = jiff::civil::date(2026, 12, 18);
-    plan(&config(changes), None, today).unwrap_or_else(|problems| panic!("{problems:#?}"))
+    plan(&config(changes), None, TODAY).unwrap_or_else(|problems| panic!("{problems:#?}"))
 }

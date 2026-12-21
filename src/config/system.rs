@@ -19,7 +19,8 @@ pub struct Distro {
     pub release: Option<String>,
     /// Package mirrors to use instead of the default ones.
     pub mirrors: Option<Vec<HttpsUrl>>,
-    /// Allow a release that no longer gets updates.
+    /// Allow a release that no longer gets updates in `validate` and `plan`. `apply` still refuses
+    /// it, because its packages have moved off the default servers.
     pub allow_unsupported: Option<bool>,
 }
 
@@ -48,6 +49,12 @@ impl DistroName {
         Self::Fedora,
         Self::Alpine,
     ];
+
+    /// Returns whether its packages come from apt.
+    #[must_use]
+    pub fn uses_apt(self) -> bool {
+        matches!(self, Self::Debian | Self::Ubuntu)
+    }
 }
 
 impl std::fmt::Display for DistroName {

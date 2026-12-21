@@ -8,7 +8,7 @@ use crate::{
         hardware::{Network, NetworkManager},
         security::{Firewall, Security, SshServer},
         storage::{Swap, SwapKind},
-        system::Locale,
+        system::{DistroName, Locale},
         text::{HttpsUrl, Size},
     },
     exec::{
@@ -279,20 +279,7 @@ pub(in crate::exec) fn configure_locale(chroot: Chroot, locale: &Locale) -> Resu
         chroot.write("/etc/locale.conf", "0644", format!("LANG={language}\n"))?;
     }
     if let Some(timezone) = &locale.timezone {
-        let file = format!("/usr/share/zoneinfo/{timezone}");
-        chroot
-            .run("test", ["-f", &file])
-            .map_err(|failure| match failure {
-                Failure::Cancelled => failure,
-                Failure::Problem(_) => Failure::in_config(
-                    "unknown_timezone",
-                    format!("There's no time zone named \"{timezone}\"."),
-                ),
-            })?;
-        chroot.run(
-            "ln",
-            ["--symbolic", "--force", "--", &file, "/etc/localtime"],
-        )?;
+        set_timezone(chroot, timezone)?;
     }
     if let Some(layouts) = &locale.keyboard_layouts {
         configure_keyboard(chroot, locale, &layouts.join(","))?;
@@ -303,8 +290,32 @@ pub(in crate::exec) fn configure_locale(chroot: Chroot, locale: &Locale) -> Resu
     Ok(())
 }
 
+/// Sets the time zone. Fails with `unknown_timezone` when the new system doesn't have it.
+pub(super) fn set_timezone(chroot: Chroot, timezone: &str) -> Result<(), Failure> {
+    let file = format!("/usr/share/zoneinfo/{timezone}");
+    chroot
+        .run("test", ["-f", &file])
+        .map_err(|failure| match failure {
+            Failure::Cancelled => failure,
+            Failure::Problem(_) => Failure::in_config(
+                "unknown_timezone",
+                format!("There's no time zone named \"{timezone}\"."),
+            ),
+        })?;
+    chroot
+        .run(
+            "ln",
+            ["--symbolic", "--force", "--", &file, "/etc/localtime"],
+        )
+        .map(|_| ())
+}
+
 /// Sets the desktop's keyboard layouts. Each of these files is for other desktops.
-fn configure_keyboard(chroot: Chroot, locale: &Locale, layouts: &str) -> Result<(), Failure> {
+pub(super) fn configure_keyboard(
+    chroot: Chroot,
+    locale: &Locale,
+    layouts: &str,
+) -> Result<(), Failure> {
     let keymap = locale.console_keymap.as_deref().unwrap_or("us");
     let console = format!("KEYMAP={keymap}\nXKBLAYOUT={layouts}\n");
     chroot.write("/etc/vconsole.conf", "0644", console)?;
@@ -318,7 +329,7 @@ fn configure_keyboard(chroot: Chroot, locale: &Locale, layouts: &str) -> Result<
 
 /// Adds the character set to a language such as `sr_RS@latin`, where it goes before the `@`. Returns
 /// the character set too.
-fn full_locale(language: &str) -> (String, &str) {
+pub(super) fn full_locale(language: &str) -> (String, &str) {
     let (name, modifier) = language
         .find('@')
         .map_or((language, ""), |start| language.split_at(start));
@@ -375,6 +386,7 @@ pub(in crate::exec) fn configure_network(chroot: Chroot, network: &Network) -> R
 pub(in crate::exec) fn configure_security(
     chroot: Chroot,
     security: &Security,
+    distro: DistroName,
 ) -> Result<(), Failure> {
     let ssh = security.ssh.as_ref().filter(|ssh| ssh.enable == Some(true));
     if let Some(ssh) = ssh {
@@ -385,7 +397,12 @@ pub(in crate::exec) fn configure_security(
         )?;
     }
     if security.firewall == Some(Firewall::Nftables) {
-        chroot.write("/etc/nftables.conf", "0644", firewall_rules(ssh))?;
+        let rules = if distro == DistroName::Fedora {
+            "/etc/sysconfig/nftables.conf"
+        } else {
+            "/etc/nftables.conf"
+        };
+        chroot.write(rules, "0644", firewall_rules(ssh))?;
     }
     Ok(())
 }
@@ -637,7 +654,7 @@ mod tests {
     fn the_firewall_lets_ssh_in() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables", "ssh": { "enable": true, "port": 2222, "password_login": false, "root_login": false } })).unwrap();
-        configure_security(chroot(&runner), &security).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Arch).unwrap();
         assert!(
             runner
                 .find("/etc/nftables.conf")
@@ -657,7 +674,7 @@ mod tests {
     fn without_ssh_the_firewall_stays_closed() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Arch).unwrap();
         assert!(!runner.find("/etc/nftables.conf").has_input("tcp dport"));
         assert!(!runner.lines().concat().contains("sshd_config.d"));
     }
@@ -706,5 +723,13 @@ mod tests {
                 .find("zram-generator.conf")
                 .has_input("zram-size = 2048\n")
         );
+    }
+
+    #[test]
+    fn fedora_reads_its_firewall_rules_elsewhere() {
+        let runner = Recorder::default();
+        let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Fedora).unwrap();
+        runner.find("/etc/sysconfig/nftables.conf");
     }
 }

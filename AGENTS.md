@@ -2,7 +2,7 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> `apply` can only install Arch with systemd so far, with or without a desktop. It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd. Desktops, graphics drivers, shells, themes and dotfiles only work on Arch. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 

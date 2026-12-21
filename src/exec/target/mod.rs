@@ -1,8 +1,10 @@
 //! Turns each step of a plan into work on the new system.
 
+pub(super) mod apt;
 pub(super) mod boot;
 mod desktop;
 mod dotfiles;
+pub(super) mod fedora;
 mod graphics;
 mod home;
 mod packages;
@@ -28,7 +30,7 @@ use super::{
 };
 use crate::{
     catalog::CATALOG_VERSION,
-    config::{security::PrivilegeTool, storage::Filesystem},
+    config::{security::PrivilegeTool, storage::Filesystem, system::DistroName},
     plan::{Action, Manager, Plan, Step},
     resolve::Resolved,
 };
@@ -109,12 +111,11 @@ impl<'a> Installer<'a> {
             Action::Format { .. } => self.storage.format(),
             Action::Mount => self.storage.mount(),
             Action::Unmount => self.storage.release(),
-            Action::Bootstrap { .. } => {
-                let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
-                let fstab = self.storage.fstab()? + &system::swap_file_entry(swap);
-                system::bootstrap(chroot, self.resolved, &fstab, &self.storage.crypttab())
-            }
-            Action::AddRepo { repo, .. } => packages::add_repo(chroot, repo),
+            Action::Bootstrap { .. } => self.bootstrap(),
+            Action::AddRepo { repo, .. } => match repo.strip_prefix("debian-") {
+                Some(component) => apt::add_component(chroot, self.resolved, component),
+                None => packages::add_repo(chroot, repo),
+            },
             Action::InstallPackages { manager, packages } => match manager {
                 Manager::Aur => {
                     let options = config.package_management.as_ref();
@@ -123,6 +124,12 @@ impl<'a> Installer<'a> {
                 }
                 Manager::Flatpak => packages::install_flatpaks(chroot, packages),
                 // The other managers are refused before the first step.
+                _ if self.resolved.target.distro.uses_apt() => {
+                    apt::install_packages(chroot, packages)
+                }
+                _ if self.resolved.target.distro == DistroName::Fedora => {
+                    fedora::install_packages(chroot, packages)
+                }
                 _ => system::install_packages(chroot, packages),
             },
             Action::Configure { section, .. } => self.configure(section),
@@ -175,7 +182,14 @@ impl<'a> Installer<'a> {
                     packages,
                 },
             ),
-            Action::WriteState => self.write_state(),
+            Action::WriteState => {
+                self.write_state()?;
+                // Last, so that everything written so far gets a label.
+                if self.resolved.target.distro == DistroName::Fedora {
+                    fedora::label_files(chroot)?;
+                }
+                Ok(())
+            }
             // Refused before the first step.
             _ => Err(Failure::problem(
                 "not_supported_yet",
@@ -196,20 +210,52 @@ impl<'a> Installer<'a> {
         }
     }
 
+    /// Installs the base system, the way its distro does it.
+    fn bootstrap(&self) -> Result<(), Failure> {
+        let (chroot, resolved) = (self.chroot, self.resolved);
+        let disk = resolved.config.disk.as_ref();
+        let swap = disk.and_then(|disk| disk.swap.as_ref());
+        let fstab = self.storage.fstab()? + &system::swap_file_entry(swap);
+        let mut crypttab = self.storage.crypttab();
+        match resolved.target.distro {
+            DistroName::Fedora => {
+                let options =
+                    self.with_startup(|startup| Ok(boot::kernel_options(resolved, startup)))?;
+                fedora::bootstrap(chroot, resolved, &fstab, &crypttab, &options)
+            }
+            DistroName::Debian | DistroName::Ubuntu => {
+                crypttab += &self.storage.root_crypttab()?;
+                apt::bootstrap(chroot, resolved, &fstab, &crypttab)
+            }
+            DistroName::Arch | DistroName::Alpine => {
+                system::bootstrap(chroot, resolved, &fstab, &crypttab)
+            }
+        }
+    }
+
     fn configure(&self, section: &str) -> Result<(), Failure> {
         let config = &self.resolved.config;
         let chroot = self.chroot;
         match section {
-            "locale" => config
-                .locale
-                .as_ref()
-                .map_or(Ok(()), |locale| system::configure_locale(chroot, locale)),
-            "network" => config
-                .network
-                .as_ref()
-                .map_or(Ok(()), |network| system::configure_network(chroot, network)),
+            "locale" => config.locale.as_ref().map_or(Ok(()), |locale| {
+                if self.resolved.target.distro == DistroName::Fedora {
+                    fedora::configure_locale(chroot, locale)
+                } else if self.resolved.target.distro.uses_apt() {
+                    apt::configure_locale(chroot, self.resolved.target.distro, locale)
+                } else {
+                    system::configure_locale(chroot, locale)
+                }
+            }),
+            "network" => config.network.as_ref().map_or(Ok(()), |network| {
+                let distro = self.resolved.target.distro;
+                if distro.uses_apt() {
+                    apt::configure_network(chroot, distro, network)
+                } else {
+                    system::configure_network(chroot, network)
+                }
+            }),
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
-                system::configure_security(chroot, security)
+                system::configure_security(chroot, security, self.resolved.target.distro)
             }),
             "package_management" => config
                 .package_management
@@ -245,19 +291,26 @@ impl<'a> Installer<'a> {
     }
 
     fn install_bootloader(&self) -> Result<(), Failure> {
+        self.with_startup(|startup| boot::install(self.chroot, self.resolved, startup))
+    }
+
+    /// Calls `then` with what's known about the disk for starting from it.
+    fn with_startup<T>(
+        &self,
+        then: impl FnOnce(&Startup) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         let storage = &self.storage;
         let luks_id = storage
             .is_encrypted("root")
             .then(|| storage.luks_id("root"))
             .transpose()?;
-        let startup = Startup {
+        then(&Startup {
             disk: storage.device()?,
             root_id: &storage.root_id()?,
             luks_id: luks_id.as_deref(),
             subvolume: storage.root_subvolume(),
             has_firmware_access: !self.resolved.is_image() && Path::new(EFI_VARIABLES).exists(),
-        };
-        boot::install(self.chroot, self.resolved, &startup)
+        })
     }
 
     fn create_user(&self, name: &str) -> Result<(), Failure> {
@@ -277,7 +330,13 @@ impl<'a> Installer<'a> {
             .password
             .as_ref()
             .and_then(|password| self.secrets.get(password));
-        users::create(self.chroot, account, tool, password)
+        users::create(
+            self.chroot,
+            account,
+            tool,
+            password,
+            self.resolved.target.distro,
+        )
     }
 
     /// Records what was installed, so that `tuxsculpt` can change it later.

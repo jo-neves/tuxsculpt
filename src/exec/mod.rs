@@ -180,7 +180,7 @@ impl Job {
 
     /// Checks that the plan can be installed, and that the user agreed to it.
     fn check(&self, request: &Request) -> Result<(), Stop> {
-        let unsupported = support::unsupported(&self.plan, &self.resolved);
+        let unsupported = support::unsupported(&self.plan, &self.resolved, self.journal.date);
         if !unsupported.is_empty() {
             return Err(Stop::new(Reason::NotReady, unsupported));
         }
@@ -228,7 +228,7 @@ pub(crate) fn apply(request: &Request) -> Result<Installed, Stop> {
 /// Checks this computer, without changing anything unless `install_tools` is set.
 pub(crate) fn check_computer(config: &Config, install_tools: bool) -> Result<(), Stop> {
     let job = Job::new(config, linux::detect().ok(), Zoned::now().date())?;
-    let unsupported = support::unsupported(&job.plan, &job.resolved);
+    let unsupported = support::unsupported(&job.plan, &job.resolved, job.journal.date);
     if !unsupported.is_empty() {
         return Err(Stop::new(Reason::NotReady, unsupported));
     }

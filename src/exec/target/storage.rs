@@ -492,6 +492,19 @@ impl<'a> Storage<'a> {
         })
     }
 
+    /// Returns the line of `/etc/crypttab` that unlocks an encrypted root, for initramfs tools
+    /// that read it from there. Empty when the root isn't encrypted.
+    pub(in crate::exec) fn root_crypttab(&self) -> Result<String, Failure> {
+        if !self.is_encrypted("root") {
+            return Ok(String::new());
+        }
+        // "initramfs" puts it there even when the unlocked volume has another name right now.
+        Ok(format!(
+            "root UUID={} none luks,initramfs\n",
+            self.luks_id("root")?
+        ))
+    }
+
     /// Returns the ID of the root filesystem.
     pub(in crate::exec) fn root_id(&self) -> Result<String, Failure> {
         self.filesystem_id(&self.filesystem_device("root")?)

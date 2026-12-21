@@ -1,8 +1,10 @@
 //! Finds what a config asks for that can't be installed yet, before anything is changed.
 
+use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::{
+    catalog::Catalog,
     config::{
         hardware::{HybridGraphics, NetworkManager},
         security::Firewall,
@@ -73,22 +75,38 @@ const SUPPORTED: [&str; 55] = [
     "services.disable",
 ];
 
-/// Returns a problem for everything in the config that can't be installed yet.
-pub(super) fn unsupported(plan: &Plan, resolved: &Resolved) -> Vec<Diagnostic> {
+/// The fields of [`SUPPORTED`] that only work on Arch so far.
+const ARCH_ONLY: [&str; 9] = [
+    "audio",
+    "desktop",
+    "dotfiles",
+    "fonts",
+    "graphics",
+    "shell",
+    "themes",
+    "package_management.aur_helper",
+    "package_management.parallel_downloads",
+];
+
+/// Returns a problem for everything in the config that can't be installed yet. `today` is the day
+/// of the plan.
+pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<Diagnostic> {
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     let json = serde_json::to_value(&resolved.config).expect("a config converts to JSON");
     let mut fields = Vec::new();
-    unsupported_fields(&json, "", &mut fields);
+    let is_arch = resolved.target.distro == DistroName::Arch;
+    unsupported_fields(&json, "", is_arch, &mut fields);
     let mut problems: Vec<_> = fields
         .iter()
         .map(|path| not_yet(path, &format!("\"{path}\" can't be installed yet.")))
         .collect();
     problems.extend(unsupported_values(resolved));
+    problems.extend(ended_release(resolved, today));
     problems.extend(unsafe_text(resolved));
     problems.extend(
         plan.steps
             .iter()
-            .filter(|step| !is_supported(&step.action))
+            .filter(|step| !is_supported(&step.action, is_arch))
             .map(|step| {
                 // The step's description says it best, and it has no field of its own.
                 Diagnostic {
@@ -110,15 +128,15 @@ fn not_yet(path: &str, message: &str) -> Diagnostic {
 
 /// Collects the fields that are set and not in [`SUPPORTED`]. Turning something off is always
 /// supported.
-fn unsupported_fields(value: &Value, path: &str, found: &mut Vec<String>) {
-    if SUPPORTED.contains(&path) {
+fn unsupported_fields(value: &Value, path: &str, is_arch: bool, found: &mut Vec<String>) {
+    if SUPPORTED.contains(&path) && (is_arch || !ARCH_ONLY.contains(&path)) {
         return;
     }
     match value {
         Value::Object(fields) => {
             for (name, field) in fields {
                 let path = format!("{path}.{name}");
-                unsupported_fields(field, path.trim_start_matches('.'), found);
+                unsupported_fields(field, path.trim_start_matches('.'), is_arch, found);
             }
         }
         Value::Null | Value::Bool(false) => {}
@@ -126,6 +144,24 @@ fn unsupported_fields(value: &Value, path: &str, found: &mut Vec<String>) {
         Value::Array(items) if items.is_empty() => {}
         _ => found.push(path.to_owned()),
     }
+}
+
+/// Refuses a release that stopped getting updates. Its packages have moved off the servers that
+/// the install downloads from, so it would fail after the disk was erased. `allow_unsupported`
+/// doesn't change that.
+fn ended_release(resolved: &Resolved, today: Date) -> Option<Diagnostic> {
+    let distro = resolved.target.distro;
+    let release = &resolved.target.release;
+    let releases = Catalog::get().releases(distro)?;
+    let end = releases.ends.get(release)?;
+    if *end >= today {
+        return None;
+    }
+    let message = format!(
+        "{distro} {release} stopped getting updates on {end}, and its packages are no longer where tuxsculpt downloads them."
+    );
+    let fix = "Use a release that still gets updates. Nothing was changed.";
+    Some(Diagnostic::error("not_supported_yet", "distro.release", message).fix(fix))
 }
 
 /// Finds supported fields with a value that isn't.
@@ -144,11 +180,15 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .as_ref()
         .and_then(|graphics| graphics.hybrid);
     let scheme = config.disk.as_ref().and_then(|disk| disk.scheme);
+    let console_keymap = config
+        .locale
+        .as_ref()
+        .and_then(|locale| locale.console_keymap.as_ref());
     let checks = [
         (
-            resolved.target.distro == DistroName::Arch,
+            resolved.target.distro != DistroName::Alpine,
             "distro.name",
-            "Only Arch can be installed so far.",
+            "Alpine can't be installed yet.",
         ),
         (
             resolved.init == Init::Systemd,
@@ -178,6 +218,19 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             matches!(resolved.loader, Bootloader::Grub | Bootloader::SystemdBoot),
             "boot.loader",
             "Only GRUB and systemd-boot can be installed so far.",
+        ),
+        (
+            // Other bootloaders already have a problem of their own.
+            resolved.target.distro == DistroName::Arch
+                || resolved.loader != Bootloader::SystemdBoot,
+            "boot.loader",
+            "Only GRUB can be installed on Debian, Ubuntu, and Fedora so far.",
+        ),
+        (
+            // Their console takes its layout from "locale.keyboard_layouts", and has no keymaps.
+            !resolved.target.distro.uses_apt() || console_keymap.is_none(),
+            "locale.console_keymap",
+            "Debian and Ubuntu can't set a console keymap yet. Use \"locale.keyboard_layouts\".",
         ),
         (
             matches!(
@@ -291,14 +344,22 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
         .collect()
 }
 
-fn is_supported(action: &Action) -> bool {
+fn is_supported(action: &Action, is_arch: bool) -> bool {
     match action {
         Action::InstallPackages { manager, .. } => {
             matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
         }
+        Action::AddRepo { repo, .. } if !is_arch => matches!(
+            repo.as_str(),
+            "flathub" | "debian-contrib" | "debian-non-free" | "debian-non-free-firmware"
+        ),
         Action::AddRepo { repo, .. } => matches!(repo.as_str(), "flathub" | "multilib"),
         // It needs its own installer.
         Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
+        Action::Configure { section, .. } if !is_arch => matches!(
+            section.as_str(),
+            "disk.swap" | "hardware" | "locale" | "network" | "package_management" | "security"
+        ),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
@@ -350,11 +411,11 @@ mod tests {
     use super::*;
     use crate::{
         config::layers::{preset, preset_names},
-        exec::testing::{plan_for, resolved},
+        exec::testing::{TODAY, plan_for, resolved},
     };
 
     fn paths(changes: &Value) -> Vec<String> {
-        unsupported(&plan_for(changes), &resolved(changes))
+        unsupported(&plan_for(changes), &resolved(changes), TODAY)
             .into_iter()
             .map(|problem| {
                 assert_eq!(problem.code, "not_supported_yet");
@@ -383,7 +444,10 @@ mod tests {
     #[test]
     fn anything_else_is_refused_by_its_field() {
         for (changes, path) in [
-            (json!({ "distro": { "name": "debian" } }), "distro.name"),
+            (
+                json!({ "distro": { "name": "alpine" }, "init": "openrc" }),
+                "distro.name",
+            ),
             (json!({ "disk": { "lvm": true } }), "disk.lvm"),
             (
                 json!({ "encryption": { "luks": true, "unlock": ["passphrase", "tpm2"] } }),
@@ -489,5 +553,76 @@ mod tests {
         }
         assert_eq!(with("@", "/../x"), ["disk.subvolumes.mount"]);
         assert_eq!(with("@", "/my files"), [""; 0]);
+    }
+
+    #[test]
+    fn a_debian_ubuntu_or_fedora_server_is_supported() {
+        for distro in ["debian", "ubuntu", "fedora"] {
+            let server = json!({
+                "distro": { "name": distro },
+                "disk": { "filesystem": "btrfs", "swap": { "type": "zram" } },
+                "encryption": { "luks": true, "passphrase": { "secret": "disk" } },
+                "boot": { "loader": "grub" },
+                "locale": { "language": "en_US", "timezone": "UTC", "keyboard_layouts": ["pt"] },
+                "network": { "hostname": "web-1", "manager": "systemd-networkd" },
+                "security": { "firewall": "nftables", "ssh": { "enable": true } },
+                "hardware": { "microcode": true },
+                "apps": { "catalog": ["neovim"] },
+            });
+            assert_eq!(paths(&server), [""; 0], "{distro}");
+        }
+    }
+
+    #[test]
+    fn an_ended_release_is_refused_even_when_allowed() {
+        for distro in ["debian", "ubuntu", "fedora"] {
+            let release = match distro {
+                "debian" => "11",
+                "ubuntu" => "25.10",
+                _ => "43",
+            };
+            let changes = json!({ "distro": {
+                "name": distro, "release": release, "allow_unsupported": true,
+            } });
+            assert_eq!(paths(&changes), ["distro.release"], "{distro}");
+        }
+        let current = json!({ "distro": { "name": "ubuntu", "release": "26.04" } });
+        assert_eq!(paths(&current), [""; 0]);
+    }
+
+    #[test]
+    fn an_unsupported_bootloader_is_refused_once() {
+        let changes = json!({ "distro": { "name": "debian" }, "boot": { "loader": "limine" } });
+        let found = paths(&changes);
+        let refusals = found.iter().filter(|path| *path == "boot.loader").count();
+        assert_eq!(refusals, 1, "{found:?}");
+    }
+
+    #[test]
+    fn what_only_works_on_arch_is_refused_elsewhere() {
+        for (changes, path) in [
+            (json!({ "desktop": { "environments": ["kde"] } }), "desktop"),
+            (
+                json!({ "boot": { "loader": "systemd-boot" } }),
+                "boot.loader",
+            ),
+            (json!({ "shell": { "profile": "modern-zsh" } }), "shell"),
+            (
+                json!({ "package_management": { "parallel_downloads": 8 } }),
+                "package_management.parallel_downloads",
+            ),
+            (
+                json!({ "locale": { "console_keymap": "pt-latin1" } }),
+                "locale.console_keymap",
+            ),
+        ] {
+            let mut changes = changes;
+            changes["distro"] = json!({ "name": "debian" });
+            let found = paths(&changes);
+            assert!(
+                found.iter().any(|found| found.starts_with(path)),
+                "{path}: {found:?}"
+            );
+        }
     }
 }

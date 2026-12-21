@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::system::Chroot;
 use crate::{
-    config::system::{Bootloader, Firmware},
+    config::system::{Bootloader, DistroName, Firmware},
     exec::Failure,
     resolve::Resolved,
 };
@@ -30,7 +30,14 @@ pub(in crate::exec) fn install(
     startup: &Startup,
 ) -> Result<(), Failure> {
     // The kernel package did this too, but ignored failures.
-    chroot.run("mkinitcpio", ["--allpresets"])?;
+    if resolved.target.distro.uses_apt() {
+        chroot.run("update-initramfs", ["-u", "-k", "all"])?;
+    } else if resolved.target.distro == DistroName::Fedora {
+        fedora_boot_entries(chroot)?;
+        return fedora_grub(chroot, resolved, startup);
+    } else {
+        chroot.run("mkinitcpio", ["--allpresets"])?;
+    }
     match resolved.loader {
         Bootloader::SystemdBoot => systemd_boot(chroot, resolved, startup),
         // Others are refused before anything is changed.
@@ -40,13 +47,115 @@ pub(in crate::exec) fn install(
 
 /// Returns the kernel parameters that unlock the disk, and the ones from the config.
 fn parameters(resolved: &Resolved, startup: &Startup) -> Vec<String> {
-    let unlock = startup.luks_id.map(|id| format!("rd.luks.name={id}=root"));
+    // Debian's and Ubuntu's initramfs reads /etc/crypttab instead.
+    let unlock = startup
+        .luks_id
+        .filter(|_| !resolved.target.distro.uses_apt())
+        .map(|id| format!("rd.luks.name={id}=root"));
     let boot = resolved.config.boot.as_ref();
     let chosen = boot.and_then(|boot| boot.kernel_parameters.clone());
     unlock
         .into_iter()
         .chain(chosen.into_iter().flatten())
         .collect()
+}
+
+/// Returns everything the kernel's command line needs to start the new system.
+pub(super) fn kernel_options(resolved: &Resolved, startup: &Startup) -> String {
+    let mut options = parameters(resolved, startup);
+    // After the parameter that unlocks the disk.
+    let unlocks = usize::from(
+        options
+            .first()
+            .is_some_and(|first| first.starts_with("rd.luks")),
+    );
+    options.insert(unlocks, format!("root=UUID={}", startup.root_id));
+    if let Some(subvolume) = startup.subvolume {
+        options.push(format!("rootflags=subvol=/{subvolume}"));
+    }
+    options.push("rw".to_owned());
+    options.join(" ")
+}
+
+/// Returns the problem of a system that has no kernel to start.
+fn no_kernel() -> Failure {
+    Failure::problem(
+        "no_kernel",
+        "No kernel was installed, so the new system couldn't start.".to_owned(),
+    )
+}
+
+/// Builds each kernel's initramfs and boot menu entry with Fedora's own tool, which also runs
+/// after each kernel update.
+fn fedora_boot_entries(chroot: Chroot) -> Result<(), Failure> {
+    // Only folders with a kernel: packages of extra modules can leave others behind.
+    let args = [
+        "/usr/lib/modules",
+        "-mindepth",
+        "2",
+        "-maxdepth",
+        "2",
+        "-name",
+        "vmlinuz",
+        "-printf",
+        "%h\\n",
+    ];
+    let listed = chroot.run("find", args)?;
+    let versions: Vec<_> = listed
+        .lines()
+        .filter_map(|folder| folder.strip_prefix("/usr/lib/modules/"))
+        .collect();
+    if versions.is_empty() {
+        return Err(no_kernel());
+    }
+    for version in versions {
+        let kernel = format!("/usr/lib/modules/{version}/vmlinuz");
+        chroot.run("kernel-install", ["add", version, &kernel])?;
+        // It can succeed without building one.
+        let initramfs = format!("/boot/initramfs-{version}.img");
+        chroot.run("test", ["-s", &initramfs])?;
+    }
+    Ok(())
+}
+
+/// Fedora's packages put its bootloader on the EFI partition and write the boot entries. What's
+/// left is its menu, and telling the computer about it.
+fn fedora_grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
+    let parameters = parameters(resolved, startup).join(" ");
+    let settings = format!(
+        "# Written by tuxsculpt.\n\
+         GRUB_DEFAULT=saved\n\
+         GRUB_TIMEOUT={}\n\
+         GRUB_DISTRIBUTOR=\"Fedora\"\n\
+         GRUB_CMDLINE_LINUX=\"{parameters}\"\n\
+         GRUB_DISABLE_RECOVERY=true\n\
+         GRUB_ENABLE_BLSCFG=true\n",
+        timeout(resolved).unwrap_or(5)
+    );
+    chroot.write("/etc/default/grub", "0644", settings)?;
+    let is_bios = resolved.target.firmware == Firmware::Bios;
+    if is_bios {
+        chroot.run("grub2-install", ["--target=i386-pc", "--", startup.disk])?;
+        // Fedora's menu script looks at it even here, where nothing else creates it.
+        chroot.run("mkdir", ["--parents", "--", "/boot/efi"])?;
+    }
+    chroot.run("grub2-mkconfig", ["--output=/boot/grub2/grub.cfg"])?;
+    if is_bios || !startup.has_firmware_access {
+        return Ok(());
+    }
+    let args = [
+        "--create",
+        "--disk",
+        startup.disk,
+        // tuxsculpt creates the EFI partition first.
+        "--part",
+        "1",
+        "--label",
+        "Fedora",
+        "--loader",
+        "\\EFI\\fedora\\shimx64.efi",
+    ];
+    chroot.run("efibootmgr", args).map(|_| ())
 }
 
 fn timeout(resolved: &Resolved) -> Option<u16> {
@@ -107,21 +216,9 @@ fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Resul
         .collect();
     kernels.sort_unstable();
     let Some(default) = kernels.first() else {
-        return Err(Failure::problem(
-            "no_kernel",
-            "No kernel was installed, so the new system couldn't start.".to_owned(),
-        ));
+        return Err(no_kernel());
     };
-    let mut options = parameters(resolved, startup);
-    options.insert(
-        usize::from(startup.luks_id.is_some()),
-        format!("root=UUID={}", startup.root_id),
-    );
-    if let Some(subvolume) = startup.subvolume {
-        options.push(format!("rootflags=subvol=/{subvolume}"));
-    }
-    options.push("rw".to_owned());
-    let options = options.join(" ");
+    let options = kernel_options(resolved, startup);
     for kernel in &kernels {
         let entry = format!(
             "title {} ({kernel})\nlinux /vmlinuz-{kernel}\ninitrd /initramfs-{kernel}.img\noptions {options}\n",
@@ -227,6 +324,73 @@ mod tests {
     fn no_kernel_is_a_problem() {
         let runner = Recorder::default();
         let resolved = resolved(&json!({ "boot": { "loader": "systemd-boot" } }));
+        assert!(install(Chroot { runner: &runner }, &resolved, &start()).is_err());
+    }
+
+    #[test]
+    fn debian_builds_its_own_initramfs_and_unlocks_from_crypttab() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({ "distro": { "name": "debian" } }));
+        install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+        runner.find("update-initramfs -u -k all");
+        assert!(!runner.lines().concat().contains("mkinitcpio"));
+        let settings = runner.find("/etc/default/grub");
+        assert!(settings.has_input("GRUB_CMDLINE_LINUX=\"\"\n"));
+        assert!(settings.has_input("GRUB_DISTRIBUTOR=\"Debian\"\n"));
+    }
+
+    #[test]
+    fn fedora_gets_its_initramfs_grub_and_firmware_entry() {
+        let runner =
+            Recorder::default().answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
+        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
+        let startup = Startup {
+            disk: "/dev/vda",
+            ..start()
+        };
+        install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
+        // Folders without a kernel are left out.
+        runner.find("find /usr/lib/modules -mindepth 2 -maxdepth 2 -name vmlinuz");
+        runner.find("kernel-install add 7.3.9.fc45 /usr/lib/modules/7.3.9.fc45/vmlinuz");
+        runner.find("test -s /boot/initramfs-7.3.9.fc45.img");
+        runner.find("grub2-mkconfig --output=/boot/grub2/grub.cfg");
+        runner.find("efibootmgr --create --disk /dev/vda --part 1 --label Fedora --loader");
+        assert!(!runner.lines().concat().contains("grub2-install"));
+        assert!(
+            runner
+                .find("/etc/default/grub")
+                .has_input("GRUB_ENABLE_BLSCFG=true\n")
+        );
+    }
+
+    #[test]
+    fn fedora_installs_grub_itself_only_for_bios() {
+        let runner = Recorder::default();
+        let runner = runner.answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
+        let changes = json!({ "distro": { "name": "fedora" }, "boot": { "firmware": "bios" } });
+        install(Chroot { runner: &runner }, &resolved(&changes), &start()).unwrap();
+        runner.find("grub2-install --target=i386-pc -- /dev/sda");
+        runner.find("mkdir --parents -- /boot/efi");
+        assert!(!runner.lines().concat().contains("efibootmgr"));
+    }
+
+    #[test]
+    fn the_kernel_options_name_the_root_and_unlock_it() {
+        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
+        let startup = Startup {
+            subvolume: Some("@"),
+            ..start()
+        };
+        assert_eq!(
+            kernel_options(&resolved, &startup),
+            "rd.luks.name=3333-4444=root root=UUID=1111-2222 rootflags=subvol=/@ rw"
+        );
+    }
+
+    #[test]
+    fn fedora_without_a_kernel_is_a_problem() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
         assert!(install(Chroot { runner: &runner }, &resolved, &start()).is_err());
     }
 }

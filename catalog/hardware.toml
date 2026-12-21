@@ -201,9 +201,9 @@ services.alpine = ["networkmanager"]
 ["network.manager.systemd-networkd"]
 pick_if = "You run a server with a wired connection."
 install.arch = ["systemd"]
-install.debian = ["systemd"]
-install.ubuntu = ["systemd"]
-install.fedora = ["systemd-networkd"]
+install.debian = ["systemd", "systemd-resolved"]
+install.ubuntu = ["systemd", "systemd-resolved"]
+install.fedora = ["systemd-networkd", "systemd-resolved"]
 services.any = ["systemd-networkd"]
 
 ["network.manager.iwd"]

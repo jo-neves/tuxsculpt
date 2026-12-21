@@ -1170,7 +1170,7 @@
       "description": "The base distro. Can't be changed after install.",
       "properties": {
         "allow_unsupported": {
-          "description": "Allow a release that no longer gets updates.",
+          "description": "Allow a release that no longer gets updates in `validate` and `plan`. `apply` still refuses\nit, because its packages have moved off the default servers.",
           "type": [
             "boolean",
             "null"

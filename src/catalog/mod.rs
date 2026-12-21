@@ -356,6 +356,9 @@ pub enum RepoOwner {
 pub struct Releases {
     /// The release to use when the config doesn't set one.
     pub default: String,
+    /// The names that apt repos use for the releases, such as "trixie".
+    #[serde(default)]
+    pub codenames: BTreeMap<String, String>,
     /// The last day each release gets updates.
     pub ends: BTreeMap<String, Date>,
 }

@@ -3,10 +3,12 @@
 
 [debian]
 default = "13"
+codenames = { "13" = "trixie", "12" = "bookworm", "11" = "bullseye" }
 ends = { "13" = "2030-06-30", "12" = "2028-06-30", "11" = "2026-08-31" }
 
 [ubuntu]
 default = "26.04"
+codenames = { "26.10" = "stonking", "26.04" = "resolute", "25.10" = "questing", "24.04" = "noble" }
 ends = { "26.10" = "2027-07-15", "26.04" = "2031-05-29", "25.10" = "2026-07-09", "24.04" = "2029-05-31" }
 
 [fedora]

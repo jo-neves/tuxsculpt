@@ -5,10 +5,12 @@ use std::{fs, path::Path, time::Duration};
 use super::{
     Failure,
     command::{self, Runner},
+    target::apt,
     target::storage::{TARGET, VOLUME_PREFIX, partial_image},
     tools::{self, HostManager},
 };
 use crate::{
+    config::system::DistroName,
     config::system::Firmware,
     diagnostic::Diagnostic,
     plan::{Action, Plan},
@@ -63,7 +65,7 @@ fn missing_tools(
         return Ok(None);
     }
     let manager = HostManager::find(&path);
-    let names: Vec<_> = missing.iter().map(|tool| tool.program).collect();
+    let names: Vec<_> = missing.iter().map(|tool| tool.program.as_ref()).collect();
     let problem = |fix: String| {
         let message = format!("These programs are missing: {}.", names.join(", "));
         Some(Diagnostic::general("missing_tools", message).fix(fix))
@@ -97,9 +99,19 @@ fn missing_tools(
 fn network(runner: &dyn Runner, resolved: &Resolved) -> Result<Option<Diagnostic>, Failure> {
     let distro = resolved.config.distro.as_ref();
     let mirrors = distro.and_then(|distro| distro.mirrors.as_ref());
-    let mirror = mirrors
-        .and_then(|mirrors| mirrors.first())
-        .map_or(ARCH_MIRROR, |mirror| mirror.as_str());
+    let mirror = mirrors.and_then(|mirrors| mirrors.first()).map_or_else(
+        || {
+            let distro = resolved.target.distro;
+            if distro == DistroName::Fedora {
+                "https://mirrors.fedoraproject.org/"
+            } else if distro.uses_apt() {
+                apt::default_mirror(distro)
+            } else {
+                ARCH_MIRROR
+            }
+        },
+        |mirror| mirror.as_str(),
+    );
     // Mirrors can have variables, such as "$repo". Their start is enough.
     let url = mirror.split('$').next().unwrap_or(mirror);
     let agent: ureq::Agent = ureq::Agent::config_builder()
