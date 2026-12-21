@@ -69,6 +69,7 @@ pub(super) struct Release {
 }
 
 impl Group {
+    /// Adds a source to its list, unless it's there already.
     fn add(&mut self, source: Source) {
         let (list, item) = match source {
             Source::Package(name) => (self.manager(Manager::Native), name),
@@ -86,6 +87,7 @@ impl Group {
         }
     }
 
+    /// Adds a release to download, unless it's there already.
     fn add_release(&mut self, url: String, version: Option<String>) {
         let release = Release { url, version };
         if !self.releases.contains(&release) {
@@ -93,6 +95,7 @@ impl Group {
         }
     }
 
+    /// Returns the packages of one manager.
     fn manager(&mut self, manager: Manager) -> &mut Vec<String> {
         self.packages.entry(manager).or_default()
     }
@@ -209,6 +212,7 @@ fn prebuilt(resolved: &Resolved, entry: &Entry) -> Option<Vec<Source>> {
     entry.prebuilt(resolved.target.distro, &kernels)
 }
 
+/// Returns whether a driver in the plan compiles a kernel module, so the kernels need headers.
 fn builds_modules(resolved: &Resolved) -> bool {
     resolved
         .selections
@@ -220,6 +224,7 @@ fn builds_modules(resolved: &Resolved) -> bool {
         })
 }
 
+/// Returns the phase that installs a catalog entry.
 fn phase_of(key: &str) -> Phase {
     PHASES
         .iter()
@@ -261,6 +266,7 @@ fn add_managers(group: &mut Group, resolved: &Resolved) {
     }
 }
 
+/// Adds the packages that the config lists itself, by manager.
 fn add_custom(group: &mut Group, config: &Config) {
     let custom = config.apps.as_ref().and_then(|apps| apps.custom.as_ref());
     for (manager, names) in custom.into_iter().flatten() {

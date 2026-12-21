@@ -26,6 +26,7 @@ impl Palette {
         ALL.get(name).expect("every theme has a palette")
     }
 
+    /// Returns whether the background is dark, so apps should use their dark style.
     pub(super) fn is_dark(&self) -> bool {
         self.dark
     }
@@ -48,12 +49,14 @@ impl Palette {
     }
 }
 
+/// Turns a color like `89b4fa` into `137,180,250`.
 fn rgb(bare: &str) -> String {
     let number = u32::from_str_radix(bare, 16).expect("built-in colors are valid");
     let [_, red, green, blue] = number.to_be_bytes();
     format!("{red},{green},{blue}")
 }
 
+/// Returns the name of the chosen theme's palette in `assets/palettes.toml`.
 fn name(themes: &Themes) -> &'static str {
     match themes.theme {
         None => DEFAULT,
