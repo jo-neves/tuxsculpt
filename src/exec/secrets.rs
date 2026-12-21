@@ -40,6 +40,17 @@ impl Secrets {
         Ok(Self(secrets))
     }
 
+    /// Adds a secret the user typed.
+    pub(crate) fn add(&mut self, name: &str, value: String) {
+        secret::never_show([value.clone()]);
+        self.0.insert(name.to_owned(), value);
+    }
+
+    /// Returns whether a secret has a value.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.by_name(name).is_some()
+    }
+
     /// Returns a secret's value. An empty one counts as missing.
     pub(super) fn get(&self, secret: &SecretRef) -> Option<&str> {
         self.by_name(secret.secret.as_str())

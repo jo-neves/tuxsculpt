@@ -15,3 +15,4 @@ mod record;
 pub mod resolve;
 mod text;
 pub mod validate;
+mod wizard;

@@ -7,7 +7,7 @@ This is the contract for programs that run `tuxsculpt`. It follows semantic vers
 ## Rules
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
-- **Nothing waits for input.** Every command finishes or fails on its own.
+- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, or `tuxsculpt` without a command, which opens it in a terminal.
 - **Only `apply` needs root access**, and `report` when it reads the logs of an install. The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 

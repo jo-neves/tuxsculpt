@@ -4,6 +4,7 @@
 mod inputs;
 mod install;
 mod text;
+mod wizard;
 
 use std::{
     ffi::OsString,
@@ -20,6 +21,7 @@ use serde_json::json;
 use self::{
     inputs::SystemInputs,
     install::{ApplyArgs, PreflightArgs},
+    wizard::WizardArgs,
 };
 use crate::{
     catalog::{Catalog, ExplainError, Explanation, explain},
@@ -66,6 +68,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Answer questions to make a config, then save or install it.
+    Wizard(WizardArgs),
     /// Show this computer's hardware.
     Detect,
     /// Print the JSON Schema of the config format.
@@ -194,7 +198,11 @@ impl Reply {
 }
 
 /// Runs the command in `args`, whose first item is the program's name.
-pub fn run(args: Vec<OsString>) -> ExitCode {
+pub fn run(mut args: Vec<OsString>) -> ExitCode {
+    // With no command, a person at a terminal gets the wizard, and everyone else the help.
+    if args.len() == 1 && wizard::has_terminal() {
+        args.push("wizard".into());
+    }
     let wants_json = args.iter().any(|arg| arg == "--json");
     let reply = crash::catch(|| match Cli::try_parse_from(args) {
         Ok(cli) => execute(cli),
@@ -284,7 +292,9 @@ fn crashed(crash: &Crash, json: bool) -> Reply {
 }
 
 fn execute(cli: Cli) -> Reply {
-    log::start(cli.verbose);
+    // The full-screen wizard has no room for log lines. They still go to the log file.
+    let draws = matches!(&cli.command, Command::Wizard(args) if args.draws());
+    log::start(cli.verbose && !draws);
     // For the tests, because there's no known way to make tuxsculpt crash.
     #[cfg(debug_assertions)]
     if let Ok(message) = std::env::var("TUXSCULPT_CRASH") {
@@ -292,6 +302,7 @@ fn execute(cli: Cli) -> Reply {
     }
     let json = cli.json;
     match cli.command {
+        Command::Wizard(args) => wizard::run(args, json),
         Command::Detect => detect(json),
         Command::Schema => Reply::success(to_json(&crate::config::schema())),
         Command::Validate(args) => validate_config(&args, json),

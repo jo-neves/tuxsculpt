@@ -181,7 +181,8 @@ pub(super) fn plan(plan: &Plan) -> String {
     text
 }
 
-fn affected_disk(text: &mut String, disk: &AffectedDisk) {
+/// Writes a disk the plan changes, and what happens to each partition.
+pub(super) fn affected_disk(text: &mut String, disk: &AffectedDisk) {
     let details = [
         disk.model.clone(),
         Some(size(disk.size_bytes)),

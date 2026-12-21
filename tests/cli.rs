@@ -411,3 +411,14 @@ fn output_that_cannot_be_written_is_a_failure() {
     let status = command().stderr(full()).status().unwrap();
     assert_eq!(status.code(), Some(4));
 }
+
+#[test]
+fn the_wizard_does_not_read_a_config_from_its_own_input() {
+    let output = run_with_input(&["wizard", "--plain", "--from", "-"], "{}\n");
+    assert_eq!(output.code, 2, "{}", output.stderr);
+    assert!(
+        output.stderr.contains("standard input"),
+        "{}",
+        output.stderr
+    );
+}

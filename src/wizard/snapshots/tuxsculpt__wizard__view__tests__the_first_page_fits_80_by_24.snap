@@ -1,0 +1,28 @@
+---
+source: src/wizard/view.rs
+expression: "screen(&mut app(), 80, 24)"
+---
+╭tuxsculpt─────────────╮╭Preset · Step 1 of 22─────────────────────────────────╮
+│● Preset              ││Start from  Not set                                   │
+│○ Distro              ││                                                      │
+│○ Disk                ││                                                      │
+│○ Encryption          ││                                                      │
+│○ Dual-boot           ││                                                      │
+│○ Kernel and init     ││                                                      │
+│○ Boot                ││                                                      │
+│○ Language            ││                                                      │
+│○ Graphics            ││                                                      │
+│○ Hardware            ││                                                      │
+│○ Network and sound   ││                                                      │
+│○ Desktop             │╰──────────────────────────────────────────────────────╯
+│○ Shell               │╭Help──────────────────────────────────────────────────╮
+│○ Fonts and themes    ││A preset, file or web address to start from. This     │
+│○ Dotfiles            ││config's values win.                                  │
+│○ Apps                ││                                                      │
+│○ Programming         ││                                                      │
+│○ Security            ││                                                      │
+│○ Gaming              ││                                                      │
+╰──────────────────────╯╰──────────────────────────────────────────────────────╯
+! 2 to fix: distro.name: The config doesn't say which distro to install. Set it 
+to "arch", "debian", "ubuntu", "fedora", or "alpine", or start from a preset.   
+↑↓ move  Enter change  Tab next step  ? help  s save  q quit

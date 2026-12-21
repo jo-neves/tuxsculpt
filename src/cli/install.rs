@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use clap::{Args, ValueEnum};
 
 use super::{ConfigArgs, INVALID, Reply, plan_config, text, with_note};
-#[cfg(not(target_os = "linux"))]
 use crate::diagnostic::Diagnostic;
 
 /// The user stopped it.
@@ -116,22 +115,42 @@ fn unsupported_host(json: bool) -> Reply {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::preflight;
-#[cfg(target_os = "linux")]
 use linux::run;
+#[cfg(target_os = "linux")]
+pub(super) use linux::{from_wizard, preflight};
+
+/// Returns the problem for a config the wizard couldn't save.
+pub(super) fn not_saved(error: &std::io::Error) -> Diagnostic {
+    let message = format!("Couldn't save the config: {error}.");
+    Diagnostic::general("config_not_saved", message)
+        .fix("Run the wizard in a folder you can write to.")
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use serde_json::json;
-
-    use super::{ApplyArgs, CANCELLED, INVALID, LOCKED, LogFormat, PreflightArgs, Reply, text};
-    use crate::{
-        cli::{FAILED, NEEDS_CONFIRMATION, NOT_READY, inputs::SystemInputs, to_json},
-        config::{Config, layers},
-        diagnostic::Diagnostic,
-        exec::{self, Format, Reason, Request, Secrets, Stop},
+    use std::{
+        io::{self, Write as _},
+        path::Path,
     };
 
+    use serde_json::json;
+
+    use super::{
+        ApplyArgs, CANCELLED, INVALID, LOCKED, LogFormat, PreflightArgs, Reply, not_saved, text,
+    };
+    use crate::{
+        cli::{FAILED, NEEDS_CONFIRMATION, NOT_READY, inputs::SystemInputs, to_json},
+        config::{Config, layers, text::SecretRef},
+        diagnostic::Diagnostic,
+        exec::{self, Format, Reason, Request, Secrets, Stop},
+        plan::{CodeKind, NeedKind, Plan},
+        wizard::Draft,
+    };
+
+    /// The flags the wizard can ask for.
+    const FLAGS: [&str; 3] = ["--yes", "--i-understand-data-risk", "--allow-scripts"];
+
+    /// Installs the config in `args`, or continues an install.
     pub(super) fn run(args: &ApplyArgs, json: bool) -> Reply {
         let config = match load(&args.config, &args.set) {
             Ok(config) => config,
@@ -165,6 +184,153 @@ mod linux {
             Ok(installed) => Reply::result(json, &installed, text::installed),
             Err(stop) => stopped(&stop, json),
         }
+    }
+
+    /// Installs what the wizard made. Asks for each consent and secret the plan needs, then
+    /// does what "apply" does.
+    pub(in crate::cli) fn from_wizard(mut draft: Draft, save_to: &Path) -> Reply {
+        let Some(plan) = draft.plan().cloned() else {
+            return Reply::failure(false, draft.problems(), INVALID);
+        };
+        // Saved first, so a stopped install can be continued with it.
+        let file = match draft.keep(save_to) {
+            Ok(file) => file.display().to_string(),
+            Err(error) => return Reply::failure(false, &[not_saved(&error)], FAILED),
+        };
+        let config = match load(std::slice::from_ref(&file), &[]) {
+            Ok(config) => config,
+            Err(problem) => return Reply::failure(false, &[problem], INVALID),
+        };
+        let mut secrets = match Secrets::load(None) {
+            Ok(secrets) => secrets,
+            Err(problem) => return Reply::failure(false, &[*problem], INVALID),
+        };
+        // Printed at once, because the questions below are about it.
+        println!("The config is in {file}.");
+        let agreed = match consent(&plan, &mut secrets, ask, ask_secret) {
+            Ok(Some(agreed)) => agreed,
+            Ok(None) => return Reply::success("Nothing was installed.\n".to_owned()),
+            Err(error) => {
+                let message = format!("Couldn't read your answer: {error}.");
+                let problem = Diagnostic::general("terminal", message)
+                    .fix(format!("Install with \"tuxsculpt apply -c {file}\"."));
+                return Reply::failure(false, &[problem], FAILED);
+            }
+        };
+        let result = exec::apply(&Request {
+            config: config.as_ref(),
+            resume: false,
+            plan_id: Some(&plan.plan_id),
+            agreed,
+            secrets: &secrets,
+            install_tools: false,
+            format: Format::Text,
+        });
+        match result {
+            Ok(installed) => Reply::result(false, &installed, text::installed),
+            Err(stop) => stopped(&stop, false),
+        }
+    }
+
+    /// Asks for what the plan needs. Returns the flags agreed to, or `None` to stop.
+    fn consent(
+        plan: &Plan,
+        secrets: &mut Secrets,
+        mut ask: impl FnMut(&str) -> io::Result<String>,
+        mut ask_secret: impl FnMut(&str) -> io::Result<Option<String>>,
+    ) -> io::Result<Option<Vec<&'static str>>> {
+        let mut agreed = Vec::new();
+        for need in &plan.needs {
+            // Without it, the config has to change, and "apply" says how.
+            let Some(provide_with) = need.provide_with.as_deref() else {
+                continue;
+            };
+            match need.kind {
+                NeedKind::Secret => {
+                    let Some(name) = provide_with.strip_prefix(SecretRef::VARIABLE_PREFIX) else {
+                        continue;
+                    };
+                    if secrets.has(name) {
+                        continue;
+                    }
+                    let Some(value) = ask_secret(&need.reason)? else {
+                        return Ok(None);
+                    };
+                    secrets.add(name, value);
+                }
+                NeedKind::Confirmation => {
+                    let Some(flag) = FLAGS.into_iter().find(|flag| *flag == provide_with) else {
+                        continue;
+                    };
+                    if flag == "--allow-scripts" {
+                        show_scripts(plan);
+                    }
+                    let word = if flag == "--i-understand-data-risk" {
+                        show_disks(plan);
+                        "erase"
+                    } else {
+                        "yes"
+                    };
+                    println!("\n{}", need.reason);
+                    if ask(&format!("Type {word} to agree: "))? != word {
+                        return Ok(None);
+                    }
+                    agreed.push(flag);
+                }
+            }
+        }
+        // "apply" requires it besides what the plan needs.
+        if ask("\nType yes to install: ")? != "yes" {
+            return Ok(None);
+        }
+        agreed.push("--yes");
+        Ok(Some(agreed))
+    }
+
+    /// Asks a question and returns the answer, trimmed. An empty one when there's no more input.
+    fn ask(prompt: &str) -> io::Result<String> {
+        print!("{prompt}");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        Ok(line.trim().to_owned())
+    }
+
+    /// Asks for a secret twice without showing it. An empty answer stops.
+    fn ask_secret(reason: &str) -> io::Result<Option<String>> {
+        println!("\n{reason}");
+        loop {
+            let value = rpassword::prompt_password("Type it (leave empty to stop): ")?;
+            if value.is_empty() {
+                return Ok(None);
+            }
+            if rpassword::prompt_password("Type it again: ")? == value {
+                return Ok(Some(value));
+            }
+            println!("They don't match. Try again.");
+        }
+    }
+
+    /// Shows the code the config runs, so it can be read before agreeing.
+    fn show_scripts(plan: &Plan) {
+        for code in &plan.runs_code {
+            println!("\n{} (runs as {})", code.source, code.user);
+            if code.kind == CodeKind::Script {
+                match std::fs::read_to_string(&code.source) {
+                    Ok(script) => println!("{script}"),
+                    Err(error) => println!("Couldn't read it: {error}."),
+                }
+            }
+        }
+    }
+
+    /// Shows what happens to each disk, as "plan" does, so it can be read before agreeing.
+    fn show_disks(plan: &Plan) {
+        let mut shown = String::new();
+        for disk in &plan.disks {
+            text::affected_disk(&mut shown, disk);
+        }
+        print!("\n{shown}");
     }
 
     pub(in crate::cli) fn preflight(args: &PreflightArgs, json: bool) -> Reply {
@@ -229,6 +395,78 @@ mod linux {
             stdout: String::new(),
             stderr,
             code,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use jiff::civil::Date;
+        use serde_json::json;
+
+        use super::*;
+
+        fn plan() -> Plan {
+            let document = json!({
+                "extends": "omarchy-like",
+                "disk": {
+                    "target": "image",
+                    "image": {"path": "a.raw", "format": "raw", "size": "30G"},
+                },
+                "users": {"accounts": [
+                    {"name": "me", "admin": true, "password": {"secret": "password"}},
+                ]},
+            });
+            let draft = Draft::new(document, None, Date::constant(2026, 12, 21));
+            draft.plan().unwrap().clone()
+        }
+
+        fn agree(answer: &'static str) -> Option<Vec<&'static str>> {
+            consent(
+                &plan(),
+                &mut Secrets::default(),
+                |_| Ok(answer.to_owned()),
+                |_| Ok(Some("value-typed".to_owned())),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn saying_yes_gives_apply_the_consent_it_requires() {
+            let agreed = agree("yes").unwrap();
+            assert!(agreed.contains(&"--yes"), "{agreed:?}");
+        }
+
+        #[test]
+        fn secrets_are_asked_and_erasing_needs_its_own_word() {
+            let document = json!({
+                "extends": "omarchy-like",
+                "disk": {"target": "/dev/disk/by-id/nvme-Example"},
+                "users": {"accounts": [
+                    {"name": "me", "admin": true, "password": {"secret": "password"}},
+                ]},
+            });
+            let draft = Draft::new(document, None, Date::constant(2026, 12, 21));
+            let plan = draft.plan().unwrap().clone();
+            let answer = |word: &'static str| {
+                move |prompt: &str| {
+                    let wants_erase = prompt.contains("erase");
+                    Ok(if wants_erase { word } else { "yes" }.to_owned())
+                }
+            };
+            let typed = |_: &str| Ok(Some("value-typed".to_owned()));
+            let mut secrets = Secrets::default();
+            let agreed = consent(&plan, &mut secrets, answer("erase"), typed).unwrap();
+            let agreed = agreed.unwrap();
+            assert!(agreed.contains(&"--i-understand-data-risk"), "{agreed:?}");
+            assert!(secrets.has("password"));
+            let refused = consent(&plan, &mut Secrets::default(), answer("yes"), typed).unwrap();
+            assert_eq!(refused, None);
+        }
+
+        #[test]
+        fn anything_else_stops() {
+            assert_eq!(agree("no"), None);
+            assert_eq!(agree(""), None);
         }
     }
 }

@@ -1,0 +1,382 @@
+//! What the wizard asks, in order. Choices and help texts come from the schema and the catalog, so
+//! only the order and the kind of each question are listed here.
+
+use crate::catalog::{ValueHelp, explain};
+
+/// How a question is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// One value from a list.
+    Choice,
+    /// Any number of values from a list.
+    Many,
+    /// Like `Many`, for a map whose keys are the values.
+    Keys,
+    /// Yes, no or not set.
+    Toggle,
+    /// Typed text.
+    Line,
+    /// Typed values, separated by commas.
+    List,
+    /// A typed whole number.
+    Number,
+    /// Whether to set a secret with this name. Its value is asked when installing.
+    Secret(&'static str),
+    /// A built-in preset.
+    Preset,
+    /// A disk in this computer, a disk image, or a typed path.
+    Disk,
+}
+
+/// One question about one config field.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Field {
+    /// The config field. A number stands for that item of a list.
+    pub(super) path: &'static str,
+    pub(super) kind: Kind,
+}
+
+/// The questions shown together.
+#[derive(Debug)]
+pub(super) struct Page {
+    /// Names its words in the Fluent files.
+    pub(super) id: &'static str,
+    pub(super) fields: &'static [Field],
+}
+
+/// Shortens the list below.
+const fn f(path: &'static str, kind: Kind) -> Field {
+    Field { path, kind }
+}
+
+use Kind::{Choice, Keys, Line, List, Many, Number, Secret, Toggle};
+
+/// Every page in order. The last one has no questions: it shows the plan.
+pub(super) const PAGES: &[Page] = &[
+    Page {
+        id: "preset",
+        fields: &[f("extends", Kind::Preset)],
+    },
+    Page {
+        id: "distro",
+        fields: &[f("distro.name", Choice), f("distro.release", Line)],
+    },
+    Page {
+        id: "disk",
+        fields: &[
+            f("disk.target", Kind::Disk),
+            f("disk.image.path", Line),
+            f("disk.image.format", Choice),
+            f("disk.image.size", Line),
+            f("disk.scheme", Choice),
+            f("disk.filesystem", Choice),
+            f("disk.swap.type", Choice),
+            f("disk.swap.size", Line),
+        ],
+    },
+    Page {
+        id: "encryption",
+        fields: &[
+            f("encryption.luks", Toggle),
+            f("encryption.unlock", Many),
+            f("encryption.passphrase", Secret("disk_passphrase")),
+        ],
+    },
+    Page {
+        id: "dual-boot",
+        fields: &[
+            f("dual_boot.system", Choice),
+            f("dual_boot.linux_size", Line),
+            f("dual_boot.clock", Choice),
+        ],
+    },
+    Page {
+        id: "kernel",
+        fields: &[
+            f("kernel.build", Choice),
+            f("kernel.source", Choice),
+            f("kernel.variant", Choice),
+            f("init", Choice),
+        ],
+    },
+    Page {
+        id: "boot",
+        fields: &[
+            f("boot.loader", Choice),
+            f("boot.firmware", Choice),
+            f("boot.secure_boot", Choice),
+            f("boot.splash", Toggle),
+            f("boot.timeout_seconds", Number),
+            f("boot.kernel_parameters", List),
+        ],
+    },
+    Page {
+        id: "locale",
+        fields: &[
+            f("locale.language", Line),
+            f("locale.timezone", Line),
+            f("locale.keyboard_layouts", List),
+            f("locale.console_keymap", Line),
+            f("locale.input_method.framework", Choice),
+            f("locale.input_method.engines", Many),
+            f("locale.ntp", Toggle),
+        ],
+    },
+    Page {
+        id: "graphics",
+        fields: &[
+            f("graphics.policy", Choice),
+            f("graphics.hybrid", Choice),
+            f("graphics.video_acceleration", Toggle),
+            f("graphics.lib32", Toggle),
+            f("graphics.compute", Many),
+        ],
+    },
+    Page {
+        id: "hardware",
+        fields: &[
+            f("hardware.microcode", Toggle),
+            f("hardware.firmware_updates", Toggle),
+            f("hardware.bluetooth", Toggle),
+            f("hardware.power", Choice),
+            f("hardware.fingerprint", Toggle),
+            f("hardware.guest_tools", Toggle),
+            f("hardware.surface", Toggle),
+            f("hardware.mobile_broadband", Toggle),
+        ],
+    },
+    Page {
+        id: "connections",
+        fields: &[
+            f("network.hostname", Line),
+            f("network.manager", Choice),
+            f("audio.server", Choice),
+            f("audio.pro_audio", Toggle),
+            f("printing.cups", Toggle),
+            f("printing.scanning", Toggle),
+            f("printing.discovery", Toggle),
+        ],
+    },
+    Page {
+        id: "desktop",
+        fields: &[
+            f("desktop.environments", Many),
+            f("desktop.display_manager", Choice),
+            f("desktop.file_managers", Many),
+        ],
+    },
+    Page {
+        id: "shell",
+        fields: &[f("shell.profile", Choice), f("shell.desktop_shell", Choice)],
+    },
+    Page {
+        id: "appearance",
+        fields: &[
+            f("fonts.families", Many),
+            f("fonts.rendering.hinting", Choice),
+            f("fonts.rendering.subpixel", Choice),
+            f("themes.theme", Choice),
+            f("themes.flavor", Choice),
+        ],
+    },
+    Page {
+        id: "dotfiles",
+        fields: &[
+            f("dotfiles.repo", Line),
+            f("dotfiles.ref", Line),
+            f("dotfiles.method", Choice),
+            f("dotfiles.user", Line),
+            f("dotfiles.replace_builtin", Toggle),
+        ],
+    },
+    Page {
+        id: "apps",
+        fields: &[
+            f("apps.catalog", Many),
+            f("apps.custom.pacman", List),
+            f("apps.file", Line),
+            f("package_management.aur_helper", Choice),
+            f("package_management.flatpak", Toggle),
+            f("package_management.flathub", Toggle),
+        ],
+    },
+    Page {
+        id: "dev",
+        fields: &[
+            f("dev_envs.envs", Keys),
+            f("dev_envs.version_manager", Choice),
+            f("dev_envs.language_servers", Toggle),
+        ],
+    },
+    Page {
+        id: "security",
+        fields: &[
+            f("security.firewall", Choice),
+            f("security.access_control", Choice),
+            f("security.automatic_updates", Toggle),
+            f("security.ssh.enable", Toggle),
+            f("security.ssh.password_login", Toggle),
+            f("privacy.tor", Choice),
+            f("privacy.randomize_mac", Toggle),
+        ],
+    },
+    Page {
+        id: "gaming",
+        fields: &[
+            f("gaming.launchers", Many),
+            f("gaming.gamemode", Toggle),
+            f("gaming.mangohud", Toggle),
+            f("gaming.proton_ge", Toggle),
+            f("gaming.wine", Toggle),
+            f("gaming.controller_rules", Toggle),
+        ],
+    },
+    Page {
+        id: "management",
+        fields: &[
+            f("config_management.ansible.install", Toggle),
+            f("config_management.nix.install", Toggle),
+            f("snapshots.tool", Choice),
+            f("snapshots.boot_entries", Toggle),
+            f("post_install.scripts", List),
+        ],
+    },
+    Page {
+        id: "users",
+        fields: &[
+            f("users.accounts.0.name", Line),
+            f("users.accounts.0.password", Secret("password")),
+            f("users.accounts.0.admin", Toggle),
+            f("users.accounts.0.login_shell", Choice),
+            f("users.accounts.0.ssh_keys", List),
+            f("users.privilege_tool", Choice),
+        ],
+    },
+    Page {
+        id: "review",
+        fields: &[],
+    },
+];
+
+/// Returns the path that explains a field, without list positions. Problems write a position as
+/// `[0]`, and the form as `.0`.
+pub(super) fn help_path(path: &str) -> String {
+    let path = path.replace('[', ".").replace(']', "");
+    let parts: Vec<_> = path
+        .split('.')
+        .filter(|part| part.parse::<usize>().is_err())
+        .collect();
+    parts.join(".")
+}
+
+/// Returns the values a field accepts. `chosen` returns the value of another field, for lists that
+/// depend on one.
+pub(super) fn values<'a>(
+    field: &Field,
+    chosen: impl Fn(&str) -> Option<&'a str>,
+) -> Vec<ValueHelp> {
+    match field.path {
+        "kernel.source" => kernel_sources(),
+        // Each source and framework has its own list in the catalog.
+        "kernel.variant" => {
+            let source = chosen("kernel.source").unwrap_or("official");
+            children(&format!("kernel.{source}"))
+        }
+        "locale.input_method.engines" => {
+            let framework = chosen("locale.input_method.framework").unwrap_or("fcitx5");
+            children(&format!("{}.{framework}", field.path))
+        }
+        path => {
+            explain(&help_path(path)).map_or_else(|_| Vec::new(), |explanation| explanation.values)
+        }
+    }
+}
+
+/// Returns the catalog entries directly below `parent`.
+fn children(parent: &str) -> Vec<ValueHelp> {
+    crate::catalog::Catalog::get()
+        .children(parent)
+        .map(|(id, entry)| ValueHelp {
+            value: id.to_owned(),
+            summary: entry.summary.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// Returns the groups of kernels in the catalog.
+fn kernel_sources() -> Vec<ValueHelp> {
+    let mut names: Vec<_> = crate::catalog::Catalog::get()
+        .entries()
+        .filter_map(|(path, _)| path.strip_prefix("kernel."))
+        .filter_map(|rest| rest.split_once('.').map(|(source, _)| source.to_owned()))
+        .collect();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|value| ValueHelp {
+            value,
+            summary: String::new(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wizard::text::Text;
+
+    fn fields() -> impl Iterator<Item = &'static Field> {
+        PAGES.iter().flat_map(|page| page.fields)
+    }
+
+    /// Returns the Fluent key of a field's label.
+    fn label(path: &str) -> String {
+        format!("field-{}", help_path(path).replace('.', "-"))
+    }
+
+    #[test]
+    fn every_page_and_field_has_words() {
+        let text = Text::english();
+        for page in PAGES {
+            assert!(text.has(&format!("page-{}", page.id)), "{}", page.id);
+        }
+        for field in fields() {
+            assert!(text.has(&label(field.path)), "{}", field.path);
+        }
+        for name in crate::config::layers::preset_names() {
+            assert!(text.has(&format!("preset-{name}")), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_field_is_a_known_option() {
+        for field in fields().filter(|field| field.path != "apps.custom.pacman") {
+            let path = help_path(field.path);
+            assert!(explain(&path).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn every_list_question_has_values() {
+        for field in fields().filter(|field| matches!(field.kind, Choice | Many | Keys)) {
+            assert!(!values(field, |_| None).is_empty(), "{}", field.path);
+        }
+    }
+
+    #[test]
+    fn list_positions_are_left_out_however_they_are_written() {
+        assert_eq!(help_path("users.accounts.0.name"), "users.accounts.name");
+        assert_eq!(help_path("users.accounts[0].name"), "users.accounts.name");
+        assert_eq!(help_path("gaming.launchers[2]"), "gaming.launchers");
+    }
+
+    #[test]
+    fn kernel_variants_follow_the_source() {
+        let variant = f("kernel.variant", Choice);
+        let names: Vec<_> = values(&variant, |_| None)
+            .into_iter()
+            .map(|v| v.value)
+            .collect();
+        assert!(names.contains(&"lts".to_owned()), "{names:?}");
+    }
+}

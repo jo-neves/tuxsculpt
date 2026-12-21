@@ -100,6 +100,38 @@ pub fn load(sources: &[String], set: &[String], inputs: &dyn Inputs) -> Result<C
     parse(&merged)
 }
 
+/// Reads one config as it's written, for editing. What it extends isn't merged in.
+///
+/// # Errors
+///
+/// Returns why it can't be read or isn't a config.
+pub(crate) fn read_document(source: &str, inputs: &dyn Inputs) -> Result<Value, Diagnostic> {
+    let source = Source::from_argument(source)?;
+    if let Source::Preset(name) = &source {
+        return Ok(json!({ "extends": name }));
+    }
+    let label = source.label();
+    let text = source.read(inputs)?;
+    let layer: Value = serde_json::from_str(&text).map_err(|error| {
+        Diagnostic::general("invalid_json", format!("This isn't valid JSON: {error}."))
+            .in_file(&label)
+    })?;
+    parse(&layer).map_err(|error| error.in_file(&label))?;
+    Ok(layer)
+}
+
+/// Rewrites the relative paths in `layer`, as written in `file`, so they work from anywhere.
+pub(crate) fn rebase(layer: &mut Value, file: &str) {
+    let source = Source::File(file.to_owned());
+    // Only a file from the web can't have local paths.
+    let _ = resolve_local_paths(layer, &source);
+    if let Some(Value::String(base)) = layer.get_mut("extends")
+        && looks_like_a_path(base)
+    {
+        *base = relative_to(&folder_of(file), base);
+    }
+}
+
 /// Where one layer comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
@@ -441,4 +473,57 @@ fn sentence(message: &str) -> String {
     };
     let end = if message.ends_with('.') { "" } else { "." };
     format!("{}{}{end}", first.to_uppercase(), characters.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Inputs for tests that read neither standard input nor the web.
+    struct NoInputs;
+
+    impl Inputs for NoInputs {
+        fn read_stdin(&self) -> Result<String, String> {
+            Err("not in tests".to_owned())
+        }
+
+        fn download(&self, _url: &str) -> Result<Vec<u8>, String> {
+            Err("not in tests".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_document_is_read_as_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("my.json");
+        let written = json!({"extends": "base.json", "disk": {"image": {"path": "a.raw"}}});
+        std::fs::write(&file, written.to_string()).unwrap();
+        let read = read_document(&file.display().to_string(), &NoInputs).unwrap();
+        assert_eq!(read, written);
+        let preset = read_document("omarchy-like", &NoInputs).unwrap();
+        assert_eq!(preset, json!({"extends": "omarchy-like"}));
+    }
+
+    #[test]
+    fn a_document_that_is_not_a_config_is_a_problem() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("my.json");
+        std::fs::write(&file, r#"{"no_such_field": 1}"#).unwrap();
+        let path = file.display().to_string();
+        let problem = read_document(&path, &NoInputs).unwrap_err();
+        assert_eq!(problem.file.as_deref(), Some(path.as_str()));
+    }
+
+    #[test]
+    fn rebasing_makes_paths_relative_to_the_file_and_leaves_presets() {
+        let mut layer = json!({"extends": "base.json", "disk": {"image": {"path": "./a.raw"}}});
+        rebase(&mut layer, "/configs/my.json");
+        assert_eq!(
+            layer,
+            json!({"extends": "/configs/base.json", "disk": {"image": {"path": "/configs/a.raw"}}})
+        );
+        let mut layer = json!({"extends": "omarchy-like"});
+        rebase(&mut layer, "/configs/my.json");
+        assert_eq!(layer, json!({"extends": "omarchy-like"}));
+    }
 }
