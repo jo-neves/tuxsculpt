@@ -18,6 +18,8 @@ pub(super) enum Kind {
     Line,
     /// Typed values, separated by commas.
     List,
+    /// Typed values, separated by spaces, for values that may contain commas.
+    Words,
     /// A typed whole number.
     Number,
     /// Whether to set a secret with this name. Its value is asked when installing.
@@ -49,7 +51,7 @@ const fn f(path: &'static str, kind: Kind) -> Field {
     Field { path, kind }
 }
 
-use Kind::{Choice, Keys, Line, List, Many, Number, Secret, Toggle};
+use Kind::{Choice, Keys, Line, List, Many, Number, Secret, Toggle, Words};
 
 /// Every page in order. The last one has no questions: it shows the plan.
 pub(super) const PAGES: &[Page] = &[
@@ -107,7 +109,7 @@ pub(super) const PAGES: &[Page] = &[
             f("boot.secure_boot", Choice),
             f("boot.splash", Toggle),
             f("boot.timeout_seconds", Number),
-            f("boot.kernel_parameters", List),
+            f("boot.kernel_parameters", Words),
         ],
     },
     Page {

@@ -49,7 +49,9 @@ pub(super) fn offers(draft: &Draft, text: &Text, field: &Field) -> Vec<Offer> {
             .chain(listed(draft, field))
             .collect(),
         Kind::Many | Kind::Keys => listed(draft, field).collect(),
-        Kind::Toggle | Kind::Secret(_) | Kind::Line | Kind::List | Kind::Number => Vec::new(),
+        Kind::Toggle | Kind::Secret(_) | Kind::Line | Kind::List | Kind::Words | Kind::Number => {
+            Vec::new()
+        }
     }
 }
 
@@ -168,6 +170,16 @@ pub(super) fn summary(draft: &Draft, text: &Text) -> Vec<String> {
     lines
 }
 
+/// Returns a value as it would be typed to answer a question of this kind.
+fn written(kind: Kind, value: &Value) -> String {
+    match value {
+        Value::Array(items) if kind == Kind::Words => {
+            items.iter().map(plain).collect::<Vec<_>>().join(" ")
+        }
+        value => plain(value),
+    }
+}
+
 /// Returns a value as one line of text.
 fn plain(value: &Value) -> String {
     match value {
@@ -219,7 +231,7 @@ pub(super) fn show(draft: &Draft, text: &Text, field: &Field) -> String {
         (_, Value::Bool(true)) => text.get("value-yes"),
         (_, Value::Bool(false)) => text.get("value-no"),
         (Kind::Keys, _) => selected(draft, field).join(", "),
-        (_, value) => plain(value),
+        (kind, value) => written(kind, value),
     };
     if draft.own(field.path).is_some() {
         return shown;
@@ -243,7 +255,9 @@ pub(super) fn cycle(draft: &mut Draft, field: &Field) {
 
 /// Returns the text to start editing a typed question with.
 pub(super) fn typed(draft: &Draft, field: &Field) -> String {
-    draft.value(field.path).map_or_default(plain)
+    draft
+        .value(field.path)
+        .map_or_default(|value| written(field.kind, value))
 }
 
 /// Sets a typed answer. An empty one unsets the field. Returns the key of what's wrong with it.
@@ -262,6 +276,7 @@ pub(super) fn enter(draft: &mut Draft, field: &Field, answer: &str) -> Result<()
                 .collect();
             Some(json!(items))
         }
+        Kind::Words => Some(json!(answer.split_whitespace().collect::<Vec<_>>())),
         _ => Some(json!(answer)),
     };
     draft.set(field.path, value);
@@ -306,7 +321,7 @@ mod tests {
     #[test]
     fn typed_lists_and_numbers_are_converted() {
         let mut draft = draft();
-        let list = field("boot.kernel_parameters", Kind::List);
+        let list = field("locale.keyboard_layouts", Kind::List);
         enter(&mut draft, &list, "quiet, splash,").unwrap();
         assert_eq!(draft.own(list.path), Some(&json!(["quiet", "splash"])));
         let number = field("boot.timeout_seconds", Kind::Number);
@@ -315,6 +330,22 @@ mod tests {
         assert_eq!(draft.own(number.path), Some(&json!(3)));
         enter(&mut draft, &number, "").unwrap();
         assert_eq!(draft.own(number.path), None);
+    }
+
+    #[test]
+    fn kernel_parameters_are_separated_by_spaces_and_keep_their_commas() {
+        let mut draft = draft();
+        let parameters = form::PAGES
+            .iter()
+            .flat_map(|page| page.fields)
+            .find(|field| field.path == "boot.kernel_parameters")
+            .unwrap();
+        enter(&mut draft, parameters, " console=ttyS0,115200  quiet ").unwrap();
+        assert_eq!(
+            draft.own(parameters.path),
+            Some(&json!(["console=ttyS0,115200", "quiet"]))
+        );
+        assert_eq!(typed(&draft, parameters), "console=ttyS0,115200 quiet");
     }
 
     #[test]

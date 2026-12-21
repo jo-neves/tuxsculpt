@@ -273,7 +273,7 @@ impl App {
         };
         match field.kind {
             Kind::Toggle | Kind::Secret(_) => question::cycle(&mut self.draft, field),
-            Kind::Line | Kind::List | Kind::Number => {
+            Kind::Line | Kind::List | Kind::Words | Kind::Number => {
                 self.mode = Mode::Type(line(&question::typed(&self.draft, field)));
             }
             Kind::Preset | Kind::Disk | Kind::Choice | Kind::Many | Kind::Keys => {
