@@ -15,6 +15,10 @@ pick_if = "You need CUDA or the best NVIDIA performance."
 ["graphics.gpus.driver.mesa"]
 install.arch = ["mesa", "vulkan-radeon", "vulkan-intel"]
 video_acceleration.arch = ["intel-media-driver"]
+video_acceleration.debian = ["intel-media-va-driver", "mesa-va-drivers"]
+# Ubuntu's and Fedora's Mesa drivers already include Mesa's video drivers.
+video_acceleration.ubuntu = ["intel-media-va-driver"]
+video_acceleration.fedora = ["libva-intel-media-driver"]
 lib32.arch = ["repo:multilib/lib32-mesa", "repo:multilib/lib32-vulkan-radeon", "repo:multilib/lib32-vulkan-intel"]
 install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
@@ -25,6 +29,7 @@ install.alpine = ["mesa-dri-gallium", "mesa-vulkan-ati", "mesa-vulkan-intel"]
 details = "Best on GTX 16, RTX 20 and newer. GTX 900 to Volta cards run at low speed."
 pick_if = "You want an open-source driver for NVIDIA, or use Alpine."
 install.arch = ["mesa", "vulkan-nouveau"]
+video_acceleration.debian = ["mesa-va-drivers"]
 lib32.arch = ["repo:multilib/lib32-mesa", "repo:multilib/lib32-vulkan-nouveau"]
 install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]

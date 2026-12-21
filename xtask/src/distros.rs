@@ -119,6 +119,8 @@ fn config(system: &System) -> Value {
             "admin": true,
             "password": { "secret": "e2e_user" },
         }] },
+        // The virtual card gets Mesa.
+        "graphics": { "video_acceleration": true },
         "apps": { "catalog": ["neovim"] },
         "security": { "firewall": "nftables", "ssh": { "enable": true, "root_login": false } },
     })
@@ -258,6 +260,12 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     ] {
         vm.run(check)?;
     }
+    let installed = if system.distro == "fedora" {
+        "rpm -q mesa-dri-drivers mesa-vulkan-drivers libva-intel-media-driver"
+    } else {
+        "dpkg -s libgl1-mesa-dri mesa-vulkan-drivers intel-media-va-driver"
+    };
+    vm.run(installed)?;
     if system.distro == "fedora" {
         vm.run("test \"$(getenforce)\" = Enforcing")?;
     }

@@ -98,6 +98,36 @@ fn small_server_on_each_distro() {
 }
 
 #[test]
+fn video_acceleration_installs_each_distros_drivers() {
+    for (distro, expected) in [
+        ("debian", &["intel-media-va-driver", "mesa-va-drivers"][..]),
+        // Ubuntu's and Fedora's Mesa drivers already include Mesa's video drivers.
+        ("ubuntu", &["intel-media-va-driver"][..]),
+        ("fedora", &["libva-intel-media-driver"][..]),
+    ] {
+        let changes = json!({ "graphics": {
+            "gpus": [{ "match": "amd", "driver": "mesa" }],
+            "video_acceleration": true,
+        } });
+        let plan = plan_on(&config(distro, &changes), None);
+        let text = steps(&plan);
+        for package in expected {
+            assert!(text.contains(package), "{distro}: {text}");
+        }
+    }
+}
+
+#[test]
+fn video_acceleration_works_with_nouveau_on_debian() {
+    let changes = json!({ "graphics": {
+        "gpus": [{ "match": "nvidia", "driver": "nouveau" }],
+        "video_acceleration": true,
+    } });
+    let text = steps(&plan_on(&config("debian", &changes), None));
+    assert!(text.contains("mesa-va-drivers"), "{text}");
+}
+
+#[test]
 fn steps_follow_the_install_phases() {
     let plan = plan_for(
         "arch",
