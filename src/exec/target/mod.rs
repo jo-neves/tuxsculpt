@@ -7,6 +7,7 @@ mod dotfiles;
 pub(super) mod fedora;
 mod graphics;
 mod home;
+pub(super) mod init;
 mod packages;
 mod palette;
 mod repos;
@@ -136,10 +137,10 @@ impl<'a> Installer<'a> {
             Action::CreateUser { name, .. } => self.create_user(name),
             Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
             Action::EnableServices { services } => {
-                system::enable_services(chroot, services.iter().map(String::as_str))
+                init::backend(self.resolved.init)?.enable(chroot, &names(services))
             }
             Action::DisableServices { services } => {
-                system::disable_services(chroot, services.iter().map(String::as_str))
+                init::backend(self.resolved.init)?.disable(chroot, &names(services))
             }
             Action::CopyFile {
                 source,
@@ -238,19 +239,24 @@ impl<'a> Installer<'a> {
         match section {
             "locale" => config.locale.as_ref().map_or(Ok(()), |locale| {
                 if self.resolved.target.distro == DistroName::Fedora {
-                    fedora::configure_locale(chroot, locale)
+                    fedora::configure_locale(chroot, self.resolved.init, locale)
                 } else if self.resolved.target.distro.uses_apt() {
-                    apt::configure_locale(chroot, self.resolved.target.distro, locale)
+                    apt::configure_locale(
+                        chroot,
+                        self.resolved.target.distro,
+                        self.resolved.init,
+                        locale,
+                    )
                 } else {
-                    system::configure_locale(chroot, locale)
+                    system::configure_locale(chroot, self.resolved.init, locale)
                 }
             }),
             "network" => config.network.as_ref().map_or(Ok(()), |network| {
                 let distro = self.resolved.target.distro;
                 if distro.uses_apt() {
-                    apt::configure_network(chroot, distro, network)
+                    apt::configure_network(chroot, distro, self.resolved.init, network)
                 } else {
-                    system::configure_network(chroot, network)
+                    system::configure_network(chroot, self.resolved.init, network)
                 }
             }),
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
@@ -383,6 +389,11 @@ impl<'a> Installer<'a> {
         }
         Ok(())
     }
+}
+
+/// Borrows each of `items` as a `&str`, the form the init backends take.
+fn names(items: &[String]) -> Vec<&str> {
+    items.iter().map(String::as_str).collect()
 }
 
 fn package_names(plan: &Plan) -> BTreeSet<&str> {

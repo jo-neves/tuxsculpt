@@ -983,6 +983,18 @@ fn users_join_groups_after_the_packages_that_create_them() {
 }
 
 #[test]
+fn a_repeated_service_is_turned_off_once() {
+    let plan = plan_for(
+        "arch",
+        &json!({ "services": { "disable": ["cups", "bluetooth", "cups"] } }),
+    );
+    assert_eq!(
+        action(&plan, "services.disable")["services"],
+        json!(["cups", "bluetooth"])
+    );
+}
+
+#[test]
 fn own_dotfiles_only_replace_the_shell_profile() {
     let plan = |shell: Value| {
         plan_for(

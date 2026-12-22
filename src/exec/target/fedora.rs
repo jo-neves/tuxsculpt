@@ -1,11 +1,12 @@
 //! Fedora.
 
 use super::{
+    init::enable_systemd_only,
     storage::TARGET,
     system::{self, Chroot},
 };
 use crate::{
-    config::system::Locale,
+    config::system::{Init, Locale},
     exec::{
         Failure,
         command::{Cmd, run_with_retries},
@@ -187,7 +188,7 @@ pub(super) fn add_rpm_fusion(chroot: Chroot, resolved: &Resolved) -> Result<(), 
 }
 
 /// Sets the language, time zone, keyboard and clock. Each language needs its own package.
-pub(super) fn configure_locale(chroot: Chroot, locale: &Locale) -> Result<(), Failure> {
+pub(super) fn configure_locale(chroot: Chroot, init: Init, locale: &Locale) -> Result<(), Failure> {
     if let Some(language) = &locale.language {
         let (full, _) = system::full_locale(language);
         let code = full.split(['_', '.', '@']).next().unwrap_or_default();
@@ -204,7 +205,7 @@ pub(super) fn configure_locale(chroot: Chroot, locale: &Locale) -> Result<(), Fa
         system::configure_keyboard(chroot, locale, &layouts.join(","))?;
     }
     if locale.ntp == Some(true) {
-        system::enable_services(chroot, ["chronyd"])?;
+        enable_systemd_only(chroot, init, &["chronyd"])?;
     }
     Ok(())
 }
@@ -304,7 +305,7 @@ mod tests {
     fn a_language_needs_its_language_pack() {
         let runner = Recorder::default();
         let locale = serde_json::from_value(json!({ "language": "pt_PT", "ntp": true })).unwrap();
-        configure_locale(Chroot { runner: &runner }, &locale).unwrap();
+        configure_locale(Chroot { runner: &runner }, Init::Systemd, &locale).unwrap();
         runner.find("-- glibc-langpack-pt");
         assert!(
             runner
@@ -318,7 +319,7 @@ mod tests {
     fn the_c_language_needs_no_language_pack() {
         let runner = Recorder::default();
         let locale = serde_json::from_value(json!({ "language": "C.UTF-8" })).unwrap();
-        configure_locale(Chroot { runner: &runner }, &locale).unwrap();
+        configure_locale(Chroot { runner: &runner }, Init::Systemd, &locale).unwrap();
         assert!(!runner.lines().concat().contains("glibc-langpack"));
         assert!(runner.find("/etc/locale.conf").has_input("LANG=C.UTF-8\n"));
     }

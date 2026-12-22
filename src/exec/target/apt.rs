@@ -1,6 +1,7 @@
 //! Debian and Ubuntu.
 
 use super::{
+    init::enable_systemd_only,
     storage::TARGET,
     system::{self, Chroot},
 };
@@ -8,7 +9,7 @@ use crate::{
     catalog::Catalog,
     config::{
         hardware::{Network, NetworkManager},
-        system::{DistroName, Locale},
+        system::{DistroName, Init, Locale},
         text::HttpsUrl,
     },
     exec::{
@@ -199,6 +200,7 @@ pub(super) fn add_backports(chroot: Chroot, resolved: &Resolved) -> Result<(), F
 pub(super) fn configure_locale(
     chroot: Chroot,
     distro: DistroName,
+    init: Init,
     locale: &Locale,
 ) -> Result<(), Failure> {
     if let Some(language) = &locale.language {
@@ -225,7 +227,7 @@ pub(super) fn configure_locale(
         system::configure_plasma_keyboard(chroot, &layouts)?;
     }
     if locale.ntp == Some(true) {
-        system::enable_services(chroot, ["systemd-timesyncd"])?;
+        enable_systemd_only(chroot, init, &["systemd-timesyncd"])?;
     }
     Ok(())
 }
@@ -234,9 +236,10 @@ pub(super) fn configure_locale(
 pub(super) fn configure_network(
     chroot: Chroot,
     distro: DistroName,
+    init: Init,
     network: &Network,
 ) -> Result<(), Failure> {
-    system::configure_network(chroot, network)?;
+    system::configure_network(chroot, init, network)?;
     if let Some(hostname) = &network.hostname {
         let hosts = format!(
             "127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost ip6-localhost ip6-loopback\n",
@@ -421,7 +424,13 @@ mod tests {
             "language": "pt_PT", "keyboard_layouts": ["pt", "us"],
         }))
         .unwrap();
-        configure_locale(Chroot { runner: &runner }, DistroName::Debian, &locale).unwrap();
+        configure_locale(
+            Chroot { runner: &runner },
+            DistroName::Debian,
+            Init::Systemd,
+            &locale,
+        )
+        .unwrap();
         assert!(
             runner
                 .find("/etc/locale.gen")
@@ -446,7 +455,13 @@ mod tests {
     fn ubuntu_also_lists_its_languages_where_its_own_locale_gen_reads_them() {
         let runner = Recorder::default();
         let locale = serde_json::from_value(json!({ "language": "pt_PT" })).unwrap();
-        configure_locale(Chroot { runner: &runner }, DistroName::Ubuntu, &locale).unwrap();
+        configure_locale(
+            Chroot { runner: &runner },
+            DistroName::Ubuntu,
+            Init::Systemd,
+            &locale,
+        )
+        .unwrap();
         assert!(
             runner
                 .find("/var/lib/locales/supported.d/tuxsculpt")
@@ -463,7 +478,7 @@ mod tests {
         }))
         .unwrap();
         let chroot = Chroot { runner: &runner };
-        configure_network(chroot, DistroName::Ubuntu, &network).unwrap();
+        configure_network(chroot, DistroName::Ubuntu, Init::Systemd, &network).unwrap();
         assert!(runner.find("/etc/hosts").has_input("127.0.1.1 web-1\n"));
         // Otherwise NetworkManager leaves wired connections to netplan.
         runner.find("10-globally-managed-devices.conf");

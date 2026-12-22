@@ -623,7 +623,6 @@ impl Builder<'_> {
         let resolved = self.resolved;
         let options = resolved.config.services.as_ref();
         let chosen = options.and_then(|services| services.enable.as_ref());
-        let mut enable: Vec<String> = Vec::new();
         let from_catalog = resolved
             .selections
             .iter()
@@ -633,11 +632,7 @@ impl Builder<'_> {
             .into_iter()
             .flatten()
             .map(|service| service.as_str().to_owned());
-        for service in from_catalog.chain(from_config) {
-            if !enable.contains(&service) {
-                enable.push(service);
-            }
-        }
+        let enable = unique(from_catalog.chain(from_config));
         if !enable.is_empty() {
             self.add(
                 Phase::Services,
@@ -650,12 +645,13 @@ impl Builder<'_> {
                 Action::EnableServices { services: enable },
             );
         }
-        let disable: Vec<String> = options
-            .and_then(|services| services.disable.as_ref())
-            .into_iter()
-            .flatten()
-            .map(|service| service.as_str().to_owned())
-            .collect();
+        let disable = unique(
+            options
+                .and_then(|services| services.disable.as_ref())
+                .into_iter()
+                .flatten()
+                .map(|service| service.as_str().to_owned()),
+        );
         if !disable.is_empty() {
             self.add(
                 Phase::Services,
@@ -744,6 +740,18 @@ impl Builder<'_> {
             },
         );
     }
+}
+
+/// Returns `names` in order, without repeats. Init backends can fail on a repeated service, such as
+/// `rc-update del` removing one a second time.
+fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = Vec::new();
+    for name in names {
+        if !seen.contains(&name) {
+            seen.push(name);
+        }
+    }
+    seen
 }
 
 /// Returns whether a partition is encrypted when the config asks for encryption.

@@ -2,13 +2,13 @@
 
 use std::{fmt::Write as _, num::NonZeroU16};
 
-use super::storage::TARGET;
+use super::{init::enable_systemd_only, storage::TARGET};
 use crate::{
     config::{
         hardware::{Network, NetworkManager},
         security::{Firewall, Security, SshServer},
         storage::{Swap, SwapKind},
-        system::{DistroName, Locale},
+        system::{DistroName, Init, Locale},
         text::{HttpsUrl, Size},
     },
     exec::{
@@ -255,23 +255,11 @@ pub(in crate::exec) fn install_packages(
     chroot.runner.run(&install).map(|_| ())
 }
 
-pub(in crate::exec) fn enable_services<'a>(
+pub(in crate::exec) fn configure_locale(
     chroot: Chroot,
-    services: impl IntoIterator<Item = &'a str>,
+    init: Init,
+    locale: &Locale,
 ) -> Result<(), Failure> {
-    let args = ["enable", "--"].into_iter().chain(services);
-    chroot.run("systemctl", args).map(|_| ())
-}
-
-pub(in crate::exec) fn disable_services<'a>(
-    chroot: Chroot,
-    services: impl IntoIterator<Item = &'a str>,
-) -> Result<(), Failure> {
-    let args = ["disable", "--"].into_iter().chain(services);
-    chroot.run("systemctl", args).map(|_| ())
-}
-
-pub(in crate::exec) fn configure_locale(chroot: Chroot, locale: &Locale) -> Result<(), Failure> {
     if let Some(language) = &locale.language {
         let (language, charset) = full_locale(language);
         chroot.write("/etc/locale.gen", "0644", format!("{language} {charset}\n"))?;
@@ -285,7 +273,7 @@ pub(in crate::exec) fn configure_locale(chroot: Chroot, locale: &Locale) -> Resu
         configure_keyboard(chroot, locale, &layouts.join(","))?;
     }
     if locale.ntp == Some(true) {
-        enable_services(chroot, ["systemd-timesyncd"])?;
+        enable_systemd_only(chroot, init, &["systemd-timesyncd"])?;
     }
     Ok(())
 }
@@ -342,7 +330,11 @@ pub(super) fn full_locale(language: &str) -> (String, &str) {
     (format!("{name}.{charset}{modifier}"), charset)
 }
 
-pub(in crate::exec) fn configure_network(chroot: Chroot, network: &Network) -> Result<(), Failure> {
+pub(in crate::exec) fn configure_network(
+    chroot: Chroot,
+    init: Init,
+    network: &Network,
+) -> Result<(), Failure> {
     if let Some(hostname) = &network.hostname {
         chroot.write("/etc/hostname", "0644", format!("{}\n", hostname.as_str()))?;
     }
@@ -361,7 +353,7 @@ pub(in crate::exec) fn configure_network(chroot: Chroot, network: &Network) -> R
             // Virtual interfaces, such as those of containers, also have the type "ether".
             let wired = format!("[Match]\nType=ether\nKind=!*\n\n[Network]\nDHCP=yes\n{servers}");
             chroot.write("/etc/systemd/network/20-wired.network", "0644", wired)?;
-            enable_services(chroot, ["systemd-resolved"])?;
+            enable_systemd_only(chroot, init, &["systemd-resolved"])?;
             // Outside the chroot, which has this computer's own file mounted there.
             let link = format!("{TARGET}/etc/resolv.conf");
             let stub = "../run/systemd/resolve/stub-resolv.conf";
@@ -595,7 +587,7 @@ mod tests {
             json!({ "language": "pt_PT.UTF-8", "timezone": "Europe/Lisbon", "ntp": true }),
         )
         .unwrap();
-        configure_locale(chroot(&runner), &locale).unwrap();
+        configure_locale(chroot(&runner), Init::Systemd, &locale).unwrap();
         assert!(
             runner
                 .find("/etc/locale.gen")
@@ -617,7 +609,7 @@ mod tests {
             json!({ "console_keymap": "pt-latin1", "keyboard_layouts": ["pt", "us"] }),
         )
         .unwrap();
-        configure_locale(chroot(&runner), &locale).unwrap();
+        configure_locale(chroot(&runner), Init::Systemd, &locale).unwrap();
         let console = runner.find("/etc/vconsole.conf");
         assert!(console.has_input("KEYMAP=pt-latin1\nXKBLAYOUT=pt,us\n"));
         assert!(
@@ -636,7 +628,7 @@ mod tests {
     fn an_unknown_time_zone_is_a_problem() {
         let runner = Recorder::default().fail("test -f");
         let locale = serde_json::from_value(json!({ "timezone": "Europe/Lisboa" })).unwrap();
-        assert!(configure_locale(chroot(&runner), &locale).is_err());
+        assert!(configure_locale(chroot(&runner), Init::Systemd, &locale).is_err());
     }
 
     #[test]
@@ -646,7 +638,7 @@ mod tests {
             json!({ "hostname": "web-1", "manager": "systemd-networkd", "dns": ["9.9.9.9"] }),
         )
         .unwrap();
-        configure_network(chroot(&runner), &network).unwrap();
+        configure_network(chroot(&runner), Init::Systemd, &network).unwrap();
         assert!(runner.find("/etc/hostname").has_input("web-1\n"));
         let wired = runner.find("20-wired.network");
         assert!(wired.has_input("DHCP=yes\nDNS=9.9.9.9\n"));
