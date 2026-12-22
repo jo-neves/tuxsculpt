@@ -23,9 +23,8 @@ impl Checker<'_> {
         self.nouveau_beside_nvidia();
         if graphics.policy == Some(GraphicsPolicy::OpenSource) {
             self.open_source_only(graphics);
-        } else {
-            self.compute(graphics);
         }
+        self.compute(graphics);
         if self.resolved.hardware.is_none() && graphics.gpus.is_none() {
             self.report(
                 Diagnostic::warning(
@@ -193,15 +192,23 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks that each GPU computing platform has the card it needs. Without the computer, the
+    /// drivers in `graphics.gpus` still show whether CUDA has NVIDIA's own driver: on Fedora,
+    /// CUDA only comes with that driver, so without it nothing would be installed.
     fn compute(&mut self, graphics: &Graphics) {
-        let Some(hardware) = &self.resolved.hardware else {
-            return;
+        let hardware = self.resolved.hardware.as_ref();
+        let are_drivers_known = hardware.is_some() || graphics.gpus.is_some();
+        let is_open_source = graphics.policy == Some(GraphicsPolicy::OpenSource);
+        let has_vendor = |vendor| {
+            hardware.is_none_or(|hardware| hardware.gpus.iter().any(|gpu| gpu.vendor == vendor))
         };
-        let has_vendor = |vendor| hardware.gpus.iter().any(|gpu| gpu.vendor == vendor);
         for platform in graphics.compute.iter().flatten() {
             let (is_supported, needs) = match platform {
+                // `open_source_only` already explains why CUDA can't be used.
                 ComputePlatform::Cuda => (
-                    self.resolved.graphics.iter().any(GraphicsDriver::is_nvidia),
+                    is_open_source
+                        || !are_drivers_known
+                        || self.resolved.graphics.iter().any(GraphicsDriver::is_nvidia),
                     "CUDA needs an NVIDIA card with NVIDIA's own driver.",
                 ),
                 ComputePlatform::Rocm => (has_vendor(GpuVendor::Amd), "ROCm needs an AMD card."),
@@ -210,15 +217,20 @@ impl Checker<'_> {
                 }
                 ComputePlatform::Opencl => (true, ""),
             };
-            if !is_supported {
-                self.report(
-                    Diagnostic::error("compute_needs_gpu", "graphics.compute", needs.to_owned())
-                        .fix(format!(
-                            "Remove it from the list. {}",
-                            found_cards(hardware)
-                        )),
-                );
+            if is_supported {
+                continue;
             }
+            let fix = hardware.map_or_else(
+                || {
+                    "Remove it from the list, or choose NVIDIA's own driver in \"graphics.gpus\"."
+                        .to_owned()
+                },
+                |hardware| format!("Remove it from the list. {}", found_cards(hardware)),
+            );
+            self.report(
+                Diagnostic::error("compute_needs_gpu", "graphics.compute", needs.to_owned())
+                    .fix(fix),
+            );
         }
     }
 }

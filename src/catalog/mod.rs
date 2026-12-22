@@ -10,7 +10,10 @@ mod options;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use jiff::civil::Date;
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, IntoDeserializer},
+};
 
 use crate::config::system::{DistroName, Firmware};
 
@@ -146,6 +149,9 @@ pub struct Entry {
     /// For graphics drivers: what setting `graphics.hybrid` to `offload` adds.
     #[serde(default)]
     offload: PerDistro<Vec<String>>,
+    /// For graphics drivers: what CUDA needs from this driver's series.
+    #[serde(default)]
+    cuda: PerDistro<Vec<String>>,
 }
 
 /// What an entry adds only when another option asks for it.
@@ -159,13 +165,15 @@ pub enum Extra {
     Lib32,
     /// For graphics drivers: running only chosen apps on the second GPU.
     Offload,
+    /// For graphics drivers: running CUDA apps.
+    Cuda,
 }
 
 impl Entry {
     /// Returns what to install on `target`, or why it isn't available there.
     #[must_use]
     pub fn availability(&self, target: &Target) -> Availability {
-        if let Some(reason) = self.unsupported.for_distro(target.distro) {
+        if let Some(reason) = self.unsupported.for_target(target) {
             return Availability::Unavailable(Some(reason.clone()));
         }
         if self.install.is_empty() {
@@ -173,9 +181,9 @@ impl Entry {
         }
         let for_bios = self
             .install_bios
-            .for_distro(target.distro)
+            .for_target(target)
             .filter(|_| target.firmware == Firmware::Bios);
-        let Some(sources) = for_bios.or_else(|| self.install.for_distro(target.distro)) else {
+        let Some(sources) = for_bios.or_else(|| self.install.for_target(target)) else {
             return Availability::Unavailable(None);
         };
         Availability::Available(
@@ -206,9 +214,10 @@ impl Entry {
             Extra::VideoAcceleration => &self.video_acceleration,
             Extra::Lib32 => &self.lib32,
             Extra::Offload => &self.offload,
+            Extra::Cuda => &self.cuda,
         };
         sources
-            .for_distro(target.distro)
+            .for_target(target)
             .into_iter()
             .flatten()
             .map(|source| Source::parse(&target.fill_in(source)))
@@ -225,7 +234,7 @@ impl Entry {
     /// of them has no compiled module.
     #[must_use]
     pub fn prebuilt(&self, target: &Target, kernels: &[&str]) -> Option<Vec<Source>> {
-        let prebuilt = self.prebuilt.for_distro(target.distro)?;
+        let prebuilt = self.prebuilt.for_target(target)?;
         let sources: Option<Vec<_>> = kernels.iter().map(|&path| prebuilt.get(path)).collect();
         let sources = sources?.into_iter().flatten();
         Some(
@@ -367,9 +376,9 @@ pub struct Releases {
     pub ends: BTreeMap<String, Date>,
 }
 
-/// A value for each distro, or one for all of them.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A value for each distro, or one for all of them. A key such as `ubuntu@24.04` holds the value
+/// for one release, because package names can change between releases.
+#[derive(Debug)]
 struct PerDistro<T> {
     any: Option<T>,
     arch: Option<T>,
@@ -377,6 +386,15 @@ struct PerDistro<T> {
     ubuntu: Option<T>,
     fedora: Option<T>,
     alpine: Option<T>,
+    releases: Vec<ForRelease<T>>,
+}
+
+/// The value for one release of a distro.
+#[derive(Debug)]
+struct ForRelease<T> {
+    distro: DistroName,
+    release: String,
+    value: T,
 }
 
 // Derived `Default` would need `T: Default`.
@@ -389,7 +407,42 @@ impl<T> Default for PerDistro<T> {
             ubuntu: None,
             fedora: None,
             alpine: None,
+            releases: Vec::new(),
         }
+    }
+}
+
+// Release keys can't be fields, so the keys are read by hand.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for PerDistro<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut per_distro = Self::default();
+        for (key, value) in BTreeMap::<String, T>::deserialize(deserializer)? {
+            if key == "any" {
+                per_distro.any = Some(value);
+                continue;
+            }
+            let (name, release) = match key.split_once('@') {
+                Some((name, release)) => (name, Some(release)),
+                None => (key.as_str(), None),
+            };
+            let distro = DistroName::deserialize(name.into_deserializer()).map_err(
+                |_: de::value::Error| de::Error::custom(format!("unknown distro in \"{key}\"")),
+            )?;
+            match release {
+                Some("") => {
+                    return Err(de::Error::custom(format!(
+                        "no release after \"@\" in \"{key}\""
+                    )));
+                }
+                Some(release) => per_distro.releases.push(ForRelease {
+                    distro,
+                    release: release.to_owned(),
+                    value,
+                }),
+                None => *per_distro.own_mut(distro) = Some(value),
+            }
+        }
+        Ok(per_distro)
     }
 }
 
@@ -404,13 +457,34 @@ impl<T> PerDistro<T> {
         }
     }
 
+    fn own_mut(&mut self, distro: DistroName) -> &mut Option<T> {
+        match distro {
+            DistroName::Arch => &mut self.arch,
+            DistroName::Debian => &mut self.debian,
+            DistroName::Ubuntu => &mut self.ubuntu,
+            DistroName::Fedora => &mut self.fedora,
+            DistroName::Alpine => &mut self.alpine,
+        }
+    }
+
+    /// Returns the distro's value, ignoring the values for single releases.
     fn for_distro(&self, distro: DistroName) -> Option<&T> {
         self.own(distro).or(self.any.as_ref())
     }
 
+    /// Returns the value for the target's release, or else for its distro.
+    fn for_target(&self, target: &Target) -> Option<&T> {
+        self.releases
+            .iter()
+            .find(|release| release.distro == target.distro && release.release == target.release)
+            .map(|release| &release.value)
+            .or_else(|| self.for_distro(target.distro))
+    }
+
     fn is_empty(&self) -> bool {
-        DistroName::ALL
-            .into_iter()
-            .all(|distro| self.for_distro(distro).is_none())
+        self.releases.is_empty()
+            && DistroName::ALL
+                .into_iter()
+                .all(|distro| self.for_distro(distro).is_none())
     }
 }

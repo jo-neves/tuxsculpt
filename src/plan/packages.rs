@@ -7,7 +7,7 @@ use crate::{
     catalog::{Availability, Catalog, Entry, Extra, Source},
     config::{
         Config,
-        hardware::HybridGraphics,
+        hardware::{ComputePlatform, HybridGraphics},
         software::{AurHelper, PackageManager},
         system::{DistroName, KernelBuild},
     },
@@ -173,6 +173,12 @@ fn extras(resolved: &Resolved) -> Vec<Extra> {
         (
             Extra::Offload,
             graphics.is_some_and(|graphics| graphics.hybrid == Some(HybridGraphics::Offload)),
+        ),
+        (
+            Extra::Cuda,
+            graphics
+                .and_then(|graphics| graphics.compute.as_ref())
+                .is_some_and(|compute| compute.contains(&ComputePlatform::Cuda)),
         ),
     ]
     .into_iter()

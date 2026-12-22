@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     catalog::Catalog,
     config::{
-        hardware::{ComputePlatform, HybridGraphics, NetworkManager},
+        hardware::{HybridGraphics, NetworkManager},
         security::Firewall,
         storage::{DiskScheme, Filesystem, UnlockMethod},
         system::{Bootloader, DistroName, Init},
@@ -102,7 +102,6 @@ pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<
         .collect();
     problems.extend(unsupported_values(resolved));
     problems.extend(ended_release(resolved, today));
-    problems.extend(arch_only_compute(resolved));
     problems.extend(unsafe_text(resolved));
     problems.extend(
         plan.steps
@@ -262,21 +261,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
-}
-
-/// Finds the GPU computing options that only work on Arch so far. Only `OpenCL` works everywhere.
-fn arch_only_compute(resolved: &Resolved) -> Option<Diagnostic> {
-    if resolved.target.distro == DistroName::Arch {
-        return None;
-    }
-    let graphics = resolved.config.graphics.as_ref();
-    let compute = graphics.and_then(|graphics| graphics.compute.as_ref());
-    let is_other = compute
-        .into_iter()
-        .flatten()
-        .any(|&platform| platform != ComputePlatform::Opencl);
-    let message = "Only OpenCL can be set up outside Arch so far.";
-    is_other.then(|| not_yet("graphics.compute", message))
 }
 
 /// Finds text that would mean something else in the file or command it ends up in.
@@ -740,10 +724,93 @@ mod tests {
     }
 
     #[test]
-    fn gpu_computing_other_than_opencl_is_refused_outside_arch() {
-        let changes =
-            json!({ "distro": { "name": "fedora" }, "graphics": { "compute": ["rocm"] } });
-        assert_eq!(paths(&changes), ["graphics.compute"]);
+    fn gpu_computing_comes_from_each_distros_own_packages() {
+        for (distro, gpu, platform, wanted) in [
+            ("debian", "amd", "rocm", "libamdhip64-5"),
+            ("ubuntu", "amd", "rocm", "libamdhip64-7"),
+            ("fedora", "amd", "rocm", "rocm-hip"),
+            ("ubuntu", "intel", "oneapi", "libze-intel-gpu1"),
+            ("fedora", "intel", "oneapi", "intel-compute-runtime"),
+            ("debian", "nvidia", "cuda", "nvidia-cuda-toolkit"),
+            ("ubuntu", "nvidia", "cuda", "nvidia-cuda-toolkit"),
+        ] {
+            let driver = match gpu {
+                "nvidia" => "nvidia-proprietary",
+                _ => "mesa",
+            };
+            let changes = json!({
+                "distro": { "name": distro },
+                "graphics": {
+                    "gpus": [{ "match": gpu, "driver": driver }],
+                    "compute": [platform],
+                },
+            });
+            assert_eq!(paths(&changes), [""; 0], "{distro} {platform}");
+            let steps = steps_of(&changes);
+            assert!(steps.contains(wanted), "{distro} {platform}: {steps}");
+        }
+    }
+
+    #[test]
+    fn rocm_on_older_releases_has_no_opencl_of_its_own() {
+        for (distro, release) in [("debian", "12"), ("ubuntu", "24.04")] {
+            let changes = json!({
+                "distro": { "name": distro, "release": release },
+                "graphics": {
+                    "gpus": [{ "match": "amd", "driver": "mesa" }],
+                    "compute": ["rocm"],
+                },
+            });
+            assert_eq!(paths(&changes), [""; 0], "{distro} {release}");
+            let steps = steps_of(&changes);
+            assert!(
+                steps.contains("libamdhip64-5"),
+                "{distro} {release}: {steps}"
+            );
+            assert!(
+                !steps.contains("rocm-opencl-icd"),
+                "{distro} {release}: {steps}"
+            );
+        }
+    }
+
+    #[test]
+    fn cuda_on_fedora_matches_the_drivers_series() {
+        for (driver, wanted, other) in [
+            (
+                "nvidia-open",
+                "\"xorg-x11-drv-nvidia-cuda\"",
+                "\"xorg-x11-drv-nvidia-580xx-cuda\"",
+            ),
+            (
+                "nvidia-proprietary",
+                "\"xorg-x11-drv-nvidia-580xx-cuda\"",
+                "\"xorg-x11-drv-nvidia-cuda\"",
+            ),
+        ] {
+            let changes = json!({
+                "distro": { "name": "fedora" },
+                "package_management": { "third_party_repos": ["rpmfusion"] },
+                "graphics": {
+                    "gpus": [{ "match": "nvidia", "driver": driver }],
+                    "compute": ["cuda"],
+                },
+            });
+            assert_eq!(paths(&changes), [""; 0], "{driver}");
+            let steps = steps_of(&changes);
+            assert!(steps.contains(wanted), "{driver}: {steps}");
+            assert!(!steps.contains(other), "{driver}: {steps}");
+        }
+    }
+
+    #[test]
+    fn the_cuda_runtime_is_only_added_when_cuda_is_wanted() {
+        let changes = json!({
+            "distro": { "name": "fedora" },
+            "package_management": { "third_party_repos": ["rpmfusion"] },
+            "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] },
+        });
+        assert!(!steps_of(&changes).contains("cuda"));
     }
 
     #[test]

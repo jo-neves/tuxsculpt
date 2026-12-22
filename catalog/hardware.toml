@@ -62,6 +62,7 @@ video_acceleration.fedora = ["repo:rpmfusion/libva-nvidia-driver"]
 lib32.ubuntu = ["repo:i386/libnvidia-gl-{nvidia}:i386"]
 lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-libs.i686"]
 offload.ubuntu = ["nvidia-prime"]
+cuda.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-cuda"]
 unsupported.debian = "Debian's open NVIDIA module doesn't compile on its kernel yet (Debian bug 1143204). Use \"nvidia-proprietary\" for GTX 900 to RTX 40 cards, or \"nouveau\" for newer ones."
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
 builds_modules = ["arch", "debian", "fedora"]
@@ -85,23 +86,33 @@ lib32.debian = ["repo:i386/nvidia-driver-libs:i386"]
 lib32.ubuntu = ["repo:i386/libnvidia-gl-{nvidia}:i386"]
 lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-libs.i686"]
 offload.ubuntu = ["nvidia-prime"]
+cuda.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-cuda"]
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
 builds_modules = ["arch", "debian", "fedora"]
 
 ["graphics.compute.cuda"]
-details = "Only works with NVIDIA's own driver."
+details = "Only works with NVIDIA's own driver. Fedora doesn't package CUDA's compiler, so it only gets what runs CUDA apps."
 install.arch = ["cuda"]
 install.debian = ["repo:debian-non-free/nvidia-cuda-toolkit"]
 install.ubuntu = ["nvidia-cuda-toolkit"]
-install.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-cuda"]
+# What runs CUDA apps matches the driver's series, so it comes with the driver's "cuda" packages.
+install.fedora = []
 unsupported.alpine = "CUDA needs glibc, and Alpine uses musl."
 
 ["graphics.compute.rocm"]
+details = "Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL. Add \"opencl\" to use Mesa's instead."
 install.arch = ["rocm-hip-runtime"]
+install.debian = ["libamdhip64-5", "rocm-opencl-icd"]
+install."debian@12" = ["libamdhip64-5"]
+install.ubuntu = ["libamdhip64-7", "rocm-opencl-icd"]
+install."ubuntu@24.04" = ["libamdhip64-5"]
 install.fedora = ["rocm-hip", "rocm-opencl"]
 
 ["graphics.compute.oneapi"]
 install.arch = ["intel-oneapi-toolkit"]
+install.ubuntu = ["intel-opencl-icd", "libze-intel-gpu1", "libze1"]
+install.fedora = ["intel-compute-runtime", "oneapi-level-zero"]
+unsupported.debian = "Debian doesn't package Intel's GPU compute driver."
 
 ["graphics.compute.opencl"]
 install.arch = ["ocl-icd", "opencl-mesa"]

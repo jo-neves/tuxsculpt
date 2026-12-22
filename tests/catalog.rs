@@ -234,3 +234,53 @@ fn ready_made_modules_are_for_kernels_in_the_catalog() {
         }
     }
 }
+
+#[test]
+fn a_release_can_have_its_own_packages() {
+    let rocm = Catalog::get().entry("graphics.compute.rocm").unwrap();
+    let on = |release: &str| {
+        let target = Target {
+            release: release.to_owned(),
+            ..target(DistroName::Ubuntu)
+        };
+        match rocm.availability(&target) {
+            Availability::Available(sources) => sources,
+            Availability::Unavailable(reason) => panic!("unavailable on {release}: {reason:?}"),
+        }
+    };
+    assert_eq!(on("24.04"), [Source::Package("libamdhip64-5".to_owned())]);
+    assert!(on("26.04").contains(&Source::Package("rocm-opencl-icd".to_owned())));
+}
+
+/// A key such as `ubuntu@24.04` that names no release would never be used. This finds typos.
+#[test]
+fn every_release_key_names_a_known_release() {
+    fn release_keys(value: &toml::Value, path: &str, found: &mut Vec<String>) {
+        let toml::Value::Table(table) = value else {
+            return;
+        };
+        for (key, value) in table {
+            if let Some((distro, release)) = key.split_once('@') {
+                let distro: DistroName = serde_json::from_value(serde_json::json!(distro)).unwrap();
+                let is_known = Catalog::get()
+                    .releases(distro)
+                    .is_some_and(|releases| releases.ends.contains_key(release));
+                if !is_known {
+                    found.push(format!("{path}.{key}"));
+                }
+            }
+            release_keys(value, &format!("{path}.{key}"), found);
+        }
+    }
+    let mut unknown = Vec::new();
+    for file in [
+        include_str!("../catalog/system.toml"),
+        include_str!("../catalog/desktop.toml"),
+        include_str!("../catalog/hardware.toml"),
+        include_str!("../catalog/apps.toml"),
+        include_str!("../catalog/dev.toml"),
+    ] {
+        release_keys(&toml::from_str(file).unwrap(), "", &mut unknown);
+    }
+    assert!(unknown.is_empty(), "unknown releases: {unknown:#?}");
+}

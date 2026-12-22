@@ -893,11 +893,54 @@ fn open_source_graphics_exclude_proprietary_parts() {
 }
 
 #[test]
+fn oneapi_is_refused_on_debian_with_a_reason() {
+    let found = check_on(
+        "debian",
+        &json!({ "graphics": { "compute": ["oneapi"] } }),
+        Some(&computer(&["8086:9a49"])),
+    );
+    let problem = found
+        .iter()
+        .find(|problem| problem.code == "unavailable")
+        .unwrap_or_else(|| panic!("no unavailable in {found:#?}"));
+    assert!(problem.message.contains("Intel"), "{problem:#?}");
+}
+
+#[test]
 fn cuda_needs_an_nvidia_card() {
     assert_graphics(
         "arch",
         RADEON,
         &json!({ "compute": ["cuda"] }),
+        "compute_needs_gpu",
+        "graphics.compute",
+    );
+}
+
+#[test]
+fn cuda_needs_nvidias_driver_also_for_another_computer() {
+    let found = check_on(
+        "fedora",
+        &json!({ "graphics": {
+            "gpus": [{ "match": "nvidia", "driver": "nouveau" }],
+            "compute": ["cuda"],
+        } }),
+        None,
+    );
+    assert_has(
+        &found,
+        Severity::Error,
+        "compute_needs_gpu",
+        "graphics.compute",
+    );
+}
+
+#[test]
+fn rocm_needs_an_amd_card_with_open_source_drivers_too() {
+    assert_graphics(
+        "arch",
+        RTX_4090,
+        &json!({ "policy": "open-source", "compute": ["rocm"] }),
         "compute_needs_gpu",
         "graphics.compute",
     );
