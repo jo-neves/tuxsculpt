@@ -323,6 +323,11 @@ pub(super) fn configure_keyboard(
         "# Written by tuxsculpt.\nSection \"InputClass\"\n    Identifier \"keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" \"{layouts}\"\nEndSection\n"
     );
     chroot.write("/etc/X11/xorg.conf.d/00-keyboard.conf", "0644", x11)?;
+    configure_plasma_keyboard(chroot, layouts)
+}
+
+/// Sets Plasma's keyboard layouts, which it reads from no other file.
+pub(super) fn configure_plasma_keyboard(chroot: Chroot, layouts: &str) -> Result<(), Failure> {
     let kde = format!("[Layout]\nLayoutList={layouts}\nUse=true\n");
     chroot.write("/etc/xdg/kxkbrc", "0644", kde)
 }

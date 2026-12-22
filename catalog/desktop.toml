@@ -7,7 +7,9 @@ install.arch = ["plasma-meta", "konsole"]
 # SDDM's Breeze theme is only recommended, and tuxsculpt sets it when Plasma is there.
 install.debian = ["kde-plasma-desktop", "sddm-theme-breeze"]
 install.ubuntu = ["kde-plasma-desktop", "sddm-theme-breeze"]
-install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze"]
+# KWin loads OpenGL ES while it runs, so Fedora's packages only recommend it, and KWin crashes
+# without it.
+install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze", "libglvnd-gles"]
 install.alpine = ["plasma-desktop", "plasma-workspace", "konsole"]
 
 ["desktop.environments.gnome"]

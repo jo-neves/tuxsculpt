@@ -21,12 +21,14 @@ use crate::{
 /// Stops packages from starting their services while they're installed.
 const SERVICE_POLICY: &str = "/usr/sbin/policy-rc.d";
 /// What the next steps need, besides what debootstrap installs.
-const BASE_PACKAGES: [&str; 5] = [
+const BASE_PACKAGES: [&str; 6] = [
     "ca-certificates",
     "console-setup",
     "initramfs-tools",
     "locales",
     "systemd-timesyncd",
+    // Debian's debootstrap leaves it out, and without it nobody who signs in gets a session.
+    "libpam-systemd",
 ];
 /// A list of languages that Ubuntu's `locale-gen` builds. Debian's only reads `/etc/locale.gen`.
 const UBUNTU_LOCALES: &str = "/var/lib/locales/supported.d/tuxsculpt";
@@ -79,6 +81,9 @@ pub(super) fn bootstrap(
     )?;
     // Written by debootstrap, and would list the same packages twice.
     chroot.run("rm", ["--force", "--", "/etc/apt/sources.list"])?;
+    // Copied by debootstrap from the live system, whose name this computer would keep. The
+    // configured name is written later, and without one the distro's own applies.
+    chroot.run("rm", ["--force", "--", "/etc/hostname"])?;
 
     // Administrators use sudo or doas.
     chroot.run("passwd", ["--lock", "root"])?;
@@ -193,11 +198,11 @@ pub(super) fn configure_locale(
         system::set_timezone(chroot, timezone)?;
     }
     if let Some(layouts) = &locale.keyboard_layouts {
-        let keyboard = format!(
-            "XKBMODEL=\"pc105\"\nXKBLAYOUT=\"{}\"\nBACKSPACE=\"guess\"\n",
-            layouts.join(",")
-        );
+        let layouts = layouts.join(",");
+        let keyboard =
+            format!("XKBMODEL=\"pc105\"\nXKBLAYOUT=\"{layouts}\"\nBACKSPACE=\"guess\"\n");
         chroot.write("/etc/default/keyboard", "0644", keyboard)?;
+        system::configure_plasma_keyboard(chroot, &layouts)?;
     }
     if locale.ntp == Some(true) {
         system::enable_services(chroot, ["systemd-timesyncd"])?;
@@ -306,7 +311,11 @@ mod tests {
         assert!(sources.has_input("Suites: trixie-security\n"));
         assert!(runner.find("/etc/fstab").has_input("fstab line\n"));
         runner.find("passwd --lock root");
+        // debootstrap copies the live system's name, which this computer would keep.
+        runner.find("rm --force -- /etc/hostname");
         assert!(!runner.lines().concat().contains("cryptsetup-initramfs"));
+        // debootstrap leaves it out, and without it nobody who signs in gets a session.
+        runner.find("--no-install-recommends -- ca-certificates console-setup initramfs-tools locales systemd-timesyncd libpam-systemd");
     }
 
     #[test]
@@ -390,6 +399,12 @@ mod tests {
             runner
                 .find("/etc/default/keyboard")
                 .has_input("XKBLAYOUT=\"pt,us\"\n")
+        );
+        // Plasma doesn't read the file above.
+        assert!(
+            runner
+                .find("/etc/xdg/kxkbrc")
+                .has_input("LayoutList=pt,us\n")
         );
         runner.find("locale-gen");
     }

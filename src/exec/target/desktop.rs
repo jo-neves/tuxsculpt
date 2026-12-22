@@ -86,6 +86,15 @@ fn greeter(distro: DistroName) -> &'static str {
     }
 }
 
+/// Returns the console that greetd's package is set up for. Its service stops the console's own
+/// sign-in prompt there, which would otherwise take the console from the signed-in desktop.
+fn greeter_terminal(distro: DistroName) -> u8 {
+    match distro {
+        DistroName::Debian | DistroName::Ubuntu => 7,
+        _ => 1,
+    }
+}
+
 /// Returns the group whose members can use the sound card before other programs. Elsewhere than
 /// Arch, the `pipewire` package gives it the limits.
 fn realtime_group(distro: DistroName) -> &'static str {
@@ -98,10 +107,11 @@ fn realtime_group(distro: DistroName) -> &'static str {
 /// greetd has no sign-in screen of its own. This one lists the installed desktops.
 fn configure_greetd(chroot: Chroot, distro: DistroName) -> Result<(), Failure> {
     let user = greeter(distro);
+    let terminal = greeter_terminal(distro);
     let settings = format!(
         "# Written by tuxsculpt.\n\
         [terminal]\n\
-        vt = 1\n\n\
+        vt = {terminal}\n\n\
         [default_session]\n\
         command = \"tuigreet --time --asterisks --remember --remember-user-session\"\n\
         user = \"{user}\"\n"
@@ -382,10 +392,11 @@ mod tests {
 
     #[test]
     fn each_distro_gets_its_own_greeter_and_password_prompt() {
-        for (distro, greeter, prompt) in [
-            ("arch", "greeter", "/usr/lib/polkit-gnome/"),
-            ("debian", "_greetd", "/usr/libexec/polkit-mate-"),
-            ("fedora", "greetd", "/usr/libexec/polkit-mate-"),
+        for (distro, greeter, terminal, prompt) in [
+            ("arch", "greeter", 1, "/usr/lib/polkit-gnome/"),
+            ("debian", "_greetd", 7, "/usr/libexec/polkit-mate-"),
+            ("ubuntu", "_greetd", 7, "/usr/libexec/polkit-mate-"),
+            ("fedora", "greetd", 1, "/usr/libexec/polkit-mate-"),
         ] {
             let desktop = json!({ "environments": ["sway"], "display_manager": "greetd" });
             let runner = run(
@@ -395,6 +406,11 @@ mod tests {
             let settings = runner.find("/etc/greetd/config.toml");
             assert!(
                 settings.has_input(&format!("user = \"{greeter}\"")),
+                "{distro}"
+            );
+            // Its package keeps the sign-in prompt of the console off this one.
+            assert!(
+                settings.has_input(&format!("vt = {terminal}\n")),
                 "{distro}"
             );
             runner.find(&format!("--owner {greeter} --group {greeter}"));

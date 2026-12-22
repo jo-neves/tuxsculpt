@@ -18,7 +18,7 @@ const REPOS_FOLDER: &str = "/run/tuxsculpt/dnf";
 const KEYS_FOLDER: &str = "/usr/share/distribution-gpg-keys/rpmfusion";
 const SELINUX_CONTEXTS: &str = "/etc/selinux/targeted/contexts/files/file_contexts";
 /// What the next steps need. Fedora labels its files for `SELinux`, so it comes with its policy.
-const BASE_PACKAGES: [&str; 12] = [
+const BASE_PACKAGES: [&str; 13] = [
     "bash",
     "chrony",
     "coreutils",
@@ -30,6 +30,8 @@ const BASE_PACKAGES: [&str; 12] = [
     "passwd",
     "selinux-policy-targeted",
     "systemd",
+    // systemd only recommends it, and without it nobody who signs in gets a session.
+    "systemd-pam",
     "util-linux",
 ];
 /// Fedora's repos, and their names on a mirror.
@@ -254,6 +256,8 @@ mod tests {
             "selinux-policy-targeted",
             // Services talk through it. Nothing else is sure to bring it.
             "dbus-broker",
+            // systemd only recommends it, and without it nobody who signs in gets a session.
+            "systemd-pam",
         ] {
             assert!(line.contains(part), "{line}");
         }
