@@ -854,6 +854,27 @@ fn debian_needs_nvidias_repo_for_rtx_50() {
 }
 
 #[test]
+fn nouveau_beside_nvidias_driver_is_refused_on_every_distro() {
+    let gpus = json!({ "gpus": [
+        { "match": RTX_4090, "driver": "nvidia-proprietary" },
+        { "match": "10de:1380", "driver": "nouveau" },
+    ] });
+    for distro in ["arch", "debian", "ubuntu", "fedora"] {
+        let mut changes = json!({ "graphics": gpus });
+        if distro == "fedora" {
+            changes["package_management"] = json!({ "third_party_repos": ["rpmfusion"] });
+        }
+        let found = validate(&config(distro, &changes), None, TODAY);
+        assert_has(
+            &found,
+            Severity::Error,
+            "nouveau_beside_nvidia",
+            "graphics.gpus[1].driver",
+        );
+    }
+}
+
+#[test]
 fn open_source_graphics_exclude_proprietary_parts() {
     assert_graphics(
         "arch",

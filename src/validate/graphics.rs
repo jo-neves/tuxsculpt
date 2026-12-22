@@ -20,6 +20,7 @@ impl Checker<'_> {
         for driver in &self.resolved.graphics {
             self.driver(driver);
         }
+        self.nouveau_beside_nvidia();
         if graphics.policy == Some(GraphicsPolicy::OpenSource) {
             self.open_source_only(graphics);
         } else {
@@ -106,6 +107,32 @@ impl Checker<'_> {
                     "Set the driver to \"{instead}\" for this card in \"graphics.gpus\"."
                 )),
             );
+        }
+    }
+
+    /// NVIDIA's driver and Nouveau both claim every NVIDIA card, and Debian's and Ubuntu's NVIDIA
+    /// packages block Nouveau, so a card set to Nouveau beside one with NVIDIA's driver may get no
+    /// driver.
+    fn nouveau_beside_nvidia(&mut self) {
+        if !self.resolved.graphics.iter().any(GraphicsDriver::is_nvidia) {
+            return;
+        }
+        let problems: Vec<_> = self
+            .resolved
+            .graphics
+            .iter()
+            .filter(|driver| driver.driver == GpuDriver::Nouveau)
+            .map(|driver| {
+                Diagnostic::error(
+                    "nouveau_beside_nvidia",
+                    &driver.field,
+                    "NVIDIA's driver would take this card from Nouveau, or block Nouveau, so it could end up with no driver.".to_owned(),
+                )
+                .fix("Use NVIDIA's driver for every NVIDIA card, or \"nouveau\" for every one.")
+            })
+            .collect();
+        for problem in problems {
+            self.report(problem);
         }
     }
 
