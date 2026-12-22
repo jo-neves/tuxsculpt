@@ -5,9 +5,12 @@ use std::fmt::Write as _;
 use super::system::Chroot;
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
-    exec::Failure,
+    exec::{Failure, succeeded},
     resolve::Resolved,
 };
+
+/// Where a computer looks for a bootloader when none of its own entries starts one.
+const FALLBACK: &str = "/boot/efi/EFI/BOOT/BOOTX64.EFI";
 
 /// What the bootloader has to know about the disk.
 pub(in crate::exec) struct Startup<'a> {
@@ -168,11 +171,22 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
         chroot.run("grub-install", ["--target=i386-pc", "--", startup.disk])?;
     } else {
         let id = format!("--bootloader-id={name}");
-        let mut args = vec!["--target=x86_64-efi", "--efi-directory=/boot/efi", &id];
-        if !startup.has_firmware_access {
-            args.extend(["--removable", "--no-nvram"]);
+        let args = ["--target=x86_64-efi", "--efi-directory=/boot/efi", &id];
+        let fallback = [args.as_slice(), &["--removable", "--no-nvram"]].concat();
+        let has_fallback = if startup.has_firmware_access {
+            chroot.run("grub-install", args)?;
+            // The firmware forgets its entry when the disk moves to another computer, when its
+            // settings are reset, or when the same distro is installed on another disk. Another
+            // system's copy here is kept, so that it still starts. Only the "auto" layout installs
+            // so far, so the EFI partition is new and any copy here is this system's own.
+            !succeeded(chroot.run("test", ["-e", FALLBACK]))?
+        } else {
+            true
+        };
+        if has_fallback {
+            chroot.run("grub-install", fallback)?;
+            keep_fallback_updated(chroot, resolved.target.distro)?;
         }
-        chroot.run("grub-install", args)?;
     }
     let parameters = parameters(resolved, startup).join(" ");
     let settings = format!(
@@ -188,6 +202,16 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
     chroot
         .run("grub-mkconfig", ["--output=/boot/grub/grub.cfg"])
         .map(|_| ())
+}
+
+/// Debian's and Ubuntu's GRUB packages reinstall GRUB when they're updated, but leave the copy in
+/// the fallback slot as it was, older than the modules it loads, unless they're told otherwise.
+fn keep_fallback_updated(chroot: Chroot, distro: DistroName) -> Result<(), Failure> {
+    if !matches!(distro, DistroName::Debian | DistroName::Ubuntu) {
+        return Ok(());
+    }
+    let answer = "echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections";
+    chroot.run("sh", ["-c", answer]).map(|_| ())
 }
 
 fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
@@ -284,6 +308,43 @@ mod tests {
         };
         install(Chroot { runner: &runner }, &resolved(&json!({})), &startup).unwrap();
         runner.find("--removable --no-nvram");
+    }
+
+    #[test]
+    fn an_empty_fallback_slot_gets_grub_too() {
+        let runner = Recorder::default().fail("test -e /boot/efi/EFI/BOOT/BOOTX64.EFI");
+        install(Chroot { runner: &runner }, &resolved(&json!({})), &start()).unwrap();
+        let lines = runner.lines().join("\n");
+        // The firmware's entry, then the copy that starts the disk without it.
+        assert!(lines.contains("--bootloader-id=Arch\n"), "{lines}");
+        runner.find("--bootloader-id=Arch --removable --no-nvram");
+        // Arch's package doesn't reinstall GRUB, so both copies stay the same.
+        assert!(!lines.contains("debconf-set-selections"), "{lines}");
+    }
+
+    #[test]
+    fn debian_and_ubuntu_keep_their_fallback_copy_updated() {
+        for distro in ["debian", "ubuntu"] {
+            let runner = Recorder::default().fail("test -e /boot/efi/EFI/BOOT/BOOTX64.EFI");
+            let resolved = resolved(&json!({ "distro": { "name": distro } }));
+            install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+            runner.find("--removable --no-nvram");
+            runner.find("grub2/force_efi_extra_removable boolean true' | debconf-set-selections");
+        }
+    }
+
+    #[test]
+    fn another_systems_fallback_copy_is_kept() {
+        for distro in ["arch", "debian", "ubuntu"] {
+            let runner = Recorder::default();
+            let resolved = resolved(&json!({ "distro": { "name": distro } }));
+            install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+            runner.find("test -e /boot/efi/EFI/BOOT/BOOTX64.EFI");
+            let lines = runner.lines().concat();
+            assert!(!lines.contains("--removable"), "{distro}");
+            // Updates would replace the other system's copy.
+            assert!(!lines.contains("force_efi_extra_removable"), "{distro}");
+        }
     }
 
     #[test]
