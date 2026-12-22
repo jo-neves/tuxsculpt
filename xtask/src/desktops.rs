@@ -28,6 +28,7 @@ const DRAWING: Duration = Duration::from_secs(25);
 /// A desktop to install and start.
 struct Desktop {
     name: &'static str,
+    distro: &'static str,
     config: Value,
     /// Makes the sign-in screen sign the user in, because nobody is there to type.
     sign_in: &'static str,
@@ -37,10 +38,20 @@ struct Desktop {
     checks: &'static [&'static str],
 }
 
-fn desktops() -> [Desktop; 3] {
-    [
+/// Returns every desktop the tests install.
+fn desktops() -> Vec<Desktop> {
+    [arch(), debian(), ubuntu_and_fedora()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Desktops on Arch.
+fn arch() -> Vec<Desktop> {
+    vec![
         Desktop {
             name: "kde",
+            distro: "arch",
             config: json!({
                 "extends": "manjaro-kde-like",
                 "apps": { "custom": { "aur": ["downgrade"] }, "catalog": ["neovim"] },
@@ -68,6 +79,7 @@ fn desktops() -> [Desktop; 3] {
         },
         Desktop {
             name: "gnome",
+            distro: "arch",
             config: json!({
                 "distro": { "name": "arch" },
                 "network": { "manager": "networkmanager" },
@@ -92,6 +104,7 @@ fn desktops() -> [Desktop; 3] {
         },
         Desktop {
             name: "hyprland",
+            distro: "arch",
             config: json!({ "extends": "omarchy-like" }),
             sign_in: "rm -f /run/greetd.run; printf '\\n[initial_session]\\ncommand = \"start-hyprland\"\\nuser = \"plantedana\"\\n' >> /etc/greetd/config.toml",
             process: "Hyprland",
@@ -105,13 +118,140 @@ fn desktops() -> [Desktop; 3] {
     ]
 }
 
+/// Desktops on Debian. Its packages, paths and users differ from Arch's, and so do Ubuntu's and
+/// Fedora's.
+fn debian() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "debian-kde",
+            distro: "debian",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["kde"], "display_manager": "sddm" },
+                "shell": { "profile": "modern-zsh" },
+                "themes": { "theme": "catppuccin", "flavor": "mocha" },
+                "apps": { "catalog": ["neovim"] },
+                "dotfiles": {
+                    "repo": "https://github.com/mathiasbynens/dotfiles",
+                    "method": "copy",
+                    "user": USER,
+                },
+            }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &[
+                "dpkg -s kde-plasma-desktop sddm-theme-breeze",
+                "grep -qx Current=breeze /etc/sddm.conf.d/10-tuxsculpt.conf",
+                "getent passwd plantedana | cut -d: -f7 | grep '/zsh$'",
+                "zsh -i -c 'whence -w prompt_starship_precmd && alias ls' | grep eza",
+                "zsh -i -c 'alias cat' | grep batcat",
+                "grep -x ColorScheme=Tuxsculpt ~/.config/kdeglobals",
+                "test -f ~/.aliases",
+                "grep -q 'LayoutList=pt,us' /etc/xdg/kxkbrc",
+                "nvim --headless '+lua io.write(string.format(\"%06x\", vim.api.nvim_get_hl(0, {name=\"Normal\"}).bg))' +qa 2>&1 | grep 1e1e2e",
+            ],
+        },
+        Desktop {
+            name: "debian-i3",
+            distro: "debian",
+            config: json!({
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["i3"], "display_manager": "greetd" },
+            }),
+            // tuigreet starts X11 desktops the same way.
+            sign_in: "rm -f /run/greetd.run; printf '\\n[initial_session]\\ncommand = \"startx /usr/bin/env i3\"\\nuser = \"plantedana\"\\n' >> /etc/greetd/config.toml",
+            process: "i3",
+            checks: &[
+                "dpkg -s greetd tuigreet i3-wm xinit",
+                "test \"$(stat -c %U /var/cache/tuigreet)\" = _greetd",
+            ],
+        },
+    ]
+}
+
+/// Desktops on Ubuntu and Fedora.
+fn ubuntu_and_fedora() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "ubuntu-gnome",
+            distro: "ubuntu",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire", "pro_audio": true },
+                "desktop": { "environments": ["gnome"], "display_manager": "gdm" },
+                "shell": { "profile": "fish-friendly" },
+                "themes": { "theme": "nord" },
+                "fonts": { "families": ["noto"], "rendering": { "hinting": "slight", "subpixel": "rgb" } },
+                "apps": { "custom": { "flatpak": ["org.gnome.clocks"] } },
+            }),
+            sign_in: "printf '[daemon]\\nAutomaticLoginEnable=True\\nAutomaticLogin=plantedana\\n' > /etc/gdm3/custom.conf",
+            process: "gnome-shell",
+            checks: &[
+                "dpkg -s gnome-core gdm3",
+                "flatpak info --system org.gnome.clocks",
+                "id -nG | grep -w pipewire",
+                "fish -i -c 'functions -q fish_prompt; and alias' | grep eza",
+                "fish -i -c alias | grep batcat",
+                "gsettings get org.gnome.desktop.interface color-scheme | grep prefer-dark",
+                "fc-match --verbose sans | grep 'hintstyle: 1'",
+            ],
+        },
+        Desktop {
+            name: "fedora-kde",
+            distro: "fedora",
+            // Printing and choosing SELinux can't be installed yet, so they're left out.
+            config: json!({
+                "extends": "fedora-kde",
+                "printing": null,
+                "security": { "access_control": null },
+                "apps": { "catalog": ["firefox", "neovim"] },
+            }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &[
+                "rpm -q plasma-desktop sddm-breeze firefox neovim",
+                "grep -qx Current=breeze /etc/sddm.conf.d/10-tuxsculpt.conf",
+                "test \"$(getenforce)\" = Enforcing",
+                "systemctl is-active firewalld",
+                "flatpak remotes --system | grep flathub",
+            ],
+        },
+        Desktop {
+            name: "fedora-sway",
+            distro: "fedora",
+            config: json!({
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["sway"], "display_manager": "greetd" },
+                "shell": { "desktop_shell": "waybar" },
+                "themes": { "theme": "tokyo-night" },
+            }),
+            sign_in: "rm -f /run/greetd.run; printf '\\n[initial_session]\\ncommand = \"sway\"\\nuser = \"plantedana\"\\n' >> /etc/greetd/config.toml",
+            process: "sway",
+            checks: &[
+                "rpm -q greetd tuigreet sway mate-polkit",
+                "test \"$(stat -c %U /var/cache/tuigreet)\" = greetd",
+                "pgrep -f polkit-mate-authentication-agent-1 && pgrep -x swaybg && pgrep -x waybar",
+                "SWAYSOCK=\"$(ls /run/user/$(id -u)/sway-ipc.*.sock)\" swaymsg -t get_inputs | grep Portuguese",
+            ],
+        },
+    ]
+}
+
 /// Returns a desktop's config, with what every installed system needs to be checked.
 fn config_for(desktop: &Desktop) -> Value {
     let mut config = desktop.config.clone();
+    // The other distros only have GRUB so far.
+    let loader = if desktop.distro == "arch" {
+        "systemd-boot"
+    } else {
+        "grub"
+    };
     let common = json!({
+        "distro": { "name": desktop.distro },
         "disk": { "target": format!("/dev/disk/by-id/virtio-{}", desktop.name) },
         "boot": {
-            "loader": "systemd-boot",
+            "loader": loader,
             "timeout_seconds": 1,
             "kernel_parameters": ["console=tty0", "console=ttyS0"],
         },
@@ -202,48 +342,19 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
             .iter()
             .filter(|desktop| is_chosen(desktop.name, names))
     };
-    let mut disks = vec![disk(&root, IMAGES)];
     for desktop in chosen() {
         let config = format!("{:#}\n", config_for(desktop));
         write(&shared.join(format!("{}.json", desktop.name)), &config)?;
-        disks.push(disk(&root, desktop.name));
+        new_disk(&disk(&root, desktop.name), DISK_BYTES)?;
     }
     for (kernel, _) in NVIDIA_KERNELS {
         let config = format!("{:#}\n", nvidia(kernel));
         write(&shared.join(format!("nvidia-{kernel}.json")), &config)?;
     }
-    for disk in &disks {
-        new_disk(disk, DISK_BYTES)?;
-    }
-    let setup = Setup {
-        name: LIVE,
-        firmware: Firmware::Uefi,
-        same_computer_as: None,
-        iso: Some(iso),
-        shared: Some((&shared, LABEL)),
-        disks: &disks,
-        has_graphics: false,
-        memory: MEMORY,
-    };
-    step("Starting the live system");
-    let mut live = Vm::start(&root, &setup)?;
-    live.log_in("root", None)?;
-    prepare(&mut live)?;
-    let install = |live: &mut Vm, name: &str| {
-        step(&format!("Installing: {name}"));
-        let result = live.run(&format!(
-            "{} tuxsculpt apply -c {name}.json {AGREE}",
-            secrets()
-        ));
-        // The folder is a read-only copy, so this goes to the console's log instead.
-        if result.is_err() {
-            live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log")
-                .map(|log| step(&log))?;
-        }
-        result?;
-        is_unmounted(live)
-    };
     if is_chosen("nvidia", names) {
+        let images = disk(&root, IMAGES);
+        new_disk(&images, DISK_BYTES)?;
+        let mut live = start_live(&root, iso, &shared, LIVE, &[images])?;
         live.run(&format!(
             "mkfs.ext4 -q /dev/disk/by-id/virtio-{IMAGES} && mkdir -p images && \
              mount /dev/disk/by-id/virtio-{IMAGES} images && test -d {SHARED}"
@@ -257,12 +368,70 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
             ))?;
         }
         live.run("umount images")?;
+        live.power_off()?;
     }
+    // Each desktop gets its own computer. In a shared one, a second install of the same distro
+    // would replace the first one's boot entry, and the first would only start from its fallback
+    // copy, so its own entry would go unchecked.
     for desktop in chosen() {
-        install(&mut live, desktop.name)?;
+        let name = desktop.name;
+        let disks = [disk(&root, name)];
+        let mut live = start_live(&root, iso, &shared, &live_name(name), &disks)?;
+        install(&mut live, name)?;
+        live.power_off()?;
     }
-    live.power_off()?;
     check(names)
+}
+
+/// Returns the name of the live system that installs a desktop, whose boot entries it keeps.
+fn live_name(desktop: &str) -> String {
+    format!("{LIVE}-{desktop}")
+}
+
+/// Starts the live system with `disks`, and readies it to install.
+fn start_live(
+    root: &Path,
+    iso: &Path,
+    shared: &Path,
+    name: &str,
+    disks: &[PathBuf],
+) -> Result<Vm, String> {
+    let setup = Setup {
+        name,
+        firmware: Firmware::Uefi,
+        same_computer_as: None,
+        iso: Some(iso),
+        shared: Some((shared, LABEL)),
+        disks,
+        has_graphics: false,
+        memory: MEMORY,
+    };
+    step("Starting the live system");
+    let mut live = Vm::start(root, &setup)?;
+    live.log_in("root", None)?;
+    prepare(&mut live)?;
+    // The debug build takes much of the live system's space in memory, and tools need some too.
+    live.run("mount -o remount,size=2G /run/archiso/cowspace")?;
+    Ok(live)
+}
+
+/// Installs the config `name`, and checks that nothing is left mounted.
+fn install(live: &mut Vm, name: &str) -> Result<(), String> {
+    step(&format!("Installing: {name}"));
+    // The other distros need debootstrap or dnf, which the live system doesn't have.
+    let result = live.run(&format!(
+        "{} tuxsculpt apply -c {name}.json {AGREE} --auto-install-tools",
+        secrets()
+    ));
+    // The folder is a read-only copy, so this goes to the console's log instead.
+    if result.is_err() {
+        // Keeps the install's own error if the log can't be read either.
+        if let Ok(log) = live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log") {
+            step(&log);
+        }
+    }
+    result?;
+    is_unmounted(live)
 }
 
 /// Starts the desktops that the last run installed, and checks them.
@@ -285,7 +454,7 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
     let setup = Setup {
         name: &format!("start-{name}"),
         firmware: Firmware::Uefi,
-        same_computer_as: Some(LIVE),
+        same_computer_as: Some(&live_name(name)),
         iso: None,
         shared: None,
         disks: &[disk(root, name)],
@@ -295,6 +464,25 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
     let mut vm = Vm::start(root, &setup)?;
     vm.log_in(USER, Some(PASSWORD))?;
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))?;
+    let result = signs_in(root, &mut vm, desktop);
+    // The disk can't be read from here, so the reasons go to the console's log.
+    if result.is_err()
+        && let Ok(log) = vm.run(
+            "sudo systemctl status --no-pager --lines 40 display-manager; \
+             sudo journalctl --boot --no-pager --priority warning | tail -n 80; \
+             sudo journalctl --boot --no-pager _UID=$(id -u) | grep -v -e 'platform plugin' -e 'Available platform' -e audit | tail -n 150; \
+             tail -n 40 ~/.local/share/xorg/Xorg.0.log 2>/dev/null || true",
+        )
+    {
+        step(&log);
+    }
+    result?;
+    vm.power_off()
+}
+
+/// Checks the sign-in screen, signs in and runs the desktop's checks.
+fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
+    let name = desktop.name;
     let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
     contains(&state, "running")?;
     vm.run("systemctl is-active graphical.target display-manager")?;
@@ -320,7 +508,7 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
     for check in desktop.checks {
         vm.run(check)?;
     }
-    vm.power_off()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -334,13 +522,29 @@ mod tests {
     }
 
     #[test]
+    fn every_config_is_a_valid_one() {
+        for desktop in desktops() {
+            let parsed: Result<tuxsculpt::config::Config, _> =
+                serde_json::from_value(config_for(&desktop));
+            assert!(parsed.is_ok(), "{}: {parsed:?}", desktop.name);
+        }
+    }
+
+    #[test]
     fn shared_settings_keep_the_ones_of_each_desktop() {
         for desktop in desktops() {
             let config = config_for(&desktop);
             assert_eq!(config["users"]["accounts"][0]["name"], USER);
             assert_eq!(config["locale"]["keyboard_layouts"], json!(["pt", "us"]));
-            for section in desktop.config.as_object().unwrap().keys() {
-                assert!(!config[section].is_null(), "{}: {section}", desktop.name);
+            assert_eq!(config["distro"]["name"], desktop.distro);
+            // A null section removes a preset's, and stays.
+            for (section, own) in desktop.config.as_object().unwrap() {
+                assert_eq!(
+                    config[section].is_null(),
+                    own.is_null(),
+                    "{}: {section}",
+                    desktop.name
+                );
             }
         }
     }

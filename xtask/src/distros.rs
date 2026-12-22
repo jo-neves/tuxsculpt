@@ -200,18 +200,34 @@ pub(crate) fn check(names: &[&str]) -> Result<String, String> {
     let root = folder();
     for system in chosen(names)? {
         starts(&root, system)?;
+        if system.firmware == Firmware::Uefi {
+            starts_elsewhere(&root, system)?;
+        }
     }
     Ok("Every system works.".to_owned())
 }
 
-/// Starts an installed system, signs in and checks it.
-fn starts(root: &Path, system: &System) -> Result<(), String> {
+/// Starts an installed system on a computer whose firmware has never seen it, as after the disk
+/// moved to another one, and signs in.
+fn starts_elsewhere(root: &Path, system: &System) -> Result<(), String> {
+    step(&format!("Starting on another computer: {}", system.name));
+    let vm = signs_in(root, system, "elsewhere", None)?;
+    vm.power_off()
+}
+
+/// Starts an installed system on the computer `computer`, or a new one, signs in and unlocks
+/// sudo.
+fn signs_in(
+    root: &Path,
+    system: &System,
+    prefix: &str,
+    computer: Option<&str>,
+) -> Result<Vm, String> {
     let name = system.name;
-    step(&format!("Checking the installed system: {name}"));
     let setup = Setup {
-        name: &format!("start-{name}"),
+        name: &format!("{prefix}-{name}"),
         firmware: system.firmware,
-        same_computer_as: (system.firmware == Firmware::Uefi).then_some(LIVE),
+        same_computer_as: computer,
         iso: None,
         shared: None,
         disks: &[disk(root, name)],
@@ -225,7 +241,17 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
         vm.send(&format!("{PASSPHRASE}\n"))?;
     }
     vm.log_in(USER, Some(PASSWORD))?;
+    // Turning the machine off needs it too.
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))?;
+    Ok(vm)
+}
+
+/// Starts an installed system, signs in and checks it.
+fn starts(root: &Path, system: &System) -> Result<(), String> {
+    let name = system.name;
+    step(&format!("Checking the installed system: {name}"));
+    let computer = (system.firmware == Firmware::Uefi).then_some(LIVE);
+    let mut vm = signs_in(root, system, "start", computer)?;
     let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
     contains(&state, "running")?;
     let (keyboard, ssh, updates) = if system.distro == "fedora" {
@@ -235,6 +261,8 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     };
     for check in [
         &format!(". /etc/os-release && test \"$ID\" = {}", system.distro),
+        // Signing in gives a session, which desktops and `systemctl --user` need.
+        "test -d \"$XDG_RUNTIME_DIR\" && loginctl show-session \"$XDG_SESSION_ID\"",
         &format!("test \"$(hostnamectl hostname)\" = {HOSTNAME}"),
         "test \"$(readlink /etc/localtime)\" = /usr/share/zoneinfo/Europe/Lisbon",
         "locale | grep LANG=en_US.UTF-8",
