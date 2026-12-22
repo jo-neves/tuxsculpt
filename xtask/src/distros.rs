@@ -31,9 +31,16 @@ struct System {
     filesystem: &'static str,
     swap: &'static str,
     network: &'static str,
+    loader: &'static str,
+    /// Apps from their vendors' repos.
+    apps: &'static [&'static str],
+    /// Where the kernel comes from, and the repo to allow for it.
+    kernel: Option<(&'static str, Option<&'static str>)>,
+    /// What shows that the system started that kernel: a part of its version.
+    kernel_mark: &'static str,
 }
 
-const SYSTEMS: [System; 6] = [
+const SYSTEMS: [System; 9] = [
     System {
         name: "debian",
         distro: "debian",
@@ -42,6 +49,10 @@ const SYSTEMS: [System; 6] = [
         filesystem: "ext4",
         swap: "file",
         network: "networkmanager",
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
     },
     System {
         name: "debian-luks",
@@ -51,6 +62,10 @@ const SYSTEMS: [System; 6] = [
         filesystem: "btrfs",
         swap: "zram",
         network: "systemd-networkd",
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
     },
     System {
         name: "ubuntu",
@@ -60,6 +75,10 @@ const SYSTEMS: [System; 6] = [
         filesystem: "ext4",
         swap: "file",
         network: "networkmanager",
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
     },
     System {
         name: "ubuntu-luks",
@@ -69,6 +88,10 @@ const SYSTEMS: [System; 6] = [
         filesystem: "ext4",
         swap: "zram",
         network: "systemd-networkd",
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
     },
     System {
         name: "fedora",
@@ -78,6 +101,10 @@ const SYSTEMS: [System; 6] = [
         filesystem: "ext4",
         swap: "file",
         network: "networkmanager",
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
     },
     System {
         name: "fedora-luks",
@@ -87,6 +114,49 @@ const SYSTEMS: [System; 6] = [
         filesystem: "btrfs",
         swap: "zram",
         network: "systemd-networkd",
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+    },
+    System {
+        name: "debian-systemd-boot",
+        distro: "debian",
+        firmware: Firmware::Uefi,
+        encrypted: true,
+        filesystem: "btrfs",
+        swap: "zram",
+        network: "systemd-networkd",
+        loader: "systemd-boot",
+        apps: &["docker", "vscode"],
+        kernel: Some(("backports", None)),
+        kernel_mark: "bpo",
+    },
+    System {
+        name: "ubuntu-systemd-boot",
+        distro: "ubuntu",
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: "networkmanager",
+        loader: "systemd-boot",
+        apps: &["chrome", "signal", "1password"],
+        kernel: None,
+        kernel_mark: "",
+    },
+    System {
+        name: "fedora-systemd-boot",
+        distro: "fedora",
+        firmware: Firmware::Uefi,
+        encrypted: true,
+        filesystem: "btrfs",
+        swap: "zram",
+        network: "networkmanager",
+        loader: "systemd-boot",
+        apps: &["docker", "brave", "vscode"],
+        kernel: Some(("kernel-vanilla", Some("kernel-vanilla"))),
+        kernel_mark: "vanilla",
     },
 ];
 
@@ -98,8 +168,19 @@ fn config(system: &System) -> Value {
         Firmware::Bios => "bios",
         Firmware::Uefi => "uefi",
     };
+    let apps: Vec<&str> = ["neovim"]
+        .into_iter()
+        .chain(system.apps.iter().copied())
+        .collect();
+    let kernel = system.kernel.map(|(source, _)| json!({ "source": source }));
+    let repos = system
+        .kernel
+        .and_then(|(_, repo)| repo)
+        .map(|repo| json!({ "third_party_repos": [repo] }));
     json!({
         "distro": { "name": system.distro },
+        "kernel": kernel,
+        "package_management": repos,
         "disk": {
             "target": format!("/dev/disk/by-id/virtio-{}", system.name),
             "filesystem": system.filesystem,
@@ -107,7 +188,7 @@ fn config(system: &System) -> Value {
         },
         "encryption": encryption,
         "boot": {
-            "loader": "grub",
+            "loader": system.loader,
             "firmware": firmware,
             "timeout_seconds": 1,
             "kernel_parameters": ["console=tty0", "console=ttyS0"],
@@ -121,7 +202,7 @@ fn config(system: &System) -> Value {
         }] },
         // The virtual card gets Mesa.
         "graphics": { "video_acceleration": true },
-        "apps": { "catalog": ["neovim"] },
+        "apps": { "catalog": apps },
         "security": { "firewall": "nftables", "ssh": { "enable": true, "root_login": false } },
     })
 }
@@ -300,7 +381,55 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     if system.encrypted {
         vm.run("lsblk --noheadings --output TYPE | grep crypt")?;
     }
+    for check in app_checks(system) {
+        vm.run(&check)?;
+    }
+    if !system.kernel_mark.is_empty() {
+        // Debian's kernel names don't say they're from backports, but their package versions do.
+        let running = if system.distro == "fedora" {
+            "uname -r"
+        } else {
+            "dpkg-query --show --showformat '${Version}' linux-image-$(uname -r)"
+        };
+        vm.run(&format!("{running} | grep {}", system.kernel_mark))?;
+    }
+    if system.loader == "systemd-boot" {
+        // The running kernel came from the distro's own folder on the EFI partition, where
+        // kernel updates go too.
+        vm.run(&format!(
+            "sudo grep -q console=ttyS0 /boot/efi/loader/entries/{}-$(uname -r).conf",
+            system.distro
+        ))?;
+        vm.run("sudo bootctl status | grep -i 'product: systemd-boot'")?;
+    }
     vm.power_off()
+}
+
+/// Returns the commands that show the vendors' apps were installed from their repos, and work.
+fn app_checks(system: &System) -> Vec<String> {
+    let package = |name: &str| {
+        if system.distro == "fedora" {
+            format!("rpm -q {name}")
+        } else {
+            format!("dpkg -s {name} | grep -q 'Status: install ok installed'")
+        }
+    };
+    let mut checks = Vec::new();
+    for app in system.apps {
+        match *app {
+            "docker" => {
+                checks.push(package("docker-ce"));
+                checks.push("sudo docker info --format '{{.ServerVersion}}'".to_owned());
+            }
+            "vscode" => checks.push(package("code")),
+            "chrome" => checks.push("google-chrome-stable --version".to_owned()),
+            "brave" => checks.push(package("brave-browser")),
+            "signal" => checks.push(package("signal-desktop")),
+            "1password" => checks.push(package("1password")),
+            other => checks.push(format!("false 'no check for {other}'")),
+        }
+    }
+    checks
 }
 
 #[cfg(test)]

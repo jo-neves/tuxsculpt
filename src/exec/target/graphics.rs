@@ -26,7 +26,7 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         DistroName::Arch => configure_arch(chroot),
         DistroName::Debian => configure_debian(chroot),
         DistroName::Ubuntu => configure_ubuntu(chroot),
-        DistroName::Fedora => configure_fedora(chroot),
+        DistroName::Fedora => configure_fedora(chroot, resolved),
         // Alpine is refused before the first step.
         DistroName::Alpine => Ok(()),
     }
@@ -65,7 +65,7 @@ fn configure_debian(chroot: Chroot) -> Result<(), Failure> {
 
 /// RPM Fusion's package compiles the module with `akmods`, which only does so at the next start
 /// unless it's told to. Waiting for that would leave the first start without a driver.
-fn configure_fedora(chroot: Chroot) -> Result<(), Failure> {
+fn configure_fedora(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let kernels = chroot.run("find", find_kernels("vmlinuz"))?;
     let versions = folder_versions(&kernels);
     for version in &versions {
@@ -78,9 +78,17 @@ fn configure_fedora(chroot: Chroot) -> Result<(), Failure> {
     // each update, and a copy in the initramfs would be older than the driver's libraries.
     chroot.write(DRACUT_SETTINGS, "0644", "omit_drivers+=\" nouveau \"\n")?;
     check_modules(chroot, &versions, "nvidia")?;
-    chroot
-        .run("dracut", ["--force", "--regenerate-all"])
-        .map(|_| ())
+    if !resolved.copies_kernels_to_esp() {
+        return chroot
+            .run("dracut", ["--force", "--regenerate-all"])
+            .map(|_| ());
+    }
+    // systemd-boot starts the copy on the EFI partition, which dracut alone wouldn't replace.
+    for version in &versions {
+        let kernel = format!("/usr/lib/modules/{version}/vmlinuz");
+        chroot.run("kernel-install", ["add", version, &kernel])?;
+    }
+    Ok(())
 }
 
 /// Rebuilds the initramfs of every kernel on Debian and Ubuntu, so it has the new settings.
@@ -114,7 +122,7 @@ fn folder_versions(folders: &str) -> Vec<String> {
 }
 
 /// Returns the versions of the kernels in `/boot`, where Debian and Ubuntu keep them.
-fn boot_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
+pub(super) fn boot_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
     let args = [
         "/boot",
         "-maxdepth",
@@ -232,6 +240,27 @@ mod tests {
         assert!(!initramfs.has_input("force_drivers"));
         let last = lines.last().unwrap();
         assert!(last.ends_with("dracut --force --regenerate-all"), "{last}");
+    }
+
+    #[test]
+    fn fedora_with_systemd_boot_rebuilds_the_initramfs_on_the_efi_partition() {
+        let kernels = "/usr/lib/modules/7.3.9-300.fc45.x86_64\n";
+        let runner = Recorder::default().answer("find /usr/lib/modules", kernels);
+        let resolved = resolved(&json!({
+            "distro": { "name": "fedora" },
+            "boot": { "loader": "systemd-boot" },
+            "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] },
+            "package_management": { "third_party_repos": ["rpmfusion"] },
+        }));
+        configure(Chroot { runner: &runner }, &resolved).unwrap();
+        let last = runner.lines().pop().unwrap();
+        assert!(
+            last.ends_with(
+                "kernel-install add 7.3.9-300.fc45.x86_64 /usr/lib/modules/7.3.9-300.fc45.x86_64/vmlinuz"
+            ),
+            "{last}"
+        );
+        assert!(!runner.lines().concat().contains("dracut --force"));
     }
 
     #[test]

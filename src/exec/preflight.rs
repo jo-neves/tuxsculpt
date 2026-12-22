@@ -33,7 +33,7 @@ pub(super) fn check(
 ) -> Result<Vec<Diagnostic>, Failure> {
     let mut problems = Vec::new();
     problems.extend(network(runner, resolved)?);
-    problems.extend(missing_tools(runner, resolved, install_tools)?);
+    problems.extend(missing_tools(runner, plan, resolved, install_tools)?);
     problems.extend(battery(Path::new("/")));
     problems.extend(secure_boot(resolved));
     problems.extend(target_disk(resolved));
@@ -56,11 +56,12 @@ pub(super) fn needs_root() -> Diagnostic {
 
 fn missing_tools(
     runner: &dyn Runner,
+    plan: &Plan,
     resolved: &Resolved,
     install: bool,
 ) -> Result<Option<Diagnostic>, Failure> {
     let path = command::search_path();
-    let missing = tools::missing(resolved, &path);
+    let missing = tools::missing(resolved, plan, &path);
     if missing.is_empty() {
         return Ok(None);
     }
@@ -86,7 +87,7 @@ fn missing_tools(
         )));
     }
     tools::install(runner, manager, &missing)?;
-    let still_missing = tools::missing(resolved, &path);
+    let still_missing = tools::missing(resolved, plan, &path);
     if still_missing.is_empty() {
         return Ok(None);
     }

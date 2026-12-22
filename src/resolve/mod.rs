@@ -10,7 +10,7 @@ use crate::{
     config::{
         Config,
         storage::{Filesystem, SwapKind},
-        system::{Bootloader, Init},
+        system::{Bootloader, DistroName, Init},
         text::Size,
     },
     detect::Hardware,
@@ -103,6 +103,13 @@ impl Resolved {
     pub fn allows_repo(&self, id: &str) -> bool {
         defaults::allows_repo(&self.config, id)
     }
+
+    /// Returns whether `kernel-install` copies each kernel to the EFI partition for systemd-boot.
+    /// Arch's kernels are already there, because its `/boot` is the EFI partition.
+    #[must_use]
+    pub fn copies_kernels_to_esp(&self) -> bool {
+        self.loader == Bootloader::SystemdBoot && self.target.distro != DistroName::Arch
+    }
 }
 
 /// Makes every choice a config leaves open. Returns `None` when it doesn't name a distro, because
@@ -124,6 +131,9 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
             .map_or(CURRENT_NVIDIA_BRANCH, |driver| driver.branch.as_str())
             .to_owned(),
         firmware: defaults.firmware,
+        x86_level: hardware
+            .as_ref()
+            .and_then(|hardware| hardware.cpu.x86_level),
     };
     Some(Resolved {
         selections: selection::select(&defaults.config, distro, &graphics, hardware.as_ref()),

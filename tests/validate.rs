@@ -1654,3 +1654,20 @@ fn a_theme_says_which_desktops_keep_their_own_look() {
     );
     assert_fine("arch", &with("kde"));
 }
+
+#[test]
+fn xanmod_needs_a_processor_it_was_built_for() {
+    let xanmod = json!({
+        "kernel": { "source": "xanmod" },
+        "package_management": { "third_party_repos": ["xanmod"] },
+    });
+    let mut old = computer(&[]);
+    old.cpu.x86_level = Some(1);
+    assert_has(
+        &check_on("debian", &xanmod, Some(&old)),
+        Severity::Error,
+        "cpu_too_old",
+        "kernel.source",
+    );
+    assert_fine("debian", &xanmod);
+}

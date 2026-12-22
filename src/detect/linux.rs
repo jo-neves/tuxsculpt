@@ -13,6 +13,18 @@ const SECURE_BOOT_VARIABLE: &str =
 const DISPLAY_CLASS: &str = "0x03";
 /// PCI ID of the controller in Apple's T2 chip.
 const APPLE_T2: (&str, &str) = ("106b", "1801");
+/// The processor flags that each x86-64 level adds, from the x86-64 psABI. `lm` is 64-bit mode;
+/// `pni` is SSE3 and `abm` is LZCNT.
+const X86_LEVELS: [&[&str]; 4] = [
+    &["lm", "cmov", "cx8", "fpu", "fxsr", "mmx", "syscall", "sse2"],
+    &[
+        "cx16", "lahf_lm", "popcnt", "pni", "sse4_1", "sse4_2", "ssse3",
+    ],
+    &[
+        "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe", "xsave",
+    ],
+    &["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"],
+];
 /// Folders with stable names, best first. Names that come from a filesystem or a partition table are
 /// last, because they're lost when the disk is erased.
 const NAME_FOLDERS: [&str; 6] = [
@@ -134,7 +146,21 @@ fn cpu(root: &Path) -> Cpu {
         threads: fields()
             .filter(|(name, _)| name.trim() == "processor")
             .count(),
+        x86_level: fields()
+            .find(|(name, _)| name.trim() == "flags")
+            .and_then(|(_, flags)| x86_level(flags)),
     }
+}
+
+/// Returns the highest x86-64 level whose flags, and those of every level below, are all in
+/// `flags`. `None` when it isn't a 64-bit x86 processor.
+fn x86_level(flags: &str) -> Option<u8> {
+    let flags: Vec<_> = flags.split_whitespace().collect();
+    let levels = X86_LEVELS
+        .iter()
+        .take_while(|needed| needed.iter().all(|flag| flags.contains(flag)))
+        .count();
+    u8::try_from(levels).ok().filter(|&level| level > 0)
 }
 
 fn memory(root: &Path) -> Option<u64> {

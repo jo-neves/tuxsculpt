@@ -130,7 +130,7 @@ For a disk image, set `disk.target` to `image`. The result has its path in `imag
 
 ## Planning for another computer
 
-Hardware decides drivers, firmware and which data is at risk. On the computer to install, from any Linux live system, so its partitions aren't in use:
+Hardware decides drivers, firmware, which data is at risk, and which build of a kernel suits the processor. On the computer to install, from any Linux live system, so its partitions aren't in use:
 
 ```sh
 tuxsculpt detect --json > pc.json

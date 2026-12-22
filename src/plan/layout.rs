@@ -141,12 +141,19 @@ fn automatic(resolved: &Resolved, disk: &Disk, shares_disk: bool) -> Vec<Planned
             )
         });
     } else {
-        // These bootloaders only start kernels from a FAT partition, so it holds both.
+        // These bootloaders only start kernels from a FAT partition, so it holds both. Where
+        // kernel-install copies them there, the distro's packages keep writing to /boot on the
+        // root filesystem, as they expect.
+        let mount = if resolved.copies_kernels_to_esp() {
+            "/boot/efi"
+        } else {
+            "/boot"
+        };
         partitions.push(create(
             "esp",
             Some(BOOT_SIZE),
             Some(Filesystem::Vfat),
-            Some("/boot"),
+            Some(mount),
         ));
     }
 

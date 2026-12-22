@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::fmt::Write as _;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use common::{DISK, add_disk, computer, config, manual, windows_computer};
 use jiff::civil::{Date, date};
@@ -224,6 +224,32 @@ fn the_automatic_layout_fits_the_bootloader_and_encryption() {
         names(json!({ "disk": { "swap": { "type": "partition", "size": "4G" } } })),
         ["esp:/boot/efi", "swap:", "root:/"]
     );
+}
+
+#[test]
+fn systemd_boot_outside_arch_keeps_boot_on_the_root_filesystem() {
+    for distro in ["debian", "ubuntu", "fedora"] {
+        let plan = plan_for(distro, &json!({ "boot": { "loader": "systemd-boot" } }));
+        let names: Vec<_> = layout(&plan)
+            .into_iter()
+            .map(|(name, mount, size)| {
+                format!(
+                    "{name}:{}:{}",
+                    mount.unwrap_or_default(),
+                    size.unwrap_or_default()
+                )
+            })
+            .collect();
+        // It holds a copy of each kernel.
+        assert_eq!(names, ["esp:/boot/efi:1G", "root:/:"], "{distro}");
+        // The package's scripts add the kernels to the menu with these options.
+        let ids = ids(&plan);
+        let options = ids.iter().position(|id| *id == "configure.boot");
+        let package = ids.iter().position(|id| *id == "boot.packages");
+        assert!(options.is_some() && options < package, "{distro}: {ids:?}");
+    }
+    let arch = plan_for("arch", &json!({ "boot": { "loader": "systemd-boot" } }));
+    assert!(!ids(&arch).contains(&"configure.boot"));
 }
 
 #[test]
@@ -1162,4 +1188,38 @@ fn omarchy_like_preset() {
         Some(&computer(&["8086:a780"])),
     );
     insta::assert_snapshot!(steps(&plan));
+}
+
+#[test]
+fn the_kernel_build_follows_the_processor() {
+    let xanmod = config(
+        "debian",
+        &json!({
+            "kernel": { "source": "xanmod" },
+            "package_management": { "third_party_repos": ["xanmod"] },
+        }),
+    );
+    let installs = |hardware: Option<&Hardware>| {
+        packages(&plan_on(&xanmod, hardware))
+            .into_iter()
+            .map(|(_, name)| name)
+            .filter(|name| name.starts_with("linux-xanmod"))
+            .collect::<BTreeSet<_>>()
+    };
+    let mut older = computer(&[]);
+    older.cpu.x86_level = Some(2);
+    assert_eq!(
+        installs(Some(&computer(&[]))),
+        ["linux-xanmod-x64v3".to_owned()].into()
+    );
+    assert_eq!(
+        installs(Some(&older)),
+        ["linux-xanmod-x64v2".to_owned()].into()
+    );
+    // Without the computer, the build that runs on more processors.
+    assert_eq!(installs(None), ["linux-xanmod-x64v2".to_owned()].into());
+    assert_ne!(
+        plan_on(&xanmod, Some(&computer(&[]))).plan_id,
+        plan_on(&xanmod, Some(&older)).plan_id
+    );
 }

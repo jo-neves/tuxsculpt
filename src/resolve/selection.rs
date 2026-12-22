@@ -304,6 +304,8 @@ fn is_available(key: &str, distro: DistroName) -> bool {
         nvidia_branch: String::new(),
         // Only decides which packages a bootloader needs.
         firmware: Firmware::Uefi,
+        // Only decides which build of a package to install.
+        x86_level: None,
     };
     Catalog::get()
         .entry(key)

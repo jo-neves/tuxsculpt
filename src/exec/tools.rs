@@ -7,10 +7,12 @@ use super::{
     command::{Cmd, Runner, run_with_retries},
 };
 use crate::{
+    catalog::Catalog,
     config::{
         storage::{Filesystem, ImageFormat},
         system::DistroName,
     },
+    plan::{Action, Plan},
     resolve::Resolved,
 };
 
@@ -87,6 +89,11 @@ const BTRFS: [Tool; 2] = [
 ];
 const XFS: Tool = tool("mkfs.xfs", ["xfsprogs"; 4]);
 const F2FS: Tool = tool("mkfs.f2fs", ["f2fs-tools"; 4]);
+/// They download and check the keys of repos that the catalog pins.
+const KEYS: [Tool; 2] = [
+    tool("curl", ["curl"; 4]),
+    tool("gpg", ["gnupg", "gpg", "gnupg2", "gnupg"]),
+];
 
 /// Returns the file with the key that checks the packages of a Fedora `release`.
 fn fedora_keys(release: &str) -> Tool {
@@ -98,8 +105,8 @@ fn fedora_keys(release: &str) -> Tool {
     }
 }
 
-/// Returns every program that installing this config runs on this computer.
-pub(super) fn required(resolved: &Resolved) -> Vec<Tool> {
+/// Returns every program that installing this config with `plan` runs on this computer.
+pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
     let mut tools: Vec<_> = ALWAYS.to_vec();
     match resolved.target.distro {
         DistroName::Debian => tools.extend([DEBOOTSTRAP, DEBIAN_KEYS]),
@@ -121,6 +128,9 @@ pub(super) fn required(resolved: &Resolved) -> Vec<Tool> {
     {
         tools.push(LUKS);
     }
+    if adds_repo_with_own_key(resolved, plan) {
+        tools.extend(KEYS);
+    }
     if resolved.is_image() {
         tools.push(LOOP);
         let image = resolved
@@ -136,15 +146,31 @@ pub(super) fn required(resolved: &Resolved) -> Vec<Tool> {
     tools
 }
 
+/// Returns whether a step adds a repo that's signed with its own key instead of the distro's.
+fn adds_repo_with_own_key(resolved: &Resolved, plan: &Plan) -> bool {
+    plan.steps.iter().any(|step| {
+        let Action::AddRepo { repo, .. } = &step.action else {
+            return false;
+        };
+        Catalog::get().repo(repo).is_some_and(|repo| {
+            let sources = repo.sources(&resolved.target);
+            sources.iter().any(|source| source.key.is_some())
+        })
+    })
+}
+
 /// Returns the required programs that aren't in any folder of `path`.
-pub(super) fn missing(resolved: &Resolved, path: &OsStr) -> Vec<Tool> {
+pub(super) fn missing(resolved: &Resolved, plan: &Plan, path: &OsStr) -> Vec<Tool> {
     let folders: Vec<_> = env::split_paths(path).collect();
     let is_missing = |tool: &Tool| {
         !folders
             .iter()
             .any(|folder| folder.join(tool.program.as_ref()).is_file())
     };
-    required(resolved).into_iter().filter(is_missing).collect()
+    required(resolved, plan)
+        .into_iter()
+        .filter(is_missing)
+        .collect()
 }
 
 /// The package manager of the system `tuxsculpt` runs on.
@@ -226,15 +252,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::exec::testing::{Recorder, resolved};
+    use crate::exec::testing::{Recorder, plan_for, resolved};
 
     fn names(tools: &[Tool]) -> Vec<String> {
         tools.iter().map(|tool| tool.program.to_string()).collect()
     }
 
+    /// Returns the programs that installing `changes` needs.
+    fn needed(changes: &serde_json::Value) -> Vec<Tool> {
+        required(&resolved(changes), &plan_for(changes))
+    }
+
     #[test]
     fn only_what_the_config_needs_is_required() {
-        let plain = names(&required(&resolved(&json!({}))));
+        let plain = names(&needed(&json!({})));
         assert!(
             ["pacstrap", "mkfs.ext4", "setsid"]
                 .iter()
@@ -250,7 +281,7 @@ mod tests {
             "disk": { "target": "image", "filesystem": "btrfs", "image": { "path": "x", "size": "8G", "format": "qcow2" } },
             "encryption": { "luks": true },
         });
-        let more = names(&required(&resolved(&image)));
+        let more = names(&needed(&image));
         for program in ["cryptsetup", "qemu-img", "losetup", "mkfs.btrfs"] {
             assert!(more.iter().any(|name| name == program), "{program}");
         }
@@ -260,8 +291,12 @@ mod tests {
     fn programs_are_found_in_the_path() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("sfdisk"), "").unwrap();
-        let resolved = resolved(&json!({}));
-        let missing = names(&missing(&resolved, folder.path().as_os_str()));
+        let changes = json!({});
+        let missing = names(&missing(
+            &resolved(&changes),
+            &plan_for(&changes),
+            folder.path().as_os_str(),
+        ));
         assert!(
             !missing.iter().any(|name| name == "sfdisk")
                 && missing.iter().any(|name| name == "pacstrap")
@@ -270,14 +305,14 @@ mod tests {
 
     #[test]
     fn packages_are_installed_once_each() {
-        let resolved = resolved(&json!({}));
+        let tools = needed(&json!({}));
         let runner = Recorder::default();
-        install(&runner, HostManager::Pacman, &required(&resolved)).unwrap();
+        install(&runner, HostManager::Pacman, &tools).unwrap();
         let line = runner.lines().concat();
         assert!(line.contains("arch-install-scripts"), "{line}");
         assert_eq!(line.matches("arch-install-scripts").count(), 1, "{line}");
         let runner = Recorder::default();
-        install(&runner, HostManager::Apt, &required(&resolved)).unwrap();
+        install(&runner, HostManager::Apt, &tools).unwrap();
         assert_eq!(runner.lines()[0], "apt-get update");
         runner.find("apt-get install --yes -- ");
     }
@@ -285,9 +320,7 @@ mod tests {
     #[test]
     fn debian_and_ubuntu_are_bootstrapped_with_their_own_keys() {
         for (distro, keyring) in [("debian", "debian-archive"), ("ubuntu", "ubuntu-archive")] {
-            let needed = names(&required(&resolved(
-                &json!({ "distro": { "name": distro } }),
-            )));
+            let needed = names(&needed(&json!({ "distro": { "name": distro } })));
             assert!(
                 needed.iter().any(|name| name == "debootstrap"),
                 "{needed:?}"
@@ -302,9 +335,7 @@ mod tests {
 
     #[test]
     fn fedora_is_bootstrapped_with_dnf_and_its_keys() {
-        let needed = names(&required(&resolved(
-            &json!({ "distro": { "name": "fedora" } }),
-        )));
+        let needed = names(&needed(&json!({ "distro": { "name": "fedora" } })));
         assert!(needed.iter().any(|name| name == "dnf5"), "{needed:?}");
         assert!(
             needed
@@ -317,12 +348,25 @@ mod tests {
     #[test]
     fn fedora_needs_the_key_of_the_release_it_installs() {
         let changes = json!({ "distro": { "name": "fedora", "release": "44" } });
-        let needed = names(&required(&resolved(&changes)));
+        let needed = names(&needed(&changes));
         assert!(
             needed
                 .iter()
                 .any(|name| name.ends_with("RPM-GPG-KEY-fedora-44-primary")),
             "{needed:?}"
         );
+    }
+
+    #[test]
+    fn repos_with_their_own_key_need_curl_and_gpg() {
+        let plain = names(&needed(&json!({ "distro": { "name": "debian" } })));
+        assert!(!plain.iter().any(|name| name == "gpg"), "{plain:?}");
+        let docker = json!({ "distro": { "name": "debian" }, "apps": { "catalog": ["docker"] } });
+        let more = names(&needed(&docker));
+        assert!(more.iter().any(|name| name == "gpg") && more.iter().any(|name| name == "curl"));
+        // Debian's own keys sign its backports.
+        let backports =
+            json!({ "distro": { "name": "debian" }, "kernel": { "source": "backports" } });
+        assert!(!names(&needed(&backports)).iter().any(|name| name == "gpg"));
     }
 }

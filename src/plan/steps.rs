@@ -471,6 +471,14 @@ impl Builder<'_> {
     }
 
     fn bootloader(&mut self) {
+        if self.resolved.copies_kernels_to_esp() {
+            // Before the package, whose scripts already add each kernel to the boot menu.
+            self.configure(
+                Phase::Bootloader,
+                "boot",
+                "Set the options that each new kernel starts with",
+            );
+        }
         self.packages(Phase::Bootloader, "boot");
         let action = Action::InstallBootloader {
             loader: self.resolved.loader,

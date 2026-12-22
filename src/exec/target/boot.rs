@@ -2,13 +2,15 @@
 
 use std::fmt::Write as _;
 
-use super::system::Chroot;
+use super::{graphics, system::Chroot};
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
     exec::{Failure, succeeded},
     resolve::Resolved,
 };
 
+/// Where the EFI partition is, unless it's `/boot` too.
+const ESP: &str = "/boot/efi";
 /// Where a computer looks for a bootloader when none of its own entries starts one.
 const FALLBACK: &str = "/boot/efi/EFI/BOOT/BOOTX64.EFI";
 
@@ -32,6 +34,9 @@ pub(in crate::exec) fn install(
     resolved: &Resolved,
     startup: &Startup,
 ) -> Result<(), Failure> {
+    if resolved.copies_kernels_to_esp() {
+        return systemd_boot_with_kernel_install(chroot, resolved, startup);
+    }
     // The kernel package did this too, but ignored failures.
     if resolved.target.distro.uses_apt() {
         chroot.run("update-initramfs", ["-u", "-k", "all"])?;
@@ -91,6 +96,18 @@ fn no_kernel() -> Failure {
 /// Builds each kernel's initramfs and boot menu entry with Fedora's own tool, which also runs
 /// after each kernel update.
 fn fedora_boot_entries(chroot: Chroot) -> Result<(), Failure> {
+    for version in fedora_kernels(chroot)? {
+        let kernel = format!("/usr/lib/modules/{version}/vmlinuz");
+        chroot.run("kernel-install", ["add", &version, &kernel])?;
+        // It can succeed without building one.
+        let initramfs = format!("/boot/initramfs-{version}.img");
+        chroot.run("test", ["-s", &initramfs])?;
+    }
+    Ok(())
+}
+
+/// Returns the version of each of Fedora's kernels. At least 1, or it's a failure.
+fn fedora_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
     // Only folders with a kernel: packages of extra modules can leave others behind.
     let args = [
         "/usr/lib/modules",
@@ -107,18 +124,86 @@ fn fedora_boot_entries(chroot: Chroot) -> Result<(), Failure> {
     let versions: Vec<_> = listed
         .lines()
         .filter_map(|folder| folder.strip_prefix("/usr/lib/modules/"))
+        .map(str::to_owned)
         .collect();
     if versions.is_empty() {
         return Err(no_kernel());
     }
-    for version in versions {
-        let kernel = format!("/usr/lib/modules/{version}/vmlinuz");
-        chroot.run("kernel-install", ["add", version, &kernel])?;
-        // It can succeed without building one.
-        let initramfs = format!("/boot/initramfs-{version}.img");
-        chroot.run("test", ["-s", &initramfs])?;
+    Ok(versions)
+}
+
+/// Tells kernel-install what to put in systemd-boot's menu for each kernel, including the
+/// kernels of later updates. Their folder on the EFI partition is named after the distro instead
+/// of the machine ID, which each copy of a disk image changes.
+pub(in crate::exec) fn configure_kernel_install(
+    chroot: Chroot,
+    resolved: &Resolved,
+    startup: &Startup,
+) -> Result<(), Failure> {
+    let options = kernel_options(resolved, startup);
+    chroot.write("/etc/kernel/cmdline", "0644", format!("{options}\n"))?;
+    chroot.write(
+        "/etc/kernel/entry-token",
+        "0644",
+        format!("{}\n", entry_token(resolved)),
+    )?;
+    chroot.write("/etc/kernel/install.conf", "0644", "layout=bls\n")
+}
+
+/// Returns the name of the distro's folder on the EFI partition: its ID in `/etc/os-release`.
+fn entry_token(resolved: &Resolved) -> String {
+    resolved.target.distro.to_string().to_lowercase()
+}
+
+/// Installs systemd-boot on Debian, Ubuntu and Fedora. kernel-install copies each kernel to the EFI
+/// partition and adds it to the menu, with what [`configure_kernel_install`] set, and does it
+/// again after each kernel update.
+fn systemd_boot_with_kernel_install(
+    chroot: Chroot,
+    resolved: &Resolved,
+    startup: &Startup,
+) -> Result<(), Failure> {
+    bootctl_install(chroot, ESP, startup)?;
+    let uses_apt = resolved.target.distro.uses_apt();
+    let versions = if uses_apt {
+        // The kernel package built them before, and ignored failures.
+        chroot.run("update-initramfs", ["-u", "-k", "all"])?;
+        graphics::boot_kernels(chroot)?
+    } else {
+        fedora_kernels(chroot)?
+    };
+    if versions.is_empty() {
+        return Err(no_kernel());
     }
-    Ok(())
+    let token = entry_token(resolved);
+    for version in &versions {
+        if uses_apt {
+            let kernel = format!("/boot/vmlinuz-{version}");
+            let initramfs = format!("/boot/initrd.img-{version}");
+            chroot.run("kernel-install", ["add", version, &kernel, &initramfs])?;
+        } else {
+            let kernel = format!("/usr/lib/modules/{version}/vmlinuz");
+            chroot.run("kernel-install", ["add", version, &kernel])?;
+        }
+        // It can succeed without an initramfs, and the system wouldn't start.
+        let entry = format!("{ESP}/loader/entries/{token}-{version}.conf");
+        chroot.run("grep", ["--quiet", "--", "^initrd ", &entry])?;
+    }
+    // Without a default, the newest kernel starts.
+    let settings =
+        timeout(resolved).map_or_else(String::new, |seconds| format!("timeout {seconds}\n"));
+    chroot.write(&format!("{ESP}/loader/loader.conf"), "0600", settings)
+}
+
+/// Copies systemd-boot to the EFI partition at `esp`, and tells the computer about it if it can.
+fn bootctl_install(chroot: Chroot, esp: &str, startup: &Startup) -> Result<(), Failure> {
+    let esp = format!("--esp-path={esp}");
+    let mut args = vec![esp.as_str()];
+    if !startup.has_firmware_access {
+        args.push("--no-variables");
+    }
+    args.push("install");
+    chroot.run("bootctl", args).map(|_| ())
 }
 
 /// Fedora's packages put its bootloader on the EFI partition and write the boot entries. What's
@@ -214,13 +299,10 @@ fn keep_fallback_updated(chroot: Chroot, distro: DistroName) -> Result<(), Failu
     chroot.run("sh", ["-c", answer]).map(|_| ())
 }
 
+/// Installs systemd-boot on Arch, whose `/boot` is the EFI partition, and writes a menu entry for
+/// each kernel there.
 fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
-    let mut args = vec!["--esp-path=/boot"];
-    if !startup.has_firmware_access {
-        args.push("--no-variables");
-    }
-    args.push("install");
-    chroot.run("bootctl", args)?;
+    bootctl_install(chroot, "/boot", startup)?;
 
     let listed = chroot.run(
         "find",
@@ -379,6 +461,90 @@ mod tests {
                 .find("/boot/loader/loader.conf")
                 .has_input("default linux.conf\n")
         );
+    }
+
+    #[test]
+    fn kernel_install_gets_the_options_for_debian_ubuntu_and_fedora() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({
+            "distro": { "name": "fedora" },
+            "boot": { "loader": "systemd-boot", "kernel_parameters": ["quiet"] },
+        }));
+        configure_kernel_install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+        assert!(
+            runner
+                .find("/etc/kernel/cmdline")
+                .has_input("rd.luks.name=3333-4444=root root=UUID=1111-2222 quiet rw\n")
+        );
+        assert!(runner.find("/etc/kernel/entry-token").has_input("fedora\n"));
+        assert!(
+            runner
+                .find("/etc/kernel/install.conf")
+                .has_input("layout=bls\n")
+        );
+    }
+
+    #[test]
+    fn systemd_boot_on_debian_adds_each_kernel_with_its_initramfs() {
+        let runner = Recorder::default().answer("find /boot", "vmlinuz-6.12.0-amd64\n");
+        let resolved = resolved(&json!({
+            "distro": { "name": "debian" },
+            "boot": { "loader": "systemd-boot", "timeout_seconds": 3 },
+        }));
+        install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+        let lines = runner.lines();
+        let position = |text: &str| {
+            let found = lines.iter().position(|line| line.contains(text));
+            found.unwrap_or_else(|| panic!("{text}: {lines:#?}"))
+        };
+        let bootctl = position("bootctl --esp-path=/boot/efi install");
+        let initramfs = position("update-initramfs -u -k all");
+        let add = position(
+            "kernel-install add 6.12.0-amd64 /boot/vmlinuz-6.12.0-amd64 /boot/initrd.img-6.12.0-amd64",
+        );
+        let check = position(
+            "grep --quiet -- \"^initrd \" /boot/efi/loader/entries/debian-6.12.0-amd64.conf",
+        );
+        assert!(bootctl < initramfs && initramfs < add && add < check);
+        assert!(
+            runner
+                .find("/boot/efi/loader/loader.conf")
+                .has_input("timeout 3\n")
+        );
+        assert!(!lines.concat().contains("grub"));
+    }
+
+    #[test]
+    fn systemd_boot_on_fedora_lets_dracut_build_the_initramfs() {
+        let runner =
+            Recorder::default().answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
+        let resolved = resolved(&json!({
+            "distro": { "name": "fedora" },
+            "boot": { "loader": "systemd-boot" },
+        }));
+        let startup = Startup {
+            has_firmware_access: false,
+            ..start()
+        };
+        install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
+        runner.find("bootctl --esp-path=/boot/efi --no-variables install");
+        runner.find("kernel-install add 7.3.9.fc45 /usr/lib/modules/7.3.9.fc45/vmlinuz");
+        runner.find("/boot/efi/loader/entries/fedora-7.3.9.fc45.conf");
+        let lines = runner.lines().concat();
+        assert!(
+            !lines.contains("grub2") && !lines.contains("efibootmgr"),
+            "{lines}"
+        );
+    }
+
+    #[test]
+    fn systemd_boot_without_a_kernel_is_a_problem_on_debian() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({
+            "distro": { "name": "debian" },
+            "boot": { "loader": "systemd-boot" },
+        }));
+        assert!(install(Chroot { runner: &runner }, &resolved, &start()).is_err());
     }
 
     #[test]

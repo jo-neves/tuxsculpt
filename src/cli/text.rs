@@ -322,9 +322,16 @@ pub(super) fn hardware(hardware: &Hardware) -> String {
         line("Virtual machine", virtual_machine);
     }
     let cpu = &hardware.cpu;
+    let level = cpu
+        .x86_level
+        .map_or_else(String::new, |level| format!(", x86-64-v{level}"));
     line(
         "Processor",
-        &format!("{}, {}", cpu.architecture, count(cpu.threads, "thread")),
+        &format!(
+            "{}{level}, {}",
+            cpu.architecture,
+            count(cpu.threads, "thread")
+        ),
     );
     if let Some(memory) = hardware.memory_bytes {
         line("Memory", &size(memory));
@@ -404,6 +411,7 @@ mod tests {
                 vendor: None,
                 architecture: "x86_64".to_owned(),
                 threads: 1,
+                x86_level: Some(3),
             },
             memory_bytes: None,
             firmware: Firmware::Uefi,
@@ -429,7 +437,7 @@ mod tests {
         });
         assert_eq!(
             report,
-            "Processor: x86_64, 1 thread\n\
+            "Processor: x86_64, x86-64-v3, 1 thread\n\
              Firmware: UEFI\n\
              Secure Boot: yes\n\
              TPM2 chip: no\n\

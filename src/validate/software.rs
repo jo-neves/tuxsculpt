@@ -105,7 +105,18 @@ impl Checker<'_> {
                 self.unknown_id(&selection.key, &selection.field);
                 continue;
             };
-            if !self.resolved.uses_version_manager(selection) {
+            if let Some(needed) = entry.needs_newer_processor(&self.resolved.target) {
+                self.report(
+                    Diagnostic::error(
+                        "cpu_too_old",
+                        &selection.field,
+                        format!(
+                            "This processor is too old for it. It needs x86-64-v{needed} or newer."
+                        ),
+                    )
+                    .fix("Choose something else."),
+                );
+            } else if !self.resolved.uses_version_manager(selection) {
                 self.availability(selection, entry);
             }
             if let Some(warning) = &entry.warning {

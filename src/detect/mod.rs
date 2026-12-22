@@ -97,6 +97,9 @@ pub struct Cpu {
     pub architecture: String,
     /// Number of threads.
     pub threads: usize,
+    /// x86-64 microarchitecture level, from 1 to 4. Packages built for a higher level don't run.
+    /// Unknown on other architectures, and in reports from before it was detected.
+    pub x86_level: Option<u8>,
 }
 
 /// A graphics card.

@@ -2,6 +2,12 @@
 # "official" repos belong to the distro. "vendor" repos belong to the company that makes the app, so
 # choosing the app is enough. "community" repos must be listed in
 # "package_management.third_party_repos".
+#
+# "sources.<distro>" says where a repo's packages are, for the repos that tuxsculpt adds by writing
+# apt's or dnf's settings. "{codename}" is the release's name, such as "trixie". "keys" pins the
+# fingerprints of the primary keys that sign them: the key file is downloaded at install time, and
+# only these keys are kept from it. A source without "key" is signed with the distro's own keys.
+# Checked on 2026-12-22. Where the vendor's install guide publishes a fingerprint, it's the same.
 
 [multilib]
 name = "Arch multilib (32-bit packages)"
@@ -32,36 +38,62 @@ homepage = "https://www.debian.org/doc/debian-policy/ch-archive.html"
 name = "Debian backports"
 owner = "official"
 homepage = "https://backports.debian.org"
+# Written with the distro's mirrors, like its other parts.
 
 [docker]
 name = "Docker"
 owner = "vendor"
 homepage = "https://docs.docker.com/engine/install/"
+keys = ["9DC858229FC7DD38854AE2D88D81803C0EBFCD88", "060A61C51B558A7F742B77AAC52FEB6B621E9F35"]
+sources.debian = [{ url = "https://download.docker.com/linux/debian", suite = "{codename}", components = ["stable"], key = "https://download.docker.com/linux/debian/gpg" }]
+sources.ubuntu = [{ url = "https://download.docker.com/linux/ubuntu", suite = "{codename}", components = ["stable"], key = "https://download.docker.com/linux/ubuntu/gpg" }]
+sources.fedora = [{ url = "https://download.docker.com/linux/fedora/$releasever/$basearch/stable", key = "https://download.docker.com/linux/fedora/gpg" }]
 
 [google-chrome]
 name = "Google Chrome"
 owner = "vendor"
 homepage = "https://www.google.com/linuxrepositories/"
+keys = ["EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"]
+sources.debian = [{ url = "https://dl.google.com/linux/chrome/deb", suite = "stable", components = ["main"], key = "https://dl.google.com/linux/linux_signing_key.pub" }]
+sources.ubuntu = [{ url = "https://dl.google.com/linux/chrome/deb", suite = "stable", components = ["main"], key = "https://dl.google.com/linux/linux_signing_key.pub" }]
+sources.fedora = [{ url = "https://dl.google.com/linux/chrome/rpm/stable/$basearch", key = "https://dl.google.com/linux/linux_signing_key.pub" }]
 
 [brave]
 name = "Brave"
 owner = "vendor"
 homepage = "https://brave.com/linux/"
+# Brave publishes no fingerprints. These are the keys its site served.
+keys = ["DBF1A116C220B8C7164F98230686B78420038257", "47D32A74E9A9E013A4B4926C68D513D36A73CD96", "B2A3DCA350E67256740DF904DE4EC67BE4B0DCA0"]
+sources.debian = [{ url = "https://brave-browser-apt-release.s3.brave.com", suite = "stable", components = ["main"], key = "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" }]
+sources.ubuntu = [{ url = "https://brave-browser-apt-release.s3.brave.com", suite = "stable", components = ["main"], key = "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" }]
+sources.fedora = [{ url = "https://brave-browser-rpm-release.s3.brave.com/$basearch", key = "https://brave-browser-rpm-release.s3.brave.com/brave-core.asc" }]
 
 [vscode]
 name = "Visual Studio Code"
 owner = "vendor"
 homepage = "https://code.visualstudio.com/docs/setup/linux"
+keys = ["BC528686B50D79E339D3721CEB3E94ADBE1229CF"]
+sources.debian = [{ url = "https://packages.microsoft.com/repos/code", suite = "stable", components = ["main"], key = "https://packages.microsoft.com/keys/microsoft.asc" }]
+sources.ubuntu = [{ url = "https://packages.microsoft.com/repos/code", suite = "stable", components = ["main"], key = "https://packages.microsoft.com/keys/microsoft.asc" }]
+sources.fedora = [{ url = "https://packages.microsoft.com/yumrepos/vscode", key = "https://packages.microsoft.com/keys/microsoft.asc" }]
 
 [1password]
 name = "1Password"
 owner = "vendor"
 homepage = "https://support.1password.com/install-linux/"
+keys = ["3FEF9748469ADBE15DA7CA80AC2D62742012EA22"]
+sources.debian = [{ url = "https://downloads.1password.com/linux/debian/amd64", suite = "stable", components = ["main"], key = "https://downloads.1password.com/linux/keys/1password.asc" }]
+sources.ubuntu = [{ url = "https://downloads.1password.com/linux/debian/amd64", suite = "stable", components = ["main"], key = "https://downloads.1password.com/linux/keys/1password.asc" }]
+sources.fedora = [{ url = "https://downloads.1password.com/linux/rpm/stable/$basearch", key = "https://downloads.1password.com/linux/keys/1password.asc" }]
 
 [signal]
 name = "Signal"
 owner = "vendor"
 homepage = "https://signal.org/download/linux/"
+keys = ["DBA36B5181D0C816F630E889D980A17457F6FB06"]
+# 1 suite for every release.
+sources.debian = [{ url = "https://updates.signal.org/desktop/apt", suite = "xenial", components = ["main"], key = "https://updates.signal.org/desktop/apt/keys.asc" }]
+sources.ubuntu = [{ url = "https://updates.signal.org/desktop/apt", suite = "xenial", components = ["main"], key = "https://updates.signal.org/desktop/apt/keys.asc" }]
 
 [mise]
 name = "mise"
@@ -82,16 +114,27 @@ homepage = "https://cachyos.org"
 name = "XanMod"
 owner = "community"
 homepage = "https://xanmod.org"
+# XanMod publishes no fingerprint. This is the key its site served.
+keys = ["D38D7D1DA1349567ADED882D86F7D09EE734E623"]
+sources.debian = [{ url = "https://deb.xanmod.org", suite = "{codename}", components = ["main"], key = "https://dl.xanmod.org/archive.key" }]
+sources.ubuntu = [{ url = "https://deb.xanmod.org", suite = "{codename}", components = ["main"], key = "https://dl.xanmod.org/archive.key" }]
 
 [liquorix]
 name = "Liquorix"
 owner = "community"
 homepage = "https://liquorix.net"
+# Its own repo for Debian, and its Launchpad PPA for Ubuntu, whose key Launchpad names.
+keys = ["70C4F178C4AC36D29A3B52F03EFF4F272FB2CD80", "C5ADB4F3FEBBCE27A3E54D7D9AE4078033F8024D", "A7654D8BAB1824F4D8F4E9D19352A0B69B72E6DF"]
+sources.debian = [{ url = "https://liquorix.net/debian", suite = "{codename}", components = ["main"], key = "https://liquorix.net/liquorix-keyring.gpg" }]
+sources.ubuntu = [{ url = "https://ppa.launchpadcontent.net/damentz/liquorix/ubuntu", suite = "{codename}", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xA7654D8BAB1824F4D8F4E9D19352A0B69B72E6DF" }]
 
 [kernel-vanilla]
 name = "Fedora kernel-vanilla (COPR)"
 owner = "community"
 homepage = "https://fedoraproject.org/wiki/Kernel_Vanilla_Repositories"
+# COPR made this key for the project.
+keys = ["226F8B8999A3725B7D92E357C2C2DDA156206570"]
+sources.fedora = [{ url = "https://download.copr.fedorainfracloud.org/results/@kernel-vanilla/stable/fedora-$releasever-$basearch/", key = "https://download.copr.fedorainfracloud.org/results/@kernel-vanilla/stable/pubkey.gpg" }]
 
 [artix]
 name = "Artix Linux"

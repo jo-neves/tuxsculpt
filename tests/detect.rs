@@ -241,3 +241,57 @@ fn finds_every_partition_of_this_computer() {
         assert_eq!(found, expected, "{name}");
     }
 }
+
+/// Reads the x86-64 level of a processor with these `flags`.
+fn x86_level(flags: &str) -> Option<u8> {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "proc/cpuinfo",
+        &format!("processor\t: 0\nflags\t\t: {flags}\n\nprocessor\t: 1\nflags\t\t: {flags}\n"),
+    );
+    read(dir.path(), NO_DISKS).unwrap().cpu.x86_level
+}
+
+const V1: &str = "fpu cx8 cmov mmx fxsr sse sse2 syscall lm";
+const V2: &str = "cx16 lahf_lm popcnt pni sse4_1 sse4_2 ssse3";
+const V3: &str = "avx avx2 bmi1 bmi2 f16c fma abm movbe xsave";
+const V4: &str = "avx512f avx512bw avx512cd avx512dq avx512vl";
+
+#[test]
+fn reads_the_x86_64_level_from_the_processor_flags() {
+    assert_eq!(x86_level(V1), Some(1));
+    assert_eq!(x86_level(&format!("{V1} {V2}")), Some(2));
+    assert_eq!(x86_level(&format!("{V1} {V2} {V3}")), Some(3));
+    assert_eq!(x86_level(&format!("{V1} {V2} {V3} {V4}")), Some(4));
+}
+
+#[test]
+fn a_level_needs_every_flag_of_the_levels_below() {
+    // AVX2 without SSE4.2 can't happen on real hardware, but a VM can hide flags.
+    assert_eq!(x86_level(&format!("{V1} {V3}")), Some(1));
+    assert_eq!(x86_level(&format!("{V1} {V2} avx avx2")), Some(2));
+}
+
+#[test]
+fn the_level_is_unknown_without_x86_64_flags() {
+    // ARM lists "Features" instead.
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "proc/cpuinfo",
+        "processor\t: 0\nFeatures\t: fp asimd\n",
+    );
+    assert_eq!(read(dir.path(), NO_DISKS).unwrap().cpu.x86_level, None);
+    // 32-bit processors have no "lm".
+    assert_eq!(x86_level("fpu cx8 cmov mmx sse sse2"), None);
+}
+
+#[test]
+fn a_report_from_before_the_level_was_detected_can_be_read() {
+    let dir = laptop();
+    let mut saved = serde_json::to_value(read(dir.path(), NO_DISKS).unwrap()).unwrap();
+    saved["cpu"].as_object_mut().unwrap().remove("x86_level");
+    let hardware: Hardware = serde_json::from_value(saved).unwrap();
+    assert_eq!(hardware.cpu.x86_level, None);
+}

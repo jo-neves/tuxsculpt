@@ -9,6 +9,7 @@ mod graphics;
 mod home;
 mod packages;
 mod palette;
+mod repos;
 mod shell;
 pub(super) mod storage;
 pub(super) mod system;
@@ -29,7 +30,7 @@ use super::{
     succeeded,
 };
 use crate::{
-    catalog::CATALOG_VERSION,
+    catalog::{CATALOG_VERSION, Catalog},
     config::{security::PrivilegeTool, storage::Filesystem, system::DistroName},
     plan::{Action, Manager, Plan, Step},
     resolve::Resolved,
@@ -112,13 +113,7 @@ impl<'a> Installer<'a> {
             Action::Mount => self.storage.mount(),
             Action::Unmount => self.storage.release(),
             Action::Bootstrap { .. } => self.bootstrap(),
-            Action::AddRepo { repo, .. } if repo == "rpmfusion" => {
-                fedora::add_rpm_fusion(chroot, self.resolved)
-            }
-            Action::AddRepo { repo, .. } => match repo.strip_prefix("debian-") {
-                Some(component) => apt::add_component(chroot, self.resolved, component),
-                None => packages::add_repo(chroot, repo),
-            },
+            Action::AddRepo { repo, .. } => self.add_repo(repo),
             Action::InstallPackages { manager, packages } => match manager {
                 Manager::Aur => {
                     let options = config.package_management.as_ref();
@@ -128,7 +123,8 @@ impl<'a> Installer<'a> {
                 Manager::Flatpak => packages::install_flatpaks(chroot, packages),
                 // The other managers are refused before the first step.
                 _ if self.resolved.target.distro.uses_apt() => {
-                    apt::install_packages(chroot, packages)
+                    apt::install_packages(chroot, packages)?;
+                    repos::leave_to_packages(chroot, self.resolved)
                 }
                 _ if self.resolved.target.distro == DistroName::Fedora => {
                     fedora::install_packages(chroot, packages)
@@ -279,6 +275,9 @@ impl<'a> Installer<'a> {
                     })
             }
             "themes" => theme::configure(chroot, self.resolved, &self.packages),
+            "boot" => self.with_startup(|startup| {
+                boot::configure_kernel_install(chroot, self.resolved, startup)
+            }),
             "disk.swap" => {
                 let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
                 let is_btrfs = self.resolved.filesystem == Filesystem::Btrfs;
@@ -290,6 +289,25 @@ impl<'a> Installer<'a> {
                 "not_supported_yet",
                 format!("\"{section}\" can't be set up yet."),
             )),
+        }
+    }
+
+    /// Adds the package repo `id`, each kind with its own distro's tools.
+    fn add_repo(&self, id: &str) -> Result<(), Failure> {
+        let (chroot, resolved) = (self.chroot, self.resolved);
+        let from_sources = Catalog::get()
+            .repo(id)
+            .filter(|repo| repo.has_sources(resolved.target.distro));
+        if let Some(repo) = from_sources {
+            return repos::add(chroot, resolved, id, repo);
+        }
+        match id {
+            "rpmfusion" => fedora::add_rpm_fusion(chroot, resolved),
+            "debian-backports" => apt::add_backports(chroot, resolved),
+            _ => match id.strip_prefix("debian-") {
+                Some(component) => apt::add_component(chroot, resolved, component),
+                None => packages::add_repo(chroot, id),
+            },
         }
     }
 

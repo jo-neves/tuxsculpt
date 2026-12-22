@@ -138,15 +138,20 @@ fn mirrors(resolved: &Resolved) -> Vec<&str> {
         .collect()
 }
 
+/// Returns the mirrors that the config chose, or the distro's own, as apt's `URIs`.
+fn uris(resolved: &Resolved) -> String {
+    let mirrors = mirrors(resolved);
+    if mirrors.is_empty() {
+        archive(resolved.target.distro).mirror.to_owned()
+    } else {
+        mirrors.join(" ")
+    }
+}
+
 /// Returns the repos of a release with `components`, in apt's format.
 fn sources(resolved: &Resolved, codename: &str, components: &str) -> String {
     let archive = archive(resolved.target.distro);
-    let mirrors = mirrors(resolved);
-    let mirror = if mirrors.is_empty() {
-        archive.mirror.to_owned()
-    } else {
-        mirrors.join(" ")
-    };
+    let mirror = uris(resolved);
     let stanza = |uris: &str, suites: &str| {
         format!(
             "Types: deb\nURIs: {uris}\nSuites: {suites}\nComponents: {components}\nSigned-By: {}\n",
@@ -172,6 +177,21 @@ pub(super) fn add_component(
         &format!("/etc/apt/sources.list.d/tuxsculpt-{component}.sources"),
         "0644",
         sources(resolved, codename(resolved)?, component),
+    )
+}
+
+/// Adds Debian's backports, from the same mirrors as the rest of the release. apt only takes a
+/// package from them when it's asked for, as `package/<codename>-backports`.
+pub(super) fn add_backports(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let keyring = archive(resolved.target.distro).keyring;
+    let uris = uris(resolved);
+    let codename = codename(resolved)?;
+    chroot.write(
+        "/etc/apt/sources.list.d/tuxsculpt-backports.sources",
+        "0644",
+        format!(
+            "# Written by tuxsculpt.\nTypes: deb\nURIs: {uris}\nSuites: {codename}-backports\nComponents: main\nSigned-By: {keyring}\n"
+        ),
     )
 }
 
@@ -337,6 +357,19 @@ mod tests {
         let sources = runner.find("debian.sources");
         assert!(sources.has_input("URIs: https://mirror.example/debian\n"));
         assert!(sources.has_input("URIs: https://security.debian.org/debian-security\n"));
+    }
+
+    #[test]
+    fn backports_come_from_the_chosen_mirrors_with_debians_keys() {
+        let changes = json!({ "distro": {
+            "name": "debian", "release": "12", "mirrors": ["https://mirror.example/debian"],
+        } });
+        let runner = Recorder::default();
+        add_backports(Chroot { runner: &runner }, &resolved(&changes)).unwrap();
+        let sources = runner.find("/etc/apt/sources.list.d/tuxsculpt-backports.sources");
+        assert!(sources.has_input(
+            "URIs: https://mirror.example/debian\nSuites: bookworm-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n"
+        ));
     }
 
     #[test]

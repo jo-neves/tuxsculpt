@@ -125,6 +125,10 @@ pub struct Entry {
     /// Fedora isn't listed, because akmods installs them itself.
     #[serde(default)]
     pub builds_modules: Vec<DistroName>,
+    /// x86-64 levels its packages are built for, lowest first. `{x86_level}` in a package becomes
+    /// the highest one the processor runs, or the lowest when the processor is unknown.
+    #[serde(default)]
+    pub x86_levels: Vec<u8>,
     #[serde(default)]
     unsupported: PerDistro<String>,
     #[serde(default)]
@@ -176,6 +180,11 @@ impl Entry {
         if let Some(reason) = self.unsupported.for_target(target) {
             return Availability::Unavailable(Some(reason.clone()));
         }
+        if let Some(needed) = self.needs_newer_processor(target) {
+            return Availability::Unavailable(Some(format!(
+                "It needs an x86-64-v{needed} processor or newer."
+            )));
+        }
         if self.install.is_empty() {
             return Availability::Available(Vec::new());
         }
@@ -189,9 +198,40 @@ impl Entry {
         Availability::Available(
             sources
                 .iter()
-                .map(|source| Source::parse(&target.fill_in(source)))
+                .map(|source| self.source(target, source))
                 .collect(),
         )
+    }
+
+    /// Returns the lowest x86-64 level it's built for, when `target`'s processor is older than
+    /// that.
+    #[must_use]
+    pub fn needs_newer_processor(&self, target: &Target) -> Option<u8> {
+        let &lowest = self.x86_levels.first()?;
+        let level = target.x86_level?;
+        (level < lowest).then_some(lowest)
+    }
+
+    /// Returns the highest x86-64 level it's built for that `target`'s processor runs, or the
+    /// lowest when the processor is unknown. `None` when it has one build for every processor.
+    fn x86_build(&self, target: &Target) -> Option<u8> {
+        let &lowest = self.x86_levels.first()?;
+        let Some(level) = target.x86_level else {
+            return Some(lowest);
+        };
+        self.x86_levels
+            .iter()
+            .copied()
+            .filter(|&built| built <= level)
+            .max()
+    }
+
+    fn source(&self, target: &Target, source: &str) -> Source {
+        let filled = target.fill_in(source);
+        Source::parse(&match self.x86_build(target) {
+            Some(level) => filled.replace("{x86_level}", &level.to_string()),
+            None => filled,
+        })
     }
 
     /// Returns the distros it can be installed on.
@@ -220,7 +260,7 @@ impl Entry {
             .for_target(target)
             .into_iter()
             .flatten()
-            .map(|source| Source::parse(&target.fill_in(source)))
+            .map(|source| self.source(target, source))
             .collect()
     }
 
@@ -237,11 +277,7 @@ impl Entry {
         let prebuilt = self.prebuilt.for_target(target)?;
         let sources: Option<Vec<_>> = kernels.iter().map(|&path| prebuilt.get(path)).collect();
         let sources = sources?.into_iter().flatten();
-        Some(
-            sources
-                .map(|source| Source::parse(&target.fill_in(source)))
-                .collect(),
-        )
+        Some(sources.map(|source| self.source(target, source)).collect())
     }
 
     /// Returns the services to turn on.
@@ -262,12 +298,19 @@ pub struct Target {
     pub nvidia_branch: String,
     /// The firmware type.
     pub firmware: Firmware,
+    /// The processor's x86-64 level. `None` when it's unknown, such as for a disk image.
+    pub x86_level: Option<u8>,
 }
 
 impl Target {
     fn fill_in(&self, source: &str) -> String {
+        let codename = Catalog::get()
+            .releases(self.distro)
+            .and_then(|releases| releases.codenames.get(&self.release))
+            .map_or("", String::as_str);
         source
             .replace("{release}", &self.release)
+            .replace("{codename}", codename)
             .replace("{nvidia}", &self.nvidia_branch)
     }
 }
@@ -349,6 +392,55 @@ pub struct Repo {
     pub owner: RepoOwner,
     /// A page about it.
     pub homepage: String,
+    /// The fingerprints of the primary keys that may sign its packages. A downloaded key file is
+    /// only used for these, so a changed file can't make other keys trusted.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// Where its packages are, by the distro's ID, for the distros that `tuxsculpt` adds it to
+    /// with [`RepoSource`]s.
+    #[serde(default)]
+    sources: BTreeMap<String, Vec<RepoSource>>,
+}
+
+impl Repo {
+    /// Returns whether `tuxsculpt` adds it to `distro` from its [`RepoSource`]s.
+    #[must_use]
+    pub fn has_sources(&self, distro: DistroName) -> bool {
+        self.sources
+            .contains_key(&distro.to_string().to_lowercase())
+    }
+
+    /// Returns where its packages are for `target`, with `{codename}` filled in. Empty when it's
+    /// added another way.
+    #[must_use]
+    pub fn sources(&self, target: &Target) -> Vec<RepoSource> {
+        let distro = target.distro.to_string().to_lowercase();
+        let sources = self.sources.get(&distro).into_iter().flatten();
+        sources
+            .map(|source| RepoSource {
+                suite: source.suite.as_ref().map(|suite| target.fill_in(suite)),
+                ..source.clone()
+            })
+            .collect()
+    }
+}
+
+/// 1 address of a package repo.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoSource {
+    /// Its address. For dnf, the folder with `repodata`, which may use dnf's `$releasever` and
+    /// `$basearch`.
+    pub url: String,
+    /// apt's suite, which may contain `{codename}`. `None` for dnf.
+    #[serde(default)]
+    pub suite: Option<String>,
+    /// apt's components.
+    #[serde(default)]
+    pub components: Vec<String>,
+    /// The key file's address. Without it, the distro's own keys sign the repo.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// Who runs a package repo.

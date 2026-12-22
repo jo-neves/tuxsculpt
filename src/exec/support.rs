@@ -214,11 +214,13 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "Only GRUB and systemd-boot can be installed so far.",
         ),
         (
-            // Other bootloaders already have a problem of their own.
-            resolved.target.distro == DistroName::Arch
-                || resolved.loader != Bootloader::SystemdBoot,
+            // Their package runs `bootctl install`, which would add the image to the firmware of
+            // the computer that builds it.
+            !(resolved.is_image()
+                && resolved.loader == Bootloader::SystemdBoot
+                && resolved.target.distro.uses_apt()),
             "boot.loader",
-            "Only GRUB can be installed on Debian, Ubuntu, and Fedora so far.",
+            "systemd-boot can't be installed on a Debian or Ubuntu disk image yet. Use GRUB.",
         ),
         (
             // Their console takes its layout from "locale.keyboard_layouts", and has no keymaps.
@@ -345,23 +347,33 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
             matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
         }
         // Each repo is added with its own distro's tools, and a config may allow any of them.
-        Action::AddRepo { repo, .. } => matches!(
-            (distro, repo.as_str()),
-            (_, "flathub")
-                | (DistroName::Arch, "multilib")
-                | (DistroName::Debian | DistroName::Ubuntu, "i386")
-                | (
-                    DistroName::Debian,
-                    "debian-contrib" | "debian-non-free" | "debian-non-free-firmware",
+        Action::AddRepo { repo, .. } => {
+            let from_sources = Catalog::get()
+                .repo(repo)
+                .is_some_and(|repo| repo.has_sources(distro));
+            from_sources
+                || matches!(
+                    (distro, repo.as_str()),
+                    (_, "flathub")
+                        | (DistroName::Arch, "multilib")
+                        | (DistroName::Debian | DistroName::Ubuntu, "i386")
+                        | (
+                            DistroName::Debian,
+                            "debian-contrib"
+                                | "debian-non-free"
+                                | "debian-non-free-firmware"
+                                | "debian-backports",
+                        )
+                        | (DistroName::Fedora, "rpmfusion")
                 )
-                | (DistroName::Fedora, "rpmfusion")
-        ),
+        }
         // It needs its own installer.
         Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
                 "audio"
+                    | "boot"
                     | "desktop"
                     | "disk.swap"
                     | "fonts"
@@ -813,12 +825,81 @@ mod tests {
     }
 
     #[test]
+    fn systemd_boot_installs_on_debian_ubuntu_and_fedora() {
+        for distro in ["debian", "ubuntu", "fedora"] {
+            let changes = json!({
+                "distro": { "name": distro },
+                "boot": { "loader": "systemd-boot", "timeout_seconds": 3 },
+            });
+            assert_eq!(paths(&changes), [""; 0], "{distro}");
+        }
+    }
+
+    #[test]
+    fn vendor_apps_install_from_their_repos_on_debian_ubuntu_and_fedora() {
+        for distro in ["debian", "ubuntu", "fedora"] {
+            let mut apps = vec![
+                "docker",
+                "docker-compose",
+                "chrome",
+                "brave",
+                "vscode",
+                "1password",
+            ];
+            if distro != "fedora" {
+                apps.push("signal");
+            }
+            let changes = json!({ "distro": { "name": distro }, "apps": { "catalog": apps } });
+            assert_eq!(paths(&changes), [""; 0], "{distro}");
+            let steps = steps_of(&changes);
+            assert!(steps.contains("repo: \"docker\""), "{distro}: {steps}");
+        }
+    }
+
+    #[test]
+    fn kernels_from_other_repos_install_on_debian_ubuntu_and_fedora() {
+        for (distro, source, repo) in [
+            ("debian", "backports", None),
+            ("debian", "xanmod", Some("xanmod")),
+            ("ubuntu", "liquorix", Some("liquorix")),
+            ("fedora", "kernel-vanilla", Some("kernel-vanilla")),
+        ] {
+            let mut changes = json!({
+                "distro": { "name": distro },
+                "kernel": { "source": source },
+            });
+            if let Some(repo) = repo {
+                changes["package_management"] = json!({ "third_party_repos": [repo] });
+            }
+            assert_eq!(paths(&changes), [""; 0], "{distro} {source}");
+        }
+        let backports = steps_of(&json!({
+            "distro": { "name": "debian" },
+            "kernel": { "source": "backports" },
+        }));
+        assert!(
+            backports.contains("\"linux-image-amd64/trixie-backports\""),
+            "{backports}"
+        );
+    }
+
+    #[test]
+    fn systemd_boot_on_a_debian_or_ubuntu_image_is_refused() {
+        let image = |distro: &str| {
+            json!({
+                "distro": { "name": distro },
+                "boot": { "loader": "systemd-boot" },
+                "disk": { "target": "image", "image": { "path": "a.raw", "size": "20G" } },
+            })
+        };
+        assert_eq!(paths(&image("debian")), ["boot.loader"]);
+        assert_eq!(paths(&image("ubuntu")), ["boot.loader"]);
+        assert_eq!(paths(&image("fedora")), [""; 0]);
+    }
+
+    #[test]
     fn what_only_works_on_arch_is_refused_elsewhere() {
         for (changes, path) in [
-            (
-                json!({ "boot": { "loader": "systemd-boot" } }),
-                "boot.loader",
-            ),
             (
                 json!({ "package_management": { "parallel_downloads": 8 } }),
                 "package_management.parallel_downloads",

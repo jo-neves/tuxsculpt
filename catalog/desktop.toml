@@ -193,6 +193,7 @@ install.alpine = ["nushell", "starship"]
 details = "Builds bars and panels with QML."
 install.arch = ["quickshell"]
 install.debian = ["repo:debian-backports/quickshell"]
+unsupported."debian@12" = "Debian 12 doesn't package Quickshell, not even in its backports."
 install.fedora = ["quickshell"]
 
 ["shell.desktop_shell.waybar"]

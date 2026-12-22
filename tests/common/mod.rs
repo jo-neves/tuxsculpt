@@ -30,6 +30,7 @@ pub fn computer(gpus: &[&str]) -> Hardware {
             vendor: Some("AuthenticAMD".to_owned()),
             architecture: "x86_64".to_owned(),
             threads: 16,
+            x86_level: Some(3),
         },
         memory_bytes: Some(16 * GIB),
         firmware: Firmware::Uefi,

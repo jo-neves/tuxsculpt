@@ -16,6 +16,7 @@ fn target(distro: DistroName) -> Target {
         release: release.to_owned(),
         nvidia_branch: "580".to_owned(),
         firmware: Firmware::Uefi,
+        x86_level: None,
     }
 }
 
@@ -82,6 +83,74 @@ fn every_requirement_and_repo_exists() {
                     assert!(catalog.repo(&repo).is_some(), "{path}: {repo}");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn every_repo_used_on_debian_ubuntu_and_fedora_can_be_added() {
+    // Added by their own code, or with a feature that's refused anyway (Surface).
+    const ADDED_OTHERWISE: [&str; 8] = [
+        "flathub",
+        "i386",
+        "debian-contrib",
+        "debian-non-free",
+        "debian-non-free-firmware",
+        "debian-backports",
+        "rpmfusion",
+        "linux-surface",
+    ];
+    let catalog = Catalog::get();
+    for distro in [DistroName::Debian, DistroName::Ubuntu, DistroName::Fedora] {
+        for (path, entry) in catalog.entries() {
+            let Availability::Available(mut sources) = entry.availability(&target(distro)) else {
+                continue;
+            };
+            sources.extend(entry.extra(Extra::Headers, &target(distro)));
+            for source in sources {
+                let Source::Repo { repo, .. } = source else {
+                    continue;
+                };
+                let can_be_added = catalog.repo(&repo).unwrap().has_sources(distro);
+                assert!(
+                    can_be_added || ADDED_OTHERWISE.contains(&repo.as_str()),
+                    "{path} on {distro}: {repo}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn repo_sources_are_complete_and_their_keys_pinned() {
+    let catalog = Catalog::get();
+    for (id, repo) in catalog.repos() {
+        for distro in DistroName::ALL {
+            let sources = repo.sources(&target(distro));
+            for source in &sources {
+                assert!(source.url.starts_with("https://"), "{id}: {}", source.url);
+                if distro.uses_apt() {
+                    let suite = source.suite.as_deref().unwrap_or_default();
+                    assert!(!suite.is_empty() && !suite.contains('{'), "{id}: {suite}");
+                    assert!(!source.components.is_empty(), "{id}");
+                } else {
+                    assert!(
+                        source.suite.is_none() && source.components.is_empty(),
+                        "{id}"
+                    );
+                }
+                if let Some(key) = &source.key {
+                    assert!(key.starts_with("https://"), "{id}: {key}");
+                    assert!(!repo.keys.is_empty(), "{id} has no pinned key");
+                }
+            }
+        }
+        for key in &repo.keys {
+            let is_fingerprint = key.len() == 40
+                && key
+                    .chars()
+                    .all(|char| char.is_ascii_digit() || ('A'..='F').contains(&char));
+            assert!(is_fingerprint, "{id}: {key}");
         }
     }
 }
@@ -330,4 +399,86 @@ fn every_release_key_names_a_known_release() {
         release_keys(&toml::from_str(file).unwrap(), "", &mut unknown);
     }
     assert!(unknown.is_empty(), "unknown releases: {unknown:#?}");
+}
+
+#[test]
+fn xanmod_installs_the_fastest_build_this_processor_runs() {
+    let xanmod = Catalog::get().entry("kernel.xanmod.default").unwrap();
+    let on = |distro: DistroName, release: &str, x86_level: Option<u8>| {
+        let target = Target {
+            release: release.to_owned(),
+            x86_level,
+            ..target(distro)
+        };
+        xanmod.availability(&target)
+    };
+    let repo = |package: &str| {
+        Availability::Available(vec![Source::Repo {
+            repo: "xanmod".to_owned(),
+            package: package.to_owned(),
+        }])
+    };
+    for distro in [DistroName::Debian, DistroName::Ubuntu] {
+        let release = Catalog::get().releases(distro).unwrap().default.clone();
+        assert_eq!(on(distro, &release, Some(4)), repo("linux-xanmod-x64v3"));
+        assert_eq!(on(distro, &release, Some(3)), repo("linux-xanmod-x64v3"));
+        assert_eq!(on(distro, &release, Some(2)), repo("linux-xanmod-x64v2"));
+        // A disk image, or a plan without the computer's hardware.
+        assert_eq!(on(distro, &release, None), repo("linux-xanmod-x64v2"));
+        assert!(matches!(
+            on(distro, &release, Some(1)),
+            Availability::Unavailable(Some(_))
+        ));
+    }
+    assert_eq!(
+        on(DistroName::Debian, "12", Some(2)),
+        repo("linux-xanmod-lts-x64v2")
+    );
+}
+
+#[test]
+fn headers_follow_the_processor_too() {
+    let xanmod = Catalog::get().entry("kernel.xanmod.default").unwrap();
+    let target = Target {
+        x86_level: Some(2),
+        ..target(DistroName::Debian)
+    };
+    assert_eq!(
+        xanmod.extra(Extra::Headers, &target),
+        [Source::Repo {
+            repo: "xanmod".to_owned(),
+            package: "linux-xanmod-x64v2".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn every_x86_level_in_a_package_name_is_filled_in() {
+    for (path, entry) in Catalog::get().entries() {
+        assert!(
+            entry.x86_levels.is_sorted() && !entry.x86_levels.contains(&0),
+            "{path}: x86_levels must be from 1 to 4, lowest first"
+        );
+        for distro in DistroName::ALL {
+            for x86_level in [None, Some(1), Some(2), Some(3), Some(4)] {
+                let target = Target {
+                    x86_level,
+                    ..target(distro)
+                };
+                let Availability::Available(sources) = entry.availability(&target) else {
+                    continue;
+                };
+                let extras = [Extra::Headers, Extra::VideoAcceleration, Extra::Lib32];
+                let extras = extras
+                    .into_iter()
+                    .flat_map(|extra| entry.extra(extra, &target));
+                for source in sources.into_iter().chain(extras) {
+                    assert!(
+                        !format!("{source:?}").contains("{x86_level}"),
+                        "{path} on {distro}: {source:?} needs x86_levels"
+                    );
+                }
+            }
+        }
+    }
 }

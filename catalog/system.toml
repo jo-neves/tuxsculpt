@@ -45,8 +45,9 @@ install.ubuntu = ["linux-generic-hwe-{release}"]
 ["kernel.backports.default"]
 summary = "A newer kernel, rebuilt by Debian for its stable release."
 pick_if = "Debian's standard kernel doesn't support your hardware yet."
-install.debian = ["repo:debian-backports/linux-image-amd64"]
-headers.debian = ["repo:debian-backports/linux-headers-amd64"]
+# The suffix picks backports' version, because Debian's own repos have these packages too.
+install.debian = ["repo:debian-backports/linux-image-amd64/{codename}-backports"]
+headers.debian = ["repo:debian-backports/linux-headers-amd64/{codename}-backports"]
 
 ["kernel.cachyos.default"]
 summary = "CachyOS's kernel, tuned for speed. It's unofficial."
@@ -55,10 +56,15 @@ headers.arch = ["repo:cachyos/linux-cachyos-headers"]
 
 ["kernel.xanmod.default"]
 summary = "A kernel tuned for desktops and games. It's unofficial."
-install.debian = ["repo:xanmod/linux-xanmod-x64v3"]
-install.ubuntu = ["repo:xanmod/linux-xanmod-x64v3"]
+# v3 needs AVX2, so v2 is for older processors and for computers that aren't known yet.
+x86_levels = [2, 3]
+install.debian = ["repo:xanmod/linux-xanmod-x64v{x86_level}"]
+# XanMod only builds its LTS kernel for Debian 12.
+install."debian@12" = ["repo:xanmod/linux-xanmod-lts-x64v{x86_level}"]
+install.ubuntu = ["repo:xanmod/linux-xanmod-x64v{x86_level}"]
 # The kernel package brings its headers. Naming it again keeps that explicit.
-headers.debian = ["repo:xanmod/linux-xanmod-x64v3"]
+headers.debian = ["repo:xanmod/linux-xanmod-x64v{x86_level}"]
+headers."debian@12" = ["repo:xanmod/linux-xanmod-lts-x64v{x86_level}"]
 
 ["kernel.liquorix.default"]
 summary = "A kernel tuned for desktops and audio work. It's unofficial."
