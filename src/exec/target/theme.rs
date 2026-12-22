@@ -3,7 +3,11 @@
 use std::collections::BTreeSet;
 
 use super::{home, home::Home, palette::Palette, system::Chroot};
-use crate::{config::desktop::DesktopEnvironment, exec::Failure, resolve::Resolved};
+use crate::{
+    config::{desktop::DesktopEnvironment, system::DistroName},
+    exec::Failure,
+    resolve::Resolved,
+};
 
 pub(super) const WALLPAPER: &str = "/usr/share/backgrounds/tuxsculpt.svg";
 const ENVIRONMENT: &str = "/etc/environment";
@@ -63,11 +67,12 @@ pub(in crate::exec) fn configure(
 ) -> Result<(), Failure> {
     let palette = Palette::of(resolved.config.themes.as_ref());
     let is_dark = palette.is_dark();
-    let (gtk, scheme, kind) = if is_dark {
-        ("adw-gtk3-dark", "prefer-dark", "dark")
+    let (scheme, kind) = if is_dark {
+        ("prefer-dark", "dark")
     } else {
-        ("adw-gtk3", "default", "light")
+        ("default", "light")
     };
+    let gtk = gtk_theme(resolved.target.distro, is_dark);
     let fill_in = |template: &str, home: &str| {
         let values = [
             ("gtk", gtk),
@@ -120,6 +125,17 @@ pub(in crate::exec) fn configure(
         }
     }
     Ok(())
+}
+
+/// Returns the GTK 3 theme that looks like GTK 4 apps. Debian doesn't package adw-gtk3, so it gets
+/// GTK's own theme.
+fn gtk_theme(distro: DistroName, is_dark: bool) -> &'static str {
+    match (distro.uses_apt(), is_dark) {
+        (true, true) => "Adwaita-dark",
+        (true, false) => "Adwaita",
+        (false, true) => "adw-gtk3-dark",
+        (false, false) => "adw-gtk3",
+    }
 }
 
 /// Returns the environment file with Qt apps taking their colors from qt6ct. Other lines stay,
@@ -229,6 +245,17 @@ mod tests {
                 .find("local.d/10-tuxsculpt")
                 .has_input("color-scheme='default'")
         );
+    }
+
+    #[test]
+    fn debian_gets_gtk_s_own_theme() {
+        let nord = json!({
+            "distro": { "name": "debian" },
+            "themes": { "theme": "nord" },
+            "desktop": { "environments": ["gnome"] },
+        });
+        let settings = run(&nord, &[]).find("gtk-3.0/settings.ini");
+        assert!(settings.has_input("gtk-theme-name=Adwaita-dark\n"));
     }
 
     #[test]

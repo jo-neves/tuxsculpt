@@ -77,13 +77,7 @@ const SUPPORTED: [&str; 56] = [
 ];
 
 /// The fields of [`SUPPORTED`] that only work on Arch so far.
-const ARCH_ONLY: [&str; 8] = [
-    "audio",
-    "desktop",
-    "dotfiles",
-    "fonts",
-    "shell",
-    "themes",
+const ARCH_ONLY: [&str; 2] = [
     "package_management.aur_helper",
     "package_management.parallel_downloads",
 ];
@@ -346,7 +340,6 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
 
 /// Returns whether `apply` can run a step on `distro` so far.
 fn is_supported(action: &Action, distro: DistroName) -> bool {
-    let is_arch = distro == DistroName::Arch;
     match action {
         Action::InstallPackages { manager, .. } => {
             matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
@@ -365,16 +358,6 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         ),
         // It needs its own installer.
         Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
-        Action::Configure { section, .. } if !is_arch => matches!(
-            section.as_str(),
-            "disk.swap"
-                | "graphics"
-                | "hardware"
-                | "locale"
-                | "network"
-                | "package_management"
-                | "security"
-        ),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
@@ -814,14 +797,28 @@ mod tests {
     }
 
     #[test]
+    fn desktops_install_on_debian_ubuntu_and_fedora() {
+        for distro in ["debian", "ubuntu", "fedora"] {
+            let desktop = json!({
+                "distro": { "name": distro },
+                "audio": { "server": "pipewire", "pro_audio": true },
+                "desktop": { "environments": ["gnome", "sway"], "display_manager": "greetd" },
+                "shell": { "profile": "minimal", "desktop_shell": "waybar" },
+                "fonts": { "families": ["noto"], "rendering": { "hinting": "slight" } },
+                "themes": { "theme": "nord" },
+                "dotfiles": { "repo": "https://example.com/dots", "user": "ana", "method": "stow" },
+            });
+            assert_eq!(paths(&desktop), [""; 0], "{distro}");
+        }
+    }
+
+    #[test]
     fn what_only_works_on_arch_is_refused_elsewhere() {
         for (changes, path) in [
-            (json!({ "desktop": { "environments": ["kde"] } }), "desktop"),
             (
                 json!({ "boot": { "loader": "systemd-boot" } }),
                 "boot.loader",
             ),
-            (json!({ "shell": { "profile": "modern-zsh" } }), "shell"),
             (
                 json!({ "package_management": { "parallel_downloads": 8 } }),
                 "package_management.parallel_downloads",

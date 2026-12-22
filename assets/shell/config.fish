@@ -6,7 +6,7 @@ if status is-interactive
     alias ls 'eza --group-directories-first'
     alias ll 'eza --long --group-directories-first --git'
     alias la 'eza --long --all --group-directories-first --git'
-    alias cat 'bat --paging=never --style=plain'
+    alias cat '{{bat}} --paging=never --style=plain'
 
     fzf --fish | source
     zoxide init fish | source

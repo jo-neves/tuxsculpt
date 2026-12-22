@@ -223,9 +223,10 @@ install.any = ["pulseaudio"]
 details = "Gives audio apps priority over other programs and adds JACK support."
 pick_if = "You record or produce music. Skip it otherwise."
 install.arch = ["pipewire-jack", "realtime-privileges"]
-install.debian = ["pipewire-jack", "rtkit"]
-install.ubuntu = ["pipewire-jack", "rtkit"]
-install.fedora = ["pipewire-jack-audio-connection-kit", "realtime-setup"]
+install.debian = ["pipewire-jack"]
+install.ubuntu = ["pipewire-jack"]
+# Its pipewire package makes the group that gets the limits, and the JACK package doesn't need it.
+install.fedora = ["pipewire", "pipewire-jack-audio-connection-kit"]
 install.alpine = ["pipewire-jack", "rtkit"]
 
 ["network.manager.networkmanager"]

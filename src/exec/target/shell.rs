@@ -10,6 +10,7 @@ use crate::{
     config::{
         desktop::{DesktopShell, ShellProfile},
         security::LoginShell,
+        system::DistroName,
     },
     exec::Failure,
     resolve::Resolved,
@@ -35,7 +36,8 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
     if let Some(profile) = shell.profile {
         for account in home::accounts(resolved) {
             let user = account.name.as_str();
-            write_profile(Home { chroot, user }, profile, palette)?;
+            let home = Home { chroot, user };
+            write_profile(home, profile, palette, resolved.target.distro)?;
             // The profile is of no use in another shell, but the user's own choice comes first.
             if account.login_shell.is_none() {
                 let path = shell_path(login_shell(profile));
@@ -52,15 +54,34 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
 }
 
 /// Writes a shell's settings, and the prompt's when it uses one.
-fn write_profile(home: Home, profile: ShellProfile, palette: &Palette) -> Result<(), Failure> {
+fn write_profile(
+    home: Home,
+    profile: ShellProfile,
+    palette: &Palette,
+    distro: DistroName,
+) -> Result<(), Failure> {
     let (path, settings) = match profile {
         ShellProfile::Minimal => return home.write(".bashrc", BASH),
         ShellProfile::ModernZsh => (".zshrc", ZSH),
         ShellProfile::FishFriendly => (".config/fish/config.fish", FISH),
         ShellProfile::Nushell => (".config/nushell/config.nu", NUSHELL),
     };
-    home.write(path, settings)?;
+    let values = [("bat", bat(distro)), ("zsh_plugins", zsh_plugins(distro))];
+    home.write(path, palette.fill_in(settings, &values))?;
     home.write(".config/starship.toml", palette.fill_in(PROMPT, &[]))
+}
+
+/// Returns the name of bat's program. Debian's is `batcat`, because another package had `bat`.
+fn bat(distro: DistroName) -> &'static str {
+    if distro.uses_apt() { "batcat" } else { "bat" }
+}
+
+/// Returns the folder that has a folder for each zsh plugin.
+fn zsh_plugins(distro: DistroName) -> &'static str {
+    match distro {
+        DistroName::Arch => "/usr/share/zsh/plugins",
+        _ => "/usr/share",
+    }
 }
 
 /// Returns the shell that a profile is for.
@@ -134,6 +155,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_tools_have_each_distro_s_names() {
+        let zsh = |distro: &str| {
+            let changes = json!({
+                "distro": { "name": distro },
+                "shell": { "profile": "modern-zsh" },
+            });
+            run(&changes).find(".zshrc")
+        };
+        let arch = zsh("arch");
+        assert!(arch.has_input("alias cat='bat "));
+        assert!(arch.has_input("source /usr/share/zsh/plugins/zsh-autosuggestions/"));
+        let debian = zsh("debian");
+        assert!(debian.has_input("alias cat='batcat "));
+        assert!(debian.has_input("source /usr/share/zsh-syntax-highlighting/"));
+        let fedora = zsh("fedora");
+        assert!(fedora.has_input("alias cat='bat "));
+        assert!(fedora.has_input("source /usr/share/zsh-autosuggestions/"));
     }
 
     #[test]

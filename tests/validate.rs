@@ -1112,6 +1112,32 @@ fn only_one_neovim_distribution_fits() {
 }
 
 #[test]
+fn finding_the_dotfiles_layout_needs_a_distro_that_packages_chezmoi() {
+    let dotfiles = |method: Value| json!({ "dotfiles": { "repo": "https://example.com/d", "user": "me", "method": method } });
+    for distro in ["debian", "ubuntu"] {
+        // "auto" is the default.
+        assert_error(
+            distro,
+            &dotfiles(Value::Null),
+            "unavailable",
+            "dotfiles.method",
+        );
+        assert_error(
+            distro,
+            &dotfiles(json!("auto")),
+            "unavailable",
+            "dotfiles.method",
+        );
+        for method in ["chezmoi", "stow", "yadm", "bare", "copy", "script"] {
+            assert_fine(distro, &dotfiles(json!(method)));
+        }
+    }
+    for distro in ["arch", "fedora"] {
+        assert_fine(distro, &dotfiles(json!("auto")));
+    }
+}
+
+#[test]
 fn custom_packages_need_a_manager_the_distro_has() {
     let custom = |manager: &str| json!({ "apps": { "custom": { manager: ["htop"] } } });
     assert_error(

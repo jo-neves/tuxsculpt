@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 
 use super::{home, palette::Palette, shell::bar_command, system::Chroot, theme::WALLPAPER};
 use crate::{
-    config::desktop::{
-        DesktopEnvironment, DisplayManager, FontHinting, FontRendering, SubpixelOrder,
+    config::{
+        desktop::{DesktopEnvironment, DisplayManager, FontHinting, FontRendering, SubpixelOrder},
+        system::DistroName,
     },
     exec::Failure,
     resolve::Resolved,
@@ -15,14 +16,10 @@ const HYPRLAND: &str = include_str!("../../../assets/desktop/hyprland.lua");
 const HYPRLAND_DEFAULT: &str = "/usr/share/hypr/hyprland.lua";
 const SWAY: &str = include_str!("../../../assets/desktop/sway.conf");
 const NIRI_DEFAULT: &str = "/usr/share/doc/niri/default-config.kdl";
-const RIVER_DEFAULT: &str = "/usr/share/river-classic/example/init";
 const BSPWM_DEFAULTS: &str = "/usr/share/doc/bspwm/examples";
-const PASSWORD_PROMPT: &str = "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1";
 /// After the distro's defaults, which are numbered 10, and before `50-user.conf`, so that each user's
 /// own settings still win. `/etc/fonts/local.conf` is read after those and would replace them.
 const FONT_SETTINGS: &str = "/etc/fonts/conf.d/20-tuxsculpt-rendering.conf";
-/// Members can use the sound card before other programs.
-const REALTIME_GROUP: &str = "realtime";
 
 /// Sets up the sign-in screen, and the window managers that can't be used without a config.
 pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
@@ -30,7 +27,7 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         return Ok(());
     };
     if desktop.display_manager == Some(DisplayManager::Greetd) {
-        configure_greetd(chroot)?;
+        configure_greetd(chroot, resolved.target.distro)?;
     }
     let has_kde = desktop
         .environments
@@ -63,17 +60,55 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
     Ok(())
 }
 
+/// Returns the program that asks for the administrator's password in window managers. Arch's
+/// polkit-gnome is missing from Debian 13 and Fedora, and MATE's is in all of them.
+fn password_prompt(distro: DistroName) -> &'static str {
+    match distro {
+        DistroName::Arch => "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
+        _ => "/usr/libexec/polkit-mate-authentication-agent-1",
+    }
+}
+
+/// Returns river's example config, which differs between packages.
+fn river_default(distro: DistroName) -> &'static str {
+    match distro {
+        DistroName::Fedora => "/usr/share/river/init.example",
+        _ => "/usr/share/river-classic/example/init",
+    }
+}
+
+/// Returns the user that the greetd package creates to run the sign-in screen.
+fn greeter(distro: DistroName) -> &'static str {
+    match distro {
+        DistroName::Debian | DistroName::Ubuntu => "_greetd",
+        DistroName::Fedora => "greetd",
+        _ => "greeter",
+    }
+}
+
+/// Returns the group whose members can use the sound card before other programs. Elsewhere than
+/// Arch, the `pipewire` package gives it the limits.
+fn realtime_group(distro: DistroName) -> &'static str {
+    match distro {
+        DistroName::Arch => "realtime",
+        _ => "pipewire",
+    }
+}
+
 /// greetd has no sign-in screen of its own. This one lists the installed desktops.
-fn configure_greetd(chroot: Chroot) -> Result<(), Failure> {
-    let settings = "# Written by tuxsculpt.\n\
+fn configure_greetd(chroot: Chroot, distro: DistroName) -> Result<(), Failure> {
+    let user = greeter(distro);
+    let settings = format!(
+        "# Written by tuxsculpt.\n\
         [terminal]\n\
         vt = 1\n\n\
         [default_session]\n\
         command = \"tuigreet --time --asterisks --remember --remember-user-session\"\n\
-        user = \"greeter\"\n";
+        user = \"{user}\"\n"
+    );
     chroot.write("/etc/greetd/config.toml", "0644", settings)?;
     // It remembers the last user here.
-    let args = ["--directory", "--owner", "greeter", "--group", "greeter"];
+    let args = ["--directory", "--owner", user, "--group", user];
     let folder = ["--mode", "0755", "--", "/var/cache/tuigreet"];
     chroot
         .run("install", args.into_iter().chain(folder))
@@ -96,7 +131,7 @@ fn startup(resolved: &Resolved) -> Vec<String> {
         .as_ref()
         .map(|_| format!("swaybg --mode fill --image {WALLPAPER}"));
     let bar = bar_command(resolved).map(str::to_owned);
-    [PASSWORD_PROMPT.to_owned()]
+    [password_prompt(resolved.target.distro).to_owned()]
         .into_iter()
         .chain(wallpaper)
         .chain(bar)
@@ -168,7 +203,7 @@ fn niri(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
 
 /// Adds the keyboard and the programs to river's example config.
 fn river(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
-    let default = chroot.run("cat", ["--", RIVER_DEFAULT])?;
+    let default = chroot.run("cat", ["--", river_default(resolved.target.distro)])?;
     let mut settings = format!(
         "{default}\n# Added by tuxsculpt.\nriverctl keyboard-layout '{}'\n",
         keyboard(resolved)
@@ -203,8 +238,9 @@ pub(in crate::exec) fn configure_audio(chroot: Chroot, resolved: &Resolved) -> R
     if audio.is_none_or(|audio| audio.pro_audio != Some(true)) {
         return Ok(());
     }
+    let group = realtime_group(resolved.target.distro);
     for account in home::accounts(resolved) {
-        let args = ["--append", "--groups", REALTIME_GROUP, "--"];
+        let args = ["--append", "--groups", group, "--"];
         chroot.run("usermod", args.into_iter().chain([account.name.as_str()]))?;
     }
     Ok(())
@@ -342,6 +378,51 @@ mod tests {
                 .find("/etc/greetd/config.toml")
                 .has_input("command = \"tuigreet")
         );
+    }
+
+    #[test]
+    fn each_distro_gets_its_own_greeter_and_password_prompt() {
+        for (distro, greeter, prompt) in [
+            ("arch", "greeter", "/usr/lib/polkit-gnome/"),
+            ("debian", "_greetd", "/usr/libexec/polkit-mate-"),
+            ("fedora", "greetd", "/usr/libexec/polkit-mate-"),
+        ] {
+            let desktop = json!({ "environments": ["sway"], "display_manager": "greetd" });
+            let runner = run(
+                Recorder::default(),
+                &json!({ "distro": { "name": distro }, "desktop": desktop }),
+            );
+            let settings = runner.find("/etc/greetd/config.toml");
+            assert!(
+                settings.has_input(&format!("user = \"{greeter}\"")),
+                "{distro}"
+            );
+            runner.find(&format!("--owner {greeter} --group {greeter}"));
+            assert!(
+                runner.find("60-tuxsculpt.conf").has_input(prompt),
+                "{distro}"
+            );
+        }
+    }
+
+    #[test]
+    fn river_reads_each_package_s_example() {
+        let river =
+            json!({ "distro": { "name": "fedora" }, "desktop": { "environments": ["river"] } });
+        let runner = Recorder::default().answer("/usr/share/river/init.example", "riverctl x\n");
+        let settings = run(runner, &river).find(".config/river/init");
+        assert!(settings.has_input("riverctl x\n"));
+    }
+
+    #[test]
+    fn low_latency_sound_uses_pipewire_s_group_outside_arch() {
+        let runner = Recorder::default();
+        let changes = json!({
+            "distro": { "name": "debian" },
+            "audio": { "server": "pipewire", "pro_audio": true },
+        });
+        configure_audio(Chroot { runner: &runner }, &resolved(&changes)).unwrap();
+        runner.find("usermod --append --groups pipewire -- ana");
     }
 
     #[test]

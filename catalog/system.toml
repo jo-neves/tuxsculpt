@@ -329,8 +329,12 @@ install.fedora = ["release:https://github.com/yadm-dev/yadm", "git"]
 install.alpine = ["yadm", "git"]
 
 ["dotfiles.method.auto"]
-install.any = ["git"]
 install.arch = ["git", "stow", "chezmoi"]
+install.fedora = ["git", "stow", "chezmoi"]
+install.alpine = ["git", "stow", "chezmoi"]
+# The layout is only known after the clone, so chezmoi has to be there before it.
+unsupported.debian = "Debian doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
+unsupported.ubuntu = "Ubuntu doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
 ["dotfiles.method.bare"]
 install.any = ["git"]
 ["dotfiles.method.copy"]

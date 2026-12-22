@@ -4,9 +4,10 @@
 details = "A full desktop that looks familiar to Windows users, with many settings."
 pick_if = "You want a complete desktop you can customize in detail."
 install.arch = ["plasma-meta", "konsole"]
-install.debian = ["kde-plasma-desktop"]
-install.ubuntu = ["kde-plasma-desktop"]
-install.fedora = ["plasma-desktop", "plasma-workspace", "konsole"]
+# SDDM's Breeze theme is only recommended, and tuxsculpt sets it when Plasma is there.
+install.debian = ["kde-plasma-desktop", "sddm-theme-breeze"]
+install.ubuntu = ["kde-plasma-desktop", "sddm-theme-breeze"]
+install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze"]
 install.alpine = ["plasma-desktop", "plasma-workspace", "konsole"]
 
 ["desktop.environments.gnome"]
@@ -67,35 +68,46 @@ install.alpine = ["cosmic-session"]
 details = "A tiling window manager with animations. You set it up in a text file."
 pick_if = "You like building your own desktop and working from the keyboard."
 install.arch = ["hyprland", "xdg-desktop-portal-hyprland", "hyprlauncher", "kitty", "brightnessctl", "playerctl", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
-install.ubuntu = ["hyprland"]
 install.alpine = ["hyprland"]
+unsupported.ubuntu = "Ubuntu's Hyprland is too old for the config that tuxsculpt writes."
 
 ["desktop.environments.sway"]
 details = "A tiling window manager for Wayland that uses i3's config format."
 install.any = ["sway"]
 install.arch = ["sway", "foot", "wmenu", "brightnessctl", "xorg-xwayland", "xdg-desktop-portal-wlr", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
+install.debian = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
+# Its Sway opens dmenu, and it has no wmenu.
+install."debian@12" = ["sway", "foot", "suckless-tools", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
+install.ubuntu = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
+install.fedora = ["sway", "foot", "wmenu", "brightnessctl", "xorg-x11-server-Xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 
 ["desktop.environments.niri"]
 details = "Arranges windows in a strip you scroll through."
 install.arch = ["niri", "alacritty", "fuzzel", "xwayland-satellite", "xdg-desktop-portal-gnome", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
-install.fedora = ["niri"]
+install.fedora = ["niri", "alacritty", "fuzzel", "xwayland-satellite", "xdg-desktop-portal-gnome", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 install.alpine = ["niri"]
 
 ["desktop.environments.i3"]
 details = "A tiling window manager for X11."
-install.arch = ["i3-wm", "i3status", "i3lock", "dmenu", "alacritty", "xorg-server"]
-install.debian = ["i3"]
-install.ubuntu = ["i3"]
-install.fedora = ["i3"]
+# greetd's tuigreet starts X11 desktops with startx.
+install.arch = ["i3-wm", "i3status", "i3lock", "dmenu", "alacritty", "xorg-server", "xorg-xinit"]
+install.debian = ["i3-wm", "i3status", "i3lock", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
+install.ubuntu = ["i3-wm", "i3status", "i3lock", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
+install.fedora = ["i3", "i3status", "i3lock", "dmenu", "alacritty", "xorg-x11-server-Xorg", "xorg-x11-drv-libinput", "xorg-x11-xinit"]
 install.alpine = ["i3wm"]
 
 ["desktop.environments.bspwm"]
 install.any = ["bspwm", "sxhkd"]
-install.arch = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-server"]
+# greetd's tuigreet starts X11 desktops with startx.
+install.arch = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-server", "xorg-xinit"]
+install.debian = ["bspwm", "sxhkd", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
+install.ubuntu = ["bspwm", "sxhkd", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
+install.fedora = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-x11-server-Xorg", "xorg-x11-drv-libinput", "xorg-x11-xinit"]
 
 ["desktop.environments.river"]
 install.arch = ["river-classic", "foot", "wmenu", "xdg-desktop-portal-wlr", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
-install.fedora = ["river"]
+# Its "river" package is the newer river, which needs a separate window manager.
+install.fedora = ["river-classic", "foot", "wmenu", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 install.alpine = ["river"]
 
 ["desktop.display_manager.sddm"]
@@ -117,8 +129,8 @@ services.ubuntu = ["gdm3"]
 ["desktop.display_manager.lightdm"]
 pick_if = "You use Xfce, Cinnamon, MATE or Budgie."
 install.arch = ["lightdm", "lightdm-gtk-greeter"]
-install.debian = ["lightdm"]
-install.ubuntu = ["lightdm"]
+install.debian = ["lightdm", "lightdm-gtk-greeter"]
+install.ubuntu = ["lightdm", "lightdm-gtk-greeter"]
 install.fedora = ["lightdm", "lightdm-gtk"]
 install.alpine = ["lightdm", "lightdm-gtk-greeter"]
 services.any = ["lightdm"]
@@ -127,6 +139,11 @@ services.any = ["lightdm"]
 pick_if = "You use a window manager such as Hyprland or Sway."
 install.any = ["greetd"]
 install.arch = ["greetd", "greetd-tuigreet"]
+install.debian = ["greetd", "tuigreet"]
+install.ubuntu = ["greetd", "tuigreet"]
+install.fedora = ["greetd", "tuigreet"]
+unsupported."debian@12" = "Debian 12 doesn't package tuigreet, the sign-in screen that tuxsculpt sets up for greetd."
+unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package tuigreet, the sign-in screen that tuxsculpt sets up for greetd."
 services.any = ["greetd"]
 
 ["desktop.file_managers.dolphin"]
@@ -155,11 +172,15 @@ details = "Adds suggestions, highlighting, fuzzy search and modern versions of c
 pick_if = "You want a helpful terminal that still works like Bash."
 install.any = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "starship", "fzf", "zoxide", "eza", "bat"]
 install.fedora = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "script:https://starship.rs/install.sh", "fzf", "zoxide", "eza", "bat"]
+unsupported."debian@12" = "Debian 12 doesn't package Starship, and its fzf is too old for this profile."
+unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf is too old for this profile."
 
 ["shell.profile.fish-friendly"]
 pick_if = "You're new to the terminal and don't need Bash syntax."
 install.any = ["fish", "starship", "fzf", "zoxide", "eza", "bat"]
 install.fedora = ["fish", "script:https://starship.rs/install.sh", "fzf", "zoxide", "eza", "bat"]
+unsupported."debian@12" = "Debian 12 doesn't package Starship, and its fzf is too old for this profile."
+unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf is too old for this profile."
 
 ["shell.profile.nushell"]
 install.arch = ["nushell", "starship"]
@@ -284,23 +305,41 @@ install.any = ["ibus-hangul"]
 ["themes.theme.catppuccin"]
 install.any = []
 install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 
 ["themes.theme.nord"]
 install.any = []
 install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 
 ["themes.theme.dracula"]
 install.any = []
 install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 
 ["themes.theme.gruvbox"]
 install.any = []
 install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 
 ["themes.theme.tokyo-night"]
 install.any = []
 install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 
 ["themes.theme.rose-pine"]
 install.any = []
 install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
+install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
+install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]

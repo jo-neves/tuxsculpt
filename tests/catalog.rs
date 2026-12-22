@@ -252,6 +252,53 @@ fn a_release_can_have_its_own_packages() {
     assert!(on("26.04").contains(&Source::Package("rocm-opencl-icd".to_owned())));
 }
 
+#[test]
+fn a_release_can_lack_what_its_distro_has() {
+    let on = |path: &str, distro: DistroName, release: &str| {
+        let target = Target {
+            release: release.to_owned(),
+            ..target(distro)
+        };
+        Catalog::get().entry(path).unwrap().availability(&target)
+    };
+    for path in [
+        "desktop.display_manager.greetd",
+        "shell.profile.modern-zsh",
+        "shell.profile.fish-friendly",
+    ] {
+        for (distro, old, new) in [
+            (DistroName::Debian, "12", "13"),
+            (DistroName::Ubuntu, "24.04", "26.04"),
+        ] {
+            let refused = on(path, distro, old);
+            assert!(
+                matches!(refused, Availability::Unavailable(Some(_))),
+                "{path} on {distro} {old}: {refused:?}"
+            );
+            let offered = on(path, distro, new);
+            assert!(
+                matches!(offered, Availability::Available(_)),
+                "{path} on {distro} {new}"
+            );
+        }
+    }
+}
+
+#[test]
+fn window_managers_bring_what_their_configs_start() {
+    for distro in [DistroName::Debian, DistroName::Ubuntu, DistroName::Fedora] {
+        let sway = sources("desktop.environments.sway", distro);
+        for program in ["foot", "swaybg", "mate-polkit"] {
+            assert!(
+                sway.contains(&Source::Package(program.to_owned())),
+                "{program} on {distro}"
+            );
+        }
+    }
+    let river = sources("desktop.environments.river", DistroName::Fedora);
+    assert!(river.contains(&Source::Package("river-classic".to_owned())));
+}
+
 /// A key such as `ubuntu@24.04` that names no release would never be used. This finds typos.
 #[test]
 fn every_release_key_names_a_known_release() {

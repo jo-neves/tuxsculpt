@@ -19,12 +19,12 @@ bindkey '^[[1;5D' backward-word
 alias ls='eza --group-directories-first'
 alias ll='eza --long --group-directories-first --git'
 alias la='eza --long --all --group-directories-first --git'
-alias cat='bat --paging=never --style=plain'
+alias cat='{{bat}} --paging=never --style=plain'
 
 source <(fzf --zsh)
 eval "$(zoxide init zsh)"
 eval "$(starship init zsh)"
 
-source /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh
+source {{zsh_plugins}}/zsh-autosuggestions/zsh-autosuggestions.zsh
 # Has to be last.
-source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+source {{zsh_plugins}}/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
