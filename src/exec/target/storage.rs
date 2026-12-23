@@ -369,8 +369,18 @@ impl<'a> Storage<'a> {
         self.run("mkdir", ["--parents", "--", TARGET])?;
         self.run("mount", ["--", &device, TARGET])?;
         self.in_use.push(InUse::Mount);
-        for subvolume in &self.subvolumes {
-            let path = format!("{TARGET}/{}", subvolume.name);
+        let mut names: Vec<_> = self
+            .subvolumes
+            .iter()
+            .map(|subvolume| subvolume.name.trim_matches('/'))
+            .collect();
+        // Outer ones first, because a subvolume can't replace the folder of an inner one.
+        names.sort_unstable();
+        for name in names {
+            if let Some((folder, _)) = name.rsplit_once('/') {
+                self.run("mkdir", ["--parents", "--", &format!("{TARGET}/{folder}")])?;
+            }
+            let path = format!("{TARGET}/{name}");
             self.run("btrfs", ["subvolume", "create", "--", &path])?;
         }
         self.run("umount", ["--", TARGET])?;
@@ -449,14 +459,12 @@ impl<'a> Storage<'a> {
         let mut fstab = "# Written by tuxsculpt.\n".to_owned();
         for mount in self.mounts()? {
             let id = self.filesystem_id(&mount.device)?;
-            let (name, check) = match mount.filesystem {
-                Filesystem::Ext4 => ("ext4", if mount.path == "/" { 1 } else { 2 }),
-                Filesystem::Vfat => ("vfat", 2),
-                Filesystem::F2fs => ("f2fs", 0),
-                // These check themselves.
-                Filesystem::Btrfs => ("btrfs", 0),
-                Filesystem::Xfs => ("xfs", 0),
-                Filesystem::Zfs => ("zfs", 0),
+            let name = mount.filesystem.driver();
+            let check = match mount.filesystem {
+                Filesystem::Ext4 if mount.path == "/" => 1,
+                Filesystem::Ext4 | Filesystem::Vfat => 2,
+                // These check themselves, except F2FS, which isn't checked.
+                Filesystem::Btrfs | Filesystem::Xfs | Filesystem::Zfs | Filesystem::F2fs => 0,
             };
             let path = mount.path.replace(' ', "\\040");
             let _ = writeln!(fstab, "UUID={id} {path} {name} {} 0 {check}", mount.options);
@@ -479,15 +487,16 @@ impl<'a> Storage<'a> {
         Ok(fstab)
     }
 
-    /// Returns the new system's `/etc/crypttab`. Encrypted swap gets a new random key on each
-    /// start. The initramfs unlocks the rest.
+    /// Returns the partition ID of encrypted swap, which gets a new random key on each start.
+    pub(in crate::exec) fn encrypted_swap(&self) -> Option<&str> {
+        let id = self.layout.partitions.get(SWAP);
+        id.filter(|_| self.is_encrypted(SWAP)).map(String::as_str)
+    }
+
+    /// Returns the new system's `/etc/crypttab`, with its encrypted swap. The initramfs unlocks
+    /// the rest.
     pub(in crate::exec) fn crypttab(&self) -> String {
-        let id = self
-            .layout
-            .partitions
-            .get(SWAP)
-            .filter(|_| self.is_encrypted(SWAP));
-        id.map_or_default(|id| {
+        self.encrypted_swap().map_or_default(|id| {
             format!("{SWAP} PARTUUID={id} /dev/urandom swap,cipher=aes-xts-plain64,size=512\n")
         })
     }
@@ -886,6 +895,26 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("subvol=/@home ") && line.ends_with("/home"))
         );
+    }
+
+    #[test]
+    fn a_subvolume_inside_a_folder_or_another_subvolume_is_created_after_it() {
+        let runner = recorder();
+        let mut storage = storage(&runner);
+        storage.partitions[3].filesystem = Some(Filesystem::Btrfs);
+        storage.subvolumes = serde_json::from_value(json!([
+            { "name": "srv/data", "mount": "/srv" },
+            { "name": "@/logs", "mount": "/var/log" },
+            { "name": "@", "mount": "/" },
+        ]))
+        .unwrap();
+        storage.partition().unwrap();
+        storage.format().unwrap();
+        let lines = runner.lines();
+        let at = |end: &str| lines.iter().position(|line| line.ends_with(end)).unwrap();
+        let create = |name: &str| at(&format!("btrfs subvolume create -- {TARGET}/{name}"));
+        assert!(at(&format!("mkdir --parents -- {TARGET}/srv")) < create("srv/data"));
+        assert!(create("@") < create("@/logs"));
     }
 
     #[test]

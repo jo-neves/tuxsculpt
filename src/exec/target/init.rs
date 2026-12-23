@@ -14,8 +14,8 @@ pub(in crate::exec) trait InitBackend {
     fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure>;
 }
 
-/// Returns the backend of `init`. Inits other than systemd are refused before the first step, so
-/// the error here only guards that check.
+/// Returns the backend of `init`. The other inits are refused before the first step, so the error
+/// here only guards that check.
 pub(in crate::exec) fn backend(init: Init) -> Result<&'static dyn InitBackend, Failure> {
     match init {
         Init::Systemd => Ok(&Systemd),
@@ -23,7 +23,7 @@ pub(in crate::exec) fn backend(init: Init) -> Result<&'static dyn InitBackend, F
         // Another init changes the plan, so the install can't be continued with `--resume`.
         Init::Runit | Init::S6 | Init::Dinit => Err(Failure::in_config(
             "not_supported_yet",
-            "Only systemd can be installed so far.".to_owned(),
+            "Only systemd and OpenRC can be installed so far.".to_owned(),
         )),
     }
 }
@@ -67,12 +67,24 @@ pub(in crate::exec) struct Openrc;
 /// The runlevel of services that start once the system is up.
 const DEFAULT_RUNLEVEL: &str = "default";
 
-impl InitBackend for Openrc {
-    fn enable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
+impl Openrc {
+    /// Starts services in a runlevel other than the default one, such as those that the rest of the
+    /// system needs. Fails when one doesn't exist.
+    pub(super) fn enable_in(
+        chroot: Chroot,
+        runlevel: &str,
+        services: &[&str],
+    ) -> Result<(), Failure> {
         for service in services {
-            chroot.run("rc-update", ["add", service, DEFAULT_RUNLEVEL])?;
+            chroot.run("rc-update", ["add", service, runlevel])?;
         }
         Ok(())
+    }
+}
+
+impl InitBackend for Openrc {
+    fn enable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
+        Self::enable_in(chroot, DEFAULT_RUNLEVEL, services)
     }
 
     fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {

@@ -1,5 +1,6 @@
 //! Turns each step of a plan into work on the new system.
 
+pub(super) mod alpine;
 pub(super) mod apt;
 pub(super) mod boot;
 mod desktop;
@@ -32,7 +33,12 @@ use super::{
 };
 use crate::{
     catalog::{CATALOG_VERSION, Catalog},
-    config::{security::PrivilegeTool, storage::Filesystem, system::DistroName},
+    config::{
+        hardware::Network,
+        security::PrivilegeTool,
+        storage::{Filesystem, SwapKind},
+        system::{DistroName, Locale},
+    },
     plan::{Action, Manager, Plan, Step},
     resolve::Resolved,
 };
@@ -129,6 +135,9 @@ impl<'a> Installer<'a> {
                 }
                 _ if self.resolved.target.distro == DistroName::Fedora => {
                     fedora::install_packages(chroot, packages)
+                }
+                _ if self.resolved.target.distro == DistroName::Alpine => {
+                    alpine::install_packages(chroot, packages)
                 }
                 _ => system::install_packages(chroot, packages),
             },
@@ -227,9 +236,10 @@ impl<'a> Installer<'a> {
                 crypttab += &self.storage.root_crypttab()?;
                 apt::bootstrap(chroot, resolved, &fstab, &crypttab)
             }
-            DistroName::Arch | DistroName::Alpine => {
-                system::bootstrap(chroot, resolved, &fstab, &crypttab)
+            DistroName::Alpine => {
+                alpine::bootstrap(chroot, resolved, &fstab, self.storage.encrypted_swap())
             }
+            DistroName::Arch => system::bootstrap(chroot, resolved, &fstab, &crypttab),
         }
     }
 
@@ -237,28 +247,14 @@ impl<'a> Installer<'a> {
         let config = &self.resolved.config;
         let chroot = self.chroot;
         match section {
-            "locale" => config.locale.as_ref().map_or(Ok(()), |locale| {
-                if self.resolved.target.distro == DistroName::Fedora {
-                    fedora::configure_locale(chroot, self.resolved.init, locale)
-                } else if self.resolved.target.distro.uses_apt() {
-                    apt::configure_locale(
-                        chroot,
-                        self.resolved.target.distro,
-                        self.resolved.init,
-                        locale,
-                    )
-                } else {
-                    system::configure_locale(chroot, self.resolved.init, locale)
-                }
-            }),
-            "network" => config.network.as_ref().map_or(Ok(()), |network| {
-                let distro = self.resolved.target.distro;
-                if distro.uses_apt() {
-                    apt::configure_network(chroot, distro, self.resolved.init, network)
-                } else {
-                    system::configure_network(chroot, self.resolved.init, network)
-                }
-            }),
+            "locale" => config
+                .locale
+                .as_ref()
+                .map_or(Ok(()), |locale| self.configure_locale(locale)),
+            "network" => config
+                .network
+                .as_ref()
+                .map_or(Ok(()), |network| self.configure_network(network)),
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
                 system::configure_security(chroot, security, self.resolved.target.distro)
             }),
@@ -287,14 +283,43 @@ impl<'a> Installer<'a> {
             "disk.swap" => {
                 let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
                 let is_btrfs = self.resolved.filesystem == Filesystem::Btrfs;
-                swap.map_or(Ok(()), |swap| {
-                    system::configure_swap(chroot, swap, is_btrfs)
+                let is_alpine = self.resolved.target.distro == DistroName::Alpine;
+                swap.map_or(Ok(()), |swap| match swap.kind {
+                    Some(SwapKind::Zram) if is_alpine => alpine::configure_zram(chroot, swap),
+                    _ => system::configure_swap(chroot, swap, is_btrfs),
                 })
             }
             _ => Err(Failure::problem(
                 "not_supported_yet",
                 format!("\"{section}\" can't be set up yet."),
             )),
+        }
+    }
+
+    /// Sets the language, time zone, keyboard and clock, the way the distro does it.
+    fn configure_locale(&self, locale: &Locale) -> Result<(), Failure> {
+        let (chroot, init) = (self.chroot, self.resolved.init);
+        match self.resolved.target.distro {
+            DistroName::Arch => system::configure_locale(chroot, init, locale),
+            DistroName::Fedora => fedora::configure_locale(chroot, init, locale),
+            DistroName::Alpine => alpine::configure_locale(chroot, locale),
+            distro @ (DistroName::Debian | DistroName::Ubuntu) => {
+                apt::configure_locale(chroot, distro, init, locale)
+            }
+        }
+    }
+
+    /// Sets the computer's name and how it connects, the way the distro does it.
+    fn configure_network(&self, network: &Network) -> Result<(), Failure> {
+        let (chroot, init) = (self.chroot, self.resolved.init);
+        match self.resolved.target.distro {
+            DistroName::Arch | DistroName::Fedora => {
+                system::configure_network(chroot, init, network)
+            }
+            DistroName::Alpine => alpine::configure_network(chroot, network),
+            distro @ (DistroName::Debian | DistroName::Ubuntu) => {
+                apt::configure_network(chroot, distro, init, network)
+            }
         }
     }
 

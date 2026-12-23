@@ -132,6 +132,9 @@ install.any = ["fwupd"]
 pick_if = "You want to switch power modes from your desktop's menu."
 install.any = ["power-profiles-daemon"]
 services.any = ["power-profiles-daemon"]
+# D-Bus starts it there, and it has no service. No package turns D-Bus on.
+install.alpine = ["power-profiles-daemon", "dbus"]
+services.alpine = ["dbus"]
 
 ["hardware.power.tlp"]
 details = "Saves more battery with no interaction, with many settings in a text file."

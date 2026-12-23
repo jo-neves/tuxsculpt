@@ -107,6 +107,21 @@ pub enum Filesystem {
     Vfat,
 }
 
+impl Filesystem {
+    /// Returns the name of its kernel driver, which mounts use too.
+    #[must_use]
+    pub const fn driver(self) -> &'static str {
+        match self {
+            Self::Ext4 => "ext4",
+            Self::Btrfs => "btrfs",
+            Self::Xfs => "xfs",
+            Self::F2fs => "f2fs",
+            Self::Zfs => "zfs",
+            Self::Vfat => "vfat",
+        }
+    }
+}
+
 /// A btrfs subvolume.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -40,7 +40,7 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
             write_profile(home, profile, palette, resolved.target.distro)?;
             // The profile is of no use in another shell, but the user's own choice comes first.
             if account.login_shell.is_none() {
-                let path = shell_path(login_shell(profile));
+                let path = shell_path(login_shell(profile), resolved.target.distro);
                 chroot.run("usermod", ["--shell", path, "--", user])?;
             }
         }

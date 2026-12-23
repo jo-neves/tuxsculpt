@@ -2,7 +2,7 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd. It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, and Alpine servers with OpenRC. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
@@ -67,7 +67,7 @@ tuxsculpt catalog search editor --distro fedora --json
 
 ```json
 {
-  "extends": "fedora-kde",
+  "extends": "endeavouros-like",
   "disk": { "target": "/dev/disk/by-id/nvme-Example" },
   "users": { "accounts": [{ "name": "me", "admin": true, "password": { "secret": "my_password" } }] },
   "apps": { "catalog": ["neovim", "vscode"] }

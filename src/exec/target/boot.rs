@@ -37,14 +37,19 @@ pub(in crate::exec) fn install(
     if resolved.copies_kernels_to_esp() {
         return systemd_boot_with_kernel_install(chroot, resolved, startup);
     }
-    // The kernel package did this too, but ignored failures.
-    if resolved.target.distro.uses_apt() {
-        chroot.run("update-initramfs", ["-u", "-k", "all"])?;
-    } else if resolved.target.distro == DistroName::Fedora {
-        fedora_boot_entries(chroot)?;
-        return fedora_grub(chroot, resolved, startup);
-    } else {
-        chroot.run("mkinitcpio", ["--allpresets"])?;
+    // The kernel package did this too, but may have ignored failures.
+    match resolved.target.distro {
+        DistroName::Debian | DistroName::Ubuntu => {
+            chroot.run("update-initramfs", ["-u", "-k", "all"])?;
+        }
+        DistroName::Fedora => {
+            fedora_boot_entries(chroot)?;
+            return fedora_grub(chroot, resolved, startup);
+        }
+        DistroName::Alpine => alpine_initramfs(chroot)?,
+        DistroName::Arch => {
+            chroot.run("mkinitcpio", ["--allpresets"])?;
+        }
     }
     match resolved.loader {
         Bootloader::SystemdBoot => systemd_boot(chroot, resolved, startup),
@@ -53,19 +58,35 @@ pub(in crate::exec) fn install(
     }
 }
 
-/// Returns the kernel parameters that unlock the disk, and the ones from the config.
+/// Returns the kernel parameters that find and unlock the disk, and the ones from the config.
 fn parameters(resolved: &Resolved, startup: &Startup) -> Vec<String> {
-    // Debian's and Ubuntu's initramfs reads /etc/crypttab instead.
-    let unlock = startup
-        .luks_id
-        .filter(|_| !resolved.target.distro.uses_apt())
-        .map(|id| format!("rd.luks.name={id}=root"));
+    let find = match (resolved.target.distro, startup.luks_id) {
+        (DistroName::Alpine, id) => alpine_parameters(resolved, id),
+        // Debian's and Ubuntu's initramfs reads /etc/crypttab instead.
+        (DistroName::Debian | DistroName::Ubuntu, _) | (_, None) => Vec::new(),
+        (DistroName::Arch | DistroName::Fedora, Some(id)) => {
+            vec![format!("rd.luks.name={id}=root")]
+        }
+    };
     let boot = resolved.config.boot.as_ref();
     let chosen = boot.and_then(|boot| boot.kernel_parameters.clone());
-    unlock
-        .into_iter()
+    find.into_iter()
         .chain(chosen.into_iter().flatten())
         .collect()
+}
+
+/// Returns what Alpine's initramfs needs to know, because it only loads the drivers it's told to.
+fn alpine_parameters(resolved: &Resolved, luks_id: Option<&str>) -> Vec<String> {
+    let filesystem = resolved.filesystem.driver();
+    let mut parameters = vec![
+        format!("modules=sd-mod,usb-storage,nvme,{filesystem}"),
+        format!("rootfstype={filesystem}"),
+    ];
+    if let Some(id) = luks_id {
+        parameters.push(format!("cryptroot=UUID={id}"));
+        parameters.push("cryptdm=root".to_owned());
+    }
+    parameters
 }
 
 /// Returns everything the kernel's command line needs to start the new system.
@@ -91,6 +112,43 @@ fn no_kernel() -> Failure {
         "no_kernel",
         "No kernel was installed, so the new system couldn't start.".to_owned(),
     )
+}
+
+/// Builds the initramfs of each of Alpine's kernels.
+fn alpine_initramfs(chroot: Chroot) -> Result<(), Failure> {
+    let kernels = kernels_in_boot(chroot)?;
+    if kernels.is_empty() {
+        return Err(no_kernel());
+    }
+    for kernel in &kernels {
+        let release = format!("/usr/share/kernel/{kernel}/kernel.release");
+        let release = chroot.run("cat", ["--", &release])?;
+        let initramfs = format!("/boot/initramfs-{kernel}");
+        chroot.run("mkinitfs", ["-o", &initramfs, release.trim()])?;
+    }
+    Ok(())
+}
+
+/// Returns the names of the kernels in `/boot`, in order, such as `linux-lts` on Arch and `lts` on
+/// Alpine.
+fn kernels_in_boot(chroot: Chroot) -> Result<Vec<String>, Failure> {
+    let args = [
+        "/boot",
+        "-maxdepth",
+        "1",
+        "-name",
+        "vmlinuz-*",
+        "-printf",
+        "%f\\n",
+    ];
+    let listed = chroot.run("find", args)?;
+    let mut kernels: Vec<_> = listed
+        .lines()
+        .filter_map(|file| file.strip_prefix("vmlinuz-"))
+        .map(str::to_owned)
+        .collect();
+    kernels.sort_unstable();
+    Ok(kernels)
 }
 
 /// Builds each kernel's initramfs and boot menu entry with Fedora's own tool, which also runs
@@ -304,23 +362,7 @@ fn keep_fallback_updated(chroot: Chroot, distro: DistroName) -> Result<(), Failu
 fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
     bootctl_install(chroot, "/boot", startup)?;
 
-    let listed = chroot.run(
-        "find",
-        [
-            "/boot",
-            "-maxdepth",
-            "1",
-            "-name",
-            "vmlinuz-*",
-            "-printf",
-            "%f\\n",
-        ],
-    )?;
-    let mut kernels: Vec<_> = listed
-        .lines()
-        .filter_map(|file| file.strip_prefix("vmlinuz-"))
-        .collect();
-    kernels.sort_unstable();
+    let kernels = kernels_in_boot(chroot)?;
     let Some(default) = kernels.first() else {
         return Err(no_kernel());
     };
@@ -618,6 +660,54 @@ mod tests {
     fn fedora_without_a_kernel_is_a_problem() {
         let runner = Recorder::default();
         let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
+        assert!(install(Chroot { runner: &runner }, &resolved, &start()).is_err());
+    }
+
+    #[test]
+    fn alpine_builds_each_kernels_initramfs_and_unlocks_from_the_command_line() {
+        let runner = Recorder::default()
+            .answer("find /boot", "vmlinuz-lts\nvmlinuz-virt\n")
+            .answer("kernel/lts/kernel.release", "7.3.10-0-lts\n")
+            .answer("kernel/virt/kernel.release", "7.3.10-0-virt\n");
+        let resolved = resolved(&json!({
+            "distro": { "name": "alpine" },
+            "disk": { "filesystem": "btrfs" },
+            "boot": { "kernel_parameters": ["quiet"] },
+        }));
+        install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+        runner.find("mkinitfs -o /boot/initramfs-lts 7.3.10-0-lts");
+        runner.find("mkinitfs -o /boot/initramfs-virt 7.3.10-0-virt");
+        let settings = runner.find("/etc/default/grub");
+        assert!(settings.has_input(
+            "GRUB_CMDLINE_LINUX=\"modules=sd-mod,usb-storage,nvme,btrfs rootfstype=btrfs cryptroot=UUID=3333-4444 cryptdm=root quiet\"\n"
+        ));
+        assert!(settings.has_input("GRUB_DISTRIBUTOR=\"Alpine\"\n"));
+        runner.find("--bootloader-id=Alpine");
+        let lines = runner.lines().concat();
+        assert!(!lines.contains("mkinitcpio"), "{lines}");
+    }
+
+    #[test]
+    fn an_unencrypted_alpine_has_nothing_to_unlock() {
+        let runner = Recorder::default()
+            .answer("find /boot", "vmlinuz-lts\n")
+            .answer("kernel.release", "7.3.10-0-lts\n");
+        let resolved = resolved(&json!({ "distro": { "name": "alpine" } }));
+        let startup = Startup {
+            luks_id: None,
+            ..start()
+        };
+        install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
+        let settings = runner.find("/etc/default/grub");
+        assert!(settings.has_input(
+            "GRUB_CMDLINE_LINUX=\"modules=sd-mod,usb-storage,nvme,ext4 rootfstype=ext4\"\n"
+        ));
+    }
+
+    #[test]
+    fn alpine_without_a_kernel_is_a_problem() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({ "distro": { "name": "alpine" } }));
         assert!(install(Chroot { runner: &runner }, &resolved, &start()).is_err());
     }
 }

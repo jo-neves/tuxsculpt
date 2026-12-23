@@ -250,19 +250,20 @@ impl System {
     }
 }
 
-/// Where programs for administrators are. Some distros leave these out of a normal user's `PATH`.
-const ADMIN_FOLDERS: [&str; 3] = ["/usr/local/sbin", "/usr/sbin", "/sbin"];
+/// Folders with programs that `PATH` may not have. Some distros leave the ones for administrators
+/// out of a normal user's. Alpine's `/bin` isn't a link to `/usr/bin`, as on this computer.
+const MORE_FOLDERS: [&str; 4] = ["/usr/local/sbin", "/usr/sbin", "/sbin", "/bin"];
 
-/// Returns where to look for programs: the folders in `PATH`, and those for administrators.
+/// Returns where to look for programs: the folders in `PATH`, and those it may not have.
 pub(super) fn search_path() -> OsString {
-    with_admin_folders(&env::var_os("PATH").unwrap_or_default())
+    with_more_folders(&env::var_os("PATH").unwrap_or_default())
 }
 
-fn with_admin_folders(path: &OsStr) -> OsString {
+fn with_more_folders(path: &OsStr) -> OsString {
     let mut folders: Vec<_> = env::split_paths(path)
         .filter(|folder| !folder.as_os_str().is_empty())
         .collect();
-    for folder in ADMIN_FOLDERS.map(PathBuf::from) {
+    for folder in MORE_FOLDERS.map(PathBuf::from) {
         if !folders.contains(&folder) {
             folders.push(folder);
         }
@@ -502,14 +503,14 @@ mod tests {
     }
 
     #[test]
-    fn programs_for_administrators_are_found_without_them_in_path() {
+    fn programs_are_found_in_folders_that_path_lacks() {
         assert_eq!(
-            with_admin_folders(OsStr::new("/usr/bin:/usr/sbin")),
-            "/usr/bin:/usr/sbin:/usr/local/sbin:/sbin"
+            with_more_folders(OsStr::new("/usr/bin:/usr/sbin")),
+            "/usr/bin:/usr/sbin:/usr/local/sbin:/sbin:/bin"
         );
         assert_eq!(
-            with_admin_folders(OsStr::new("")),
-            "/usr/local/sbin:/usr/sbin:/sbin"
+            with_more_folders(OsStr::new("")),
+            "/usr/local/sbin:/usr/sbin:/sbin:/bin"
         );
     }
 }

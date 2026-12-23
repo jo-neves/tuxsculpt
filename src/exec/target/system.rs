@@ -298,7 +298,7 @@ pub(super) fn set_timezone(chroot: Chroot, timezone: &str) -> Result<(), Failure
         .map(|_| ())
 }
 
-/// Sets the desktop's keyboard layouts. Each of these files is for other desktops.
+/// Sets the keyboard layouts of the console and of desktops.
 pub(super) fn configure_keyboard(
     chroot: Chroot,
     locale: &Locale,
@@ -307,6 +307,11 @@ pub(super) fn configure_keyboard(
     let keymap = locale.console_keymap.as_deref().unwrap_or("us");
     let console = format!("KEYMAP={keymap}\nXKBLAYOUT={layouts}\n");
     chroot.write("/etc/vconsole.conf", "0644", console)?;
+    configure_desktop_keyboard(chroot, layouts)
+}
+
+/// Sets the keyboard layouts of desktops only, not the console's.
+pub(super) fn configure_desktop_keyboard(chroot: Chroot, layouts: &str) -> Result<(), Failure> {
     let x11 = format!(
         "# Written by tuxsculpt.\nSection \"InputClass\"\n    Identifier \"keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" \"{layouts}\"\nEndSection\n"
     );
@@ -380,6 +385,14 @@ pub(in crate::exec) fn configure_network(
     Ok(())
 }
 
+/// Lets programs look up the computer's own name, on distros without another way to.
+pub(super) fn write_hosts(chroot: Chroot, hostname: &str) -> Result<(), Failure> {
+    let hosts = format!(
+        "127.0.0.1 localhost\n127.0.1.1 {hostname}\n::1 localhost ip6-localhost ip6-loopback\n"
+    );
+    chroot.write("/etc/hosts", "0644", hosts)
+}
+
 pub(in crate::exec) fn configure_security(
     chroot: Chroot,
     security: &Security,
@@ -394,10 +407,10 @@ pub(in crate::exec) fn configure_security(
         )?;
     }
     if security.firewall == Some(Firewall::Nftables) {
-        let rules = if distro == DistroName::Fedora {
-            "/etc/sysconfig/nftables.conf"
-        } else {
-            "/etc/nftables.conf"
+        let rules = match distro {
+            DistroName::Fedora => "/etc/sysconfig/nftables.conf",
+            DistroName::Alpine => "/etc/nftables.nft",
+            DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => "/etc/nftables.conf",
         };
         chroot.write(rules, "0644", firewall_rules(ssh))?;
     }
@@ -421,7 +434,9 @@ fn ssh_settings(ssh: &SshServer) -> String {
     settings
 }
 
-/// Blocks every connection from outside, except to the SSH server.
+/// Blocks every connection from outside, except to the SSH server and to ports that containers
+/// publish. Docker's own rules can't let its traffic through, because a packet that any chain drops
+/// is dropped.
 fn firewall_rules(ssh: Option<&SshServer>) -> String {
     let ssh = ssh.map_or_default(|ssh| {
         let port = ssh.port.map_or(SSH_PORT, NonZeroU16::get);
@@ -441,7 +456,11 @@ fn firewall_rules(ssh: Option<&SshServer>) -> String {
          udp dport dhcpv6-client accept\n\
          {ssh}  }}\n  \
          chain forward {{\n    \
-         type filter hook forward priority filter; policy drop;\n  }}\n}}\n"
+         type filter hook forward priority filter; policy drop;\n    \
+         ct state established,related accept\n    \
+         iifname \"docker0\" accept\n    \
+         iifname \"br-*\" accept\n    \
+         ct status dnat accept\n  }}\n}}\n"
     )
 }
 
@@ -728,5 +747,28 @@ mod tests {
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
         configure_security(chroot(&runner), &security, DistroName::Fedora).unwrap();
         runner.find("/etc/sysconfig/nftables.conf");
+    }
+
+    #[test]
+    fn the_firewall_lets_containers_connect() {
+        let rules = firewall_rules(None);
+        let (_, forward) = rules.split_once("chain forward").unwrap();
+        for rule in [
+            "policy drop;\n",
+            "ct state established,related accept\n",
+            "iifname \"docker0\" accept\n",
+            "iifname \"br-*\" accept\n",
+            "ct status dnat accept\n",
+        ] {
+            assert!(forward.contains(rule), "{rule}: {rules}");
+        }
+    }
+
+    #[test]
+    fn alpine_reads_its_firewall_rules_elsewhere() {
+        let runner = Recorder::default();
+        let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Alpine).unwrap();
+        runner.find("/etc/nftables.nft");
     }
 }

@@ -27,7 +27,7 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         DistroName::Debian => configure_debian(chroot),
         DistroName::Ubuntu => configure_ubuntu(chroot),
         DistroName::Fedora => configure_fedora(chroot, resolved),
-        // Alpine is refused before the first step.
+        // Refused before the first step.
         DistroName::Alpine => Ok(()),
     }
 }

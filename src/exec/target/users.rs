@@ -38,7 +38,7 @@ pub(in crate::exec) fn create(
             .login_shell
             .or_else(|| distro.uses_apt().then_some(LoginShell::Bash));
         if let Some(shell) = shell {
-            args.extend(["--shell", shell_path(shell)]);
+            args.extend(["--shell", shell_path(shell, distro)]);
         }
         if let Some(full_name) = &account.full_name {
             args.extend(["--comment", full_name.as_str()]);
@@ -56,6 +56,10 @@ pub(in crate::exec) fn create(
         chroot
             .runner
             .run(&command.input(format!("{name}:{password}\n")))?;
+    } else if distro == DistroName::Alpine {
+        // Its SSH server doesn't use PAM, so it refuses the locked account that `useradd` creates,
+        // even with a key. No password matches "*", and it doesn't lock the account.
+        chroot.run("usermod", ["--password", "*", "--", name])?;
     }
     if is_admin {
         allow_admins(chroot, tool, admin_group(distro))?;
@@ -155,8 +159,11 @@ fn allow_admins(chroot: Chroot, tool: PrivilegeTool, group: &str) -> Result<(), 
     }
 }
 
-pub(super) fn shell_path(shell: LoginShell) -> &'static str {
+/// Returns where a shell is on `distro`, as in its `/etc/shells`.
+pub(super) fn shell_path(shell: LoginShell, distro: DistroName) -> &'static str {
     match shell {
+        LoginShell::Bash if distro == DistroName::Alpine => "/bin/bash",
+        LoginShell::Zsh if distro == DistroName::Alpine => "/bin/zsh",
         LoginShell::Bash => "/usr/bin/bash",
         LoginShell::Zsh => "/usr/bin/zsh",
         LoginShell::Fish => "/usr/bin/fish",
@@ -358,5 +365,37 @@ mod tests {
         };
         assert!(shell_of(json!({})).contains("--shell /usr/bin/bash"));
         assert!(shell_of(json!({ "login_shell": "zsh" })).contains("--shell /usr/bin/zsh"));
+    }
+
+    #[test]
+    fn alpine_users_without_a_password_can_sign_in_with_a_key() {
+        let created = |password, distro| {
+            let runner = Recorder::default().fail("id --user");
+            let user = account(&json!({ "ssh_keys": ["ssh-ed25519 AAAA ana"] }));
+            let chroot = Chroot { runner: &runner };
+            create(chroot, &user, PrivilegeTool::Sudo, password, distro).unwrap();
+            runner.lines().join("\n")
+        };
+        let unlock = "usermod --password * -- ana";
+        assert!(created(None, DistroName::Alpine).contains(unlock));
+        assert!(!created(Some(PASSWORD), DistroName::Alpine).contains(unlock));
+        // Their SSH servers use PAM, which lets a locked account sign in with a key.
+        assert!(!created(None, DistroName::Arch).contains(unlock));
+    }
+
+    #[test]
+    fn alpine_keeps_some_shells_in_another_folder() {
+        for (shell, path) in [
+            ("bash", "/bin/bash"),
+            ("zsh", "/bin/zsh"),
+            ("fish", "/usr/bin/fish"),
+            ("nushell", "/usr/bin/nu"),
+        ] {
+            let runner = Recorder::default().fail("id --user");
+            let chroot = Chroot { runner: &runner };
+            let user = account(&json!({ "login_shell": shell }));
+            create(chroot, &user, PrivilegeTool::Sudo, None, DistroName::Alpine).unwrap();
+            runner.find(&format!("useradd --create-home --shell {path} -- ana"));
+        }
     }
 }

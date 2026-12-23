@@ -1,6 +1,6 @@
 //! The programs an install runs, and how to get the missing ones.
 
-use std::{borrow::Cow, collections::BTreeSet, env, ffi::OsStr, fs};
+use std::{borrow::Cow, collections::BTreeSet, env, ffi::OsStr, fs, path::Path};
 
 use super::{
     Failure,
@@ -22,7 +22,7 @@ pub(super) struct Tool {
     /// Its name, or its full path when it's a file other than a program.
     pub(super) program: Cow<'static, str>,
     arch: &'static str,
-    /// Debian and Ubuntu.
+    /// Debian and Ubuntu. Empty when they have no package for it.
     debian: &'static str,
     fedora: &'static str,
     alpine: &'static str,
@@ -74,6 +74,7 @@ const UBUNTU_KEYS: Tool = tool(
         "ubuntu-keyring",
     ],
 );
+const APK: Tool = tool("apk", ["apk-tools", "", "apk-tools", "apk-tools"]);
 const DNF: Tool = tool("dnf5", ["dnf5"; 4]);
 /// The package with Fedora's keys. Each release has its own, so the file is named in [`fedora_keys`].
 const FEDORA_KEYS: Tool = tool("", ["distribution-gpg-keys"; 4]);
@@ -112,7 +113,8 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
         DistroName::Debian => tools.extend([DEBOOTSTRAP, DEBIAN_KEYS]),
         DistroName::Ubuntu => tools.extend([DEBOOTSTRAP, UBUNTU_KEYS]),
         DistroName::Fedora => tools.extend([DNF, fedora_keys(&resolved.target.release)]),
-        DistroName::Arch | DistroName::Alpine => tools.push(PACSTRAP),
+        DistroName::Alpine => tools.push(APK),
+        DistroName::Arch => tools.push(PACSTRAP),
     }
     match resolved.filesystem {
         Filesystem::Btrfs => tools.extend(BTRFS),
@@ -183,13 +185,23 @@ pub(super) enum HostManager {
 }
 
 impl HostManager {
-    /// Finds it in the folders of `path`.
-    pub(super) fn find(path: &OsStr) -> Option<Self> {
-        // pacman is last, because other distros package it to install Arch.
+    /// Finds it in the folders of `path`, for the system in `root`.
+    pub(super) fn find(path: &OsStr, root: &Path) -> Option<Self> {
+        // Distros package each other's managers, so the system's own files come first.
+        let own = [
+            ("etc/alpine-release", Self::Apk),
+            ("etc/arch-release", Self::Pacman),
+            ("etc/fedora-release", Self::Dnf),
+            ("etc/debian_version", Self::Apt),
+        ]
+        .into_iter()
+        .find(|(file, _)| root.join(file).exists());
+        if let Some((_, manager)) = own {
+            return Some(manager);
+        }
         [
             ("apt-get", Self::Apt),
             ("dnf", Self::Dnf),
-            ("apk", Self::Apk),
             ("pacman", Self::Pacman),
         ]
         .into_iter()
@@ -206,8 +218,14 @@ impl HostManager {
         }
     }
 
+    /// Returns the ones of `tools` that this system has no package for.
+    pub(super) fn unpackaged(self, tools: &[Tool]) -> Vec<Tool> {
+        let is_unpackaged = |tool: &&Tool| self.package(tool).is_empty();
+        tools.iter().filter(is_unpackaged).cloned().collect()
+    }
+
     /// Returns the command that installs the packages of `tools`.
-    pub(super) fn install_command(self, tools: &[Tool]) -> Cmd {
+    fn install_command(self, tools: &[Tool]) -> Cmd {
         let packages: BTreeSet<_> = tools.iter().map(|tool| self.package(tool)).collect();
         let (program, options): (_, &[&str]) = match self {
             Self::Pacman => (
@@ -219,6 +237,21 @@ impl HostManager {
             Self::Apk => ("apk", &["add", "--"]),
         };
         Cmd::new(program, options.iter().copied().chain(packages))
+    }
+
+    /// Tells the user how to install the packages of `tools`, on a live system or an installed one.
+    pub(super) fn install_advice(self, tools: &[Tool], is_live: bool) -> String {
+        if self != Self::Pacman || is_live {
+            return format!("Install them with \"{}\".", self.install_command(tools));
+        }
+        // Arch doesn't support partial upgrades: new packages can need newer libraries than the
+        // installed ones. Without "--noconfirm", the user can review the upgrade.
+        let packages: BTreeSet<_> = tools.iter().map(|tool| self.package(tool)).collect();
+        let options = ["--sync", "--refresh", "--sysupgrade", "--needed", "--"];
+        let command = Cmd::new("pacman", options.into_iter().chain(packages));
+        format!(
+            "Install them with \"{command}\". It also upgrades the whole system, because Arch doesn't support partial upgrades."
+        )
     }
 }
 
@@ -318,6 +351,22 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_arch_is_upgraded_with_its_new_tools() {
+        let tools = needed(&json!({}));
+        let installed = HostManager::Pacman.install_advice(&tools, false);
+        assert!(
+            installed.contains("\"pacman --sync --refresh --sysupgrade --needed -- ")
+                && installed.contains("upgrades the whole system"),
+            "{installed}"
+        );
+        // A live system has no room for an upgrade, and loses it on restart.
+        let live = HostManager::Pacman.install_advice(&tools, true);
+        assert!(!live.contains("--sysupgrade"), "{live}");
+        let fedora = HostManager::Dnf.install_advice(&tools, false);
+        assert!(fedora.contains("\"dnf install "), "{fedora}");
+    }
+
+    #[test]
     fn debian_and_ubuntu_are_bootstrapped_with_their_own_keys() {
         for (distro, keyring) in [("debian", "debian-archive"), ("ubuntu", "ubuntu-archive")] {
             let needed = names(&needed(&json!({ "distro": { "name": distro } })));
@@ -368,5 +417,57 @@ mod tests {
         let backports =
             json!({ "distro": { "name": "debian" }, "kernel": { "source": "backports" } });
         assert!(!names(&needed(&backports)).iter().any(|name| name == "gpg"));
+    }
+
+    #[test]
+    fn alpine_is_bootstrapped_with_apk() {
+        let needed = names(&needed(&json!({ "distro": { "name": "alpine" } })));
+        assert!(needed.iter().any(|name| name == "apk"), "{needed:?}");
+        assert!(!needed.iter().any(|name| name == "pacstrap"), "{needed:?}");
+    }
+
+    #[test]
+    fn debian_has_no_package_for_apk() {
+        let tools = needed(&json!({ "distro": { "name": "alpine" } }));
+        assert_eq!(names(&HostManager::Apt.unpackaged(&tools)), ["apk"]);
+        for manager in [HostManager::Pacman, HostManager::Dnf, HostManager::Apk] {
+            assert_eq!(names(&manager.unpackaged(&tools)), [""; 0], "{manager:?}");
+        }
+    }
+
+    #[test]
+    fn a_system_with_a_foreign_package_manager_keeps_its_own() {
+        // Installing Alpine from Arch installs `apk` there, and the other way around.
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("apk"), "").unwrap();
+        std::fs::write(bin.join("pacman"), "").unwrap();
+        let found = || HostManager::find(bin.as_os_str(), root.path());
+        assert_eq!(found(), Some(HostManager::Pacman));
+        std::fs::create_dir(root.path().join("etc")).unwrap();
+        std::fs::write(root.path().join("etc/alpine-release"), "3.25.1\n").unwrap();
+        assert_eq!(found(), Some(HostManager::Apk));
+    }
+
+    #[test]
+    fn a_system_with_apt_installed_keeps_its_own_manager() {
+        for (file, expected) in [
+            ("arch-release", HostManager::Pacman),
+            ("fedora-release", HostManager::Dnf),
+            ("debian_version", HostManager::Apt),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            for folder in ["bin", "etc"] {
+                std::fs::create_dir(root.path().join(folder)).unwrap();
+            }
+            let bin = root.path().join("bin");
+            for program in ["apt-get", "dnf", "pacman"] {
+                std::fs::write(bin.join(program), "").unwrap();
+            }
+            std::fs::write(root.path().join("etc").join(file), "").unwrap();
+            let found = HostManager::find(bin.as_os_str(), root.path());
+            assert_eq!(found, Some(expected), "{file}");
+        }
     }
 }

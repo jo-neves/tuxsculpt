@@ -82,14 +82,34 @@ const ARCH_ONLY: [&str; 2] = [
     "package_management.parallel_downloads",
 ];
 
+/// The fields of [`SUPPORTED`] that don't work on Alpine yet.
+const NOT_ON_ALPINE: [&str; 10] = [
+    "graphics",
+    "audio",
+    "desktop",
+    "shell",
+    "fonts",
+    "themes",
+    "dotfiles",
+    "package_management.flatpak",
+    "package_management.flathub",
+    "services.cloud_init",
+];
+
+/// Returns whether everything inside a field can be installed on `distro`.
+fn is_supported_field(path: &str, distro: DistroName) -> bool {
+    SUPPORTED.contains(&path)
+        && (distro == DistroName::Arch || !ARCH_ONLY.contains(&path))
+        && (distro != DistroName::Alpine || !NOT_ON_ALPINE.contains(&path))
+}
+
 /// Returns a problem for everything in the config that can't be installed yet. `today` is the day
 /// of the plan.
 pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<Diagnostic> {
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     let json = serde_json::to_value(&resolved.config).expect("a config converts to JSON");
     let mut fields = Vec::new();
-    let is_arch = resolved.target.distro == DistroName::Arch;
-    unsupported_fields(&json, "", is_arch, &mut fields);
+    unsupported_fields(&json, "", resolved.target.distro, &mut fields);
     let mut problems: Vec<_> = fields
         .iter()
         .map(|path| not_yet(path, &format!("\"{path}\" can't be installed yet.")))
@@ -122,15 +142,15 @@ fn not_yet(path: &str, message: &str) -> Diagnostic {
 
 /// Collects the fields that are set and not in [`SUPPORTED`]. Turning something off is always
 /// supported.
-fn unsupported_fields(value: &Value, path: &str, is_arch: bool, found: &mut Vec<String>) {
-    if SUPPORTED.contains(&path) && (is_arch || !ARCH_ONLY.contains(&path)) {
+fn unsupported_fields(value: &Value, path: &str, distro: DistroName, found: &mut Vec<String>) {
+    if is_supported_field(path, distro) {
         return;
     }
     match value {
         Value::Object(fields) => {
             for (name, field) in fields {
                 let path = format!("{path}.{name}");
-                unsupported_fields(field, path.trim_start_matches('.'), is_arch, found);
+                unsupported_fields(field, path.trim_start_matches('.'), distro, found);
             }
         }
         Value::Null | Value::Bool(false) => {}
@@ -178,16 +198,17 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .locale
         .as_ref()
         .and_then(|locale| locale.console_keymap.as_ref());
+    let is_alpine = resolved.target.distro == DistroName::Alpine;
     let checks = [
         (
-            resolved.target.distro != DistroName::Alpine,
-            "distro.name",
-            "Alpine can't be installed yet.",
+            resolved.init == supported_init(resolved.target.distro),
+            "init",
+            "Only systemd can be installed so far, and OpenRC on Alpine.",
         ),
         (
-            resolved.init == Init::Systemd,
-            "init",
-            "Only systemd can be installed so far.",
+            !is_alpine || !has_new_hash(resolved),
+            "users.accounts.password_hash",
+            "Alpine can't check this type of password hash, so nobody could sign in with it. Create one with \"openssl passwd -6\".",
         ),
         (
             matches!(scheme, None | Some(DiskScheme::Auto)),
@@ -257,6 +278,31 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
+}
+
+/// Returns the only init system that can be installed on `distro` so far.
+fn supported_init(distro: DistroName) -> Init {
+    if distro == DistroName::Alpine {
+        Init::Openrc
+    } else {
+        Init::Systemd
+    }
+}
+
+/// Returns whether a user has a password hash that musl can't check, because it only knows the
+/// older types.
+fn has_new_hash(resolved: &Resolved) -> bool {
+    let users = resolved.config.users.as_ref();
+    let accounts = users.and_then(|users| users.accounts.as_ref());
+    accounts
+        .into_iter()
+        .flatten()
+        .filter_map(|account| account.password_hash.as_ref())
+        .any(|hash| {
+            ["$y$", "$gy$", "$7$"]
+                .iter()
+                .any(|kind| hash.as_str().starts_with(kind))
+        })
 }
 
 /// Finds text that would mean something else in the file or command it ends up in.
@@ -343,9 +389,11 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
 /// Returns whether `apply` can run a step on `distro` so far.
 fn is_supported(action: &Action, distro: DistroName) -> bool {
     match action {
-        Action::InstallPackages { manager, .. } => {
-            matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
-        }
+        Action::InstallPackages { manager, .. } => match manager {
+            Manager::Native | Manager::Aur => true,
+            Manager::Flatpak => distro != DistroName::Alpine,
+            _ => false,
+        },
         // Each repo is added with its own distro's tools, and a config may allow any of them.
         Action::AddRepo { repo, .. } => {
             let from_sources = Catalog::get()
@@ -367,8 +415,11 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
                         | (DistroName::Fedora, "rpmfusion")
                 )
         }
-        // It needs its own installer.
-        Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
+        // LunarVim needs its own installer. On Alpine, nothing can run as the user yet: `runuser`
+        // isn't installed, and `/bin` isn't in the user's `PATH`.
+        Action::CloneRepository { url } => {
+            distro != DistroName::Alpine && !url.ends_with("/LunarVim")
+        }
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
@@ -455,8 +506,8 @@ mod tests {
     fn anything_else_is_refused_by_its_field() {
         for (changes, path) in [
             (
-                json!({ "distro": { "name": "alpine" }, "init": "openrc" }),
-                "distro.name",
+                json!({ "distro": { "name": "debian" }, "init": "openrc" }),
+                "init",
             ),
             (json!({ "disk": { "lvm": true } }), "disk.lvm"),
             (
@@ -916,6 +967,91 @@ mod tests {
                 found.iter().any(|found| found.starts_with(path)),
                 "{path}: {found:?}"
             );
+        }
+    }
+
+    /// Returns the refused fields of an Alpine config with `changes`.
+    fn on_alpine(changes: Value) -> Vec<String> {
+        let mut changes = changes;
+        changes["distro"] = json!({ "name": "alpine" });
+        paths(&changes)
+    }
+
+    #[test]
+    fn an_alpine_server_is_supported() {
+        for swap in ["file", "zram", "partition"] {
+            let server = json!({
+                "disk": { "filesystem": "btrfs", "swap": { "type": swap } },
+                "encryption": { "luks": true, "passphrase": { "secret": "disk" } },
+                "locale": { "language": "en_US", "timezone": "UTC", "console_keymap": "pt", "keyboard_layouts": ["pt"], "ntp": true },
+                "network": { "hostname": "web-1", "manager": "networkmanager", "dns": ["9.9.9.9"] },
+                "security": { "firewall": "nftables", "ssh": { "enable": true, "port": 2222 } },
+                "users": { "privilege_tool": "doas" },
+                "apps": { "catalog": ["neovim", "docker"], "custom": { "apk": ["htop"] } },
+            });
+            assert_eq!(on_alpine(server), [""; 0], "{swap}");
+        }
+    }
+
+    #[test]
+    fn what_alpine_cannot_install_yet_is_refused() {
+        for (changes, path) in [
+            (json!({ "init": "runit" }), "init"),
+            (json!({ "init": "s6" }), "init"),
+            (
+                json!({ "desktop": { "environments": ["xfce"] } }),
+                "desktop",
+            ),
+            (
+                json!({ "graphics": { "video_acceleration": true } }),
+                "graphics",
+            ),
+            (json!({ "audio": { "server": "pipewire" } }), "audio"),
+            (json!({ "shell": { "profile": "minimal" } }), "shell"),
+            (json!({ "fonts": { "families": ["noto"] } }), "fonts"),
+            (json!({ "themes": { "theme": "nord" } }), "themes"),
+            (
+                json!({ "dotfiles": { "repo": "https://example.com/dots", "user": "ana" } }),
+                "dotfiles",
+            ),
+            (
+                json!({ "package_management": { "flathub": true } }),
+                "package_management.flathub",
+            ),
+            (
+                json!({ "services": { "cloud_init": true } }),
+                "services.cloud_init",
+            ),
+        ] {
+            let found = on_alpine(changes);
+            assert!(
+                found.iter().any(|found| found.starts_with(path)),
+                "{path}: {found:?}"
+            );
+        }
+        // Its steps have no field of their own.
+        let flatpak = json!({ "apps": { "custom": { "flatpak": ["org.example.App"] } } });
+        assert_ne!(on_alpine(flatpak), [""; 0]);
+        let neovim_setup = json!({ "apps": { "catalog": ["neovim", "lazyvim"] } });
+        assert_ne!(on_alpine(neovim_setup), [""; 0]);
+    }
+
+    #[test]
+    fn a_password_hash_that_alpine_cannot_check_is_refused() {
+        let with = |hash: &str| {
+            json!({ "users": { "accounts": [
+                { "name": "ana", "admin": true, "password_hash": hash, "password": null },
+            ] } })
+        };
+        let text = "abcdefgh$0123456789012345678901234567890";
+        for kind in ["y", "gy", "7"] {
+            let changes = with(&format!("${kind}${text}"));
+            assert_eq!(on_alpine(changes.clone()), ["users.accounts.password_hash"]);
+            // The other distros' C library can.
+            assert_eq!(paths(&changes), [""; 0], "{kind}");
+        }
+        for kind in ["6", "5", "2b"] {
+            assert_eq!(on_alpine(with(&format!("${kind}${text}"))), [""; 0]);
         }
     }
 }

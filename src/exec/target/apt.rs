@@ -241,11 +241,7 @@ pub(super) fn configure_network(
 ) -> Result<(), Failure> {
     system::configure_network(chroot, init, network)?;
     if let Some(hostname) = &network.hostname {
-        let hosts = format!(
-            "127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost ip6-localhost ip6-loopback\n",
-            hostname.as_str()
-        );
-        chroot.write("/etc/hosts", "0644", hosts)?;
+        system::write_hosts(chroot, hostname.as_str())?;
     }
     if distro == DistroName::Ubuntu && network.manager == Some(NetworkManager::Networkmanager) {
         chroot.write(UBUNTU_UNMANAGED, "0644", "")?;

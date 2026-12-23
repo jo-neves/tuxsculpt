@@ -5,8 +5,8 @@ use std::{fs, path::Path, time::Duration};
 use super::{
     Failure,
     command::{self, Runner},
-    target::apt,
     target::storage::{TARGET, VOLUME_PREFIX, partial_image},
+    target::{alpine, apt},
     tools::{self, HostManager},
 };
 use crate::{
@@ -65,7 +65,7 @@ fn missing_tools(
     if missing.is_empty() {
         return Ok(None);
     }
-    let manager = HostManager::find(&path);
+    let manager = HostManager::find(&path, Path::new("/"));
     let names: Vec<_> = missing.iter().map(|tool| tool.program.as_ref()).collect();
     let problem = |fix: String| {
         let message = format!("These programs are missing: {}.", names.join(", "));
@@ -74,16 +74,27 @@ fn missing_tools(
     let Some(manager) = manager else {
         return Ok(problem("Install them, then try again.".to_owned()));
     };
-    if !install {
+    let unpackaged = manager.unpackaged(&missing);
+    if !unpackaged.is_empty() {
+        let names: Vec<_> = unpackaged
+            .iter()
+            .map(|tool| tool.program.as_ref())
+            .collect();
         return Ok(problem(format!(
-            "Install them with \"{}\". On a live system, \"--auto-install-tools\" does this for you.",
-            manager.install_command(&missing)
+            "This system has no package for {}. Start a live system that does, such as Arch or Fedora, then try again.",
+            names.join(", ")
         )));
     }
-    if !tools::is_live_system() {
+    let is_live = tools::is_live_system();
+    let advice = manager.install_advice(&missing, is_live);
+    if !install {
         return Ok(problem(format!(
-            "\"--auto-install-tools\" only works on a live system, because it would change this one. Install them with \"{}\".",
-            manager.install_command(&missing)
+            "{advice} On a live system, \"--auto-install-tools\" does this for you."
+        )));
+    }
+    if !is_live {
+        return Ok(problem(format!(
+            "\"--auto-install-tools\" only works on a live system, because it would change this one. {advice}"
         )));
     }
     tools::install(runner, manager, &missing)?;
@@ -103,12 +114,11 @@ fn network(runner: &dyn Runner, resolved: &Resolved) -> Result<Option<Diagnostic
     let mirror = mirrors.and_then(|mirrors| mirrors.first()).map_or_else(
         || {
             let distro = resolved.target.distro;
-            if distro == DistroName::Fedora {
-                "https://mirrors.fedoraproject.org/"
-            } else if distro.uses_apt() {
-                apt::default_mirror(distro)
-            } else {
-                ARCH_MIRROR
+            match distro {
+                DistroName::Fedora => "https://mirrors.fedoraproject.org/",
+                DistroName::Debian | DistroName::Ubuntu => apt::default_mirror(distro),
+                DistroName::Alpine => alpine::DEFAULT_MIRROR,
+                DistroName::Arch => ARCH_MIRROR,
             }
         },
         |mirror| mirror.as_str(),

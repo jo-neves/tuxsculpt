@@ -482,3 +482,13 @@ fn every_x86_level_in_a_package_name_is_filled_in() {
         }
     }
 }
+
+#[test]
+fn a_service_that_alpine_does_not_have_is_not_turned_on() {
+    let entry = Catalog::get()
+        .entry("hardware.power.power-profiles-daemon")
+        .unwrap();
+    // D-Bus starts it there, and turning on a missing service would stop the install.
+    assert_eq!(entry.services(DistroName::Alpine), ["dbus"]);
+    assert_eq!(entry.services(DistroName::Arch), ["power-profiles-daemon"]);
+}
