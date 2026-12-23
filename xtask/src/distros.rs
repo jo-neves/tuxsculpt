@@ -21,6 +21,8 @@ const HOSTNAME: &str = "planted-host";
 const PASSPHRASE: &str = "planted-passphrase-2";
 const DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MEMORY: &str = "4G";
+/// The disk that images are built on.
+const IMAGES: &str = "distro-images";
 
 /// A system to install and start.
 struct System {
@@ -30,7 +32,8 @@ struct System {
     encrypted: bool,
     filesystem: &'static str,
     swap: &'static str,
-    network: &'static str,
+    /// Without one, Alpine's own scripts connect.
+    network: Option<&'static str>,
     loader: &'static str,
     /// Apps from their vendors' repos.
     apps: &'static [&'static str],
@@ -38,9 +41,11 @@ struct System {
     kernel: Option<(&'static str, Option<&'static str>)>,
     /// What shows that the system started that kernel: a part of its version.
     kernel_mark: &'static str,
+    /// Builds a disk image, and starts a computer from a copy of it.
+    is_image: bool,
 }
 
-const SYSTEMS: [System; 9] = [
+const SYSTEMS: [System; 12] = [
     System {
         name: "debian",
         distro: "debian",
@@ -48,11 +53,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: false,
         filesystem: "ext4",
         swap: "file",
-        network: "networkmanager",
+        network: Some("networkmanager"),
         loader: "grub",
         apps: &[],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "debian-luks",
@@ -61,11 +67,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: true,
         filesystem: "btrfs",
         swap: "zram",
-        network: "systemd-networkd",
+        network: Some("systemd-networkd"),
         loader: "grub",
         apps: &[],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "ubuntu",
@@ -74,11 +81,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: false,
         filesystem: "ext4",
         swap: "file",
-        network: "networkmanager",
+        network: Some("networkmanager"),
         loader: "grub",
         apps: &[],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "ubuntu-luks",
@@ -87,11 +95,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: true,
         filesystem: "ext4",
         swap: "zram",
-        network: "systemd-networkd",
+        network: Some("systemd-networkd"),
         loader: "grub",
         apps: &[],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "fedora",
@@ -100,11 +109,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: false,
         filesystem: "ext4",
         swap: "file",
-        network: "networkmanager",
+        network: Some("networkmanager"),
         loader: "grub",
         apps: &[],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "fedora-luks",
@@ -113,11 +123,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: true,
         filesystem: "btrfs",
         swap: "zram",
-        network: "systemd-networkd",
+        network: Some("systemd-networkd"),
         loader: "grub",
         apps: &[],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "debian-systemd-boot",
@@ -126,11 +137,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: true,
         filesystem: "btrfs",
         swap: "zram",
-        network: "systemd-networkd",
+        network: Some("systemd-networkd"),
         loader: "systemd-boot",
         apps: &["docker", "vscode"],
         kernel: Some(("backports", None)),
         kernel_mark: "bpo",
+        is_image: false,
     },
     System {
         name: "ubuntu-systemd-boot",
@@ -139,11 +151,12 @@ const SYSTEMS: [System; 9] = [
         encrypted: false,
         filesystem: "ext4",
         swap: "file",
-        network: "networkmanager",
+        network: Some("networkmanager"),
         loader: "systemd-boot",
         apps: &["chrome", "signal", "1password"],
         kernel: None,
         kernel_mark: "",
+        is_image: false,
     },
     System {
         name: "fedora-systemd-boot",
@@ -152,18 +165,67 @@ const SYSTEMS: [System; 9] = [
         encrypted: true,
         filesystem: "btrfs",
         swap: "zram",
-        network: "networkmanager",
+        network: Some("networkmanager"),
         loader: "systemd-boot",
         apps: &["docker", "brave", "vscode"],
         kernel: Some(("kernel-vanilla", Some("kernel-vanilla"))),
         kernel_mark: "vanilla",
+        is_image: false,
+    },
+    System {
+        name: "alpine",
+        distro: "alpine",
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "zram",
+        network: Some("networkmanager"),
+        loader: "grub",
+        apps: &["docker"],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+    },
+    System {
+        name: "alpine-luks",
+        distro: "alpine",
+        firmware: Firmware::Bios,
+        encrypted: true,
+        filesystem: "btrfs",
+        swap: "partition",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+    },
+    System {
+        name: "alpine-image",
+        distro: "alpine",
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: true,
     },
 ];
+
+impl System {
+    fn is_alpine(&self) -> bool {
+        self.distro == "alpine"
+    }
+}
 
 fn config(system: &System) -> Value {
     let encryption = system
         .encrypted
-        .then(|| json!({ "luks": true, "passphrase": { "secret": "e2e_disk" } }));
+        .then(|| json!({ "luks": true, "encrypted_swap": system.swap == "partition", "passphrase": { "secret": "e2e_disk" } }));
     let firmware = match system.firmware {
         Firmware::Bios => "bios",
         Firmware::Uefi => "uefi",
@@ -177,12 +239,26 @@ fn config(system: &System) -> Value {
         .kernel
         .and_then(|(_, repo)| repo)
         .map(|repo| json!({ "third_party_repos": [repo] }));
+    let target = if system.is_image {
+        "image".to_owned()
+    } else {
+        format!("/dev/disk/by-id/virtio-{}", system.name)
+    };
+    let image = system
+        .is_image
+        .then(|| json!({ "path": image(system), "format": "raw", "size": "14G" }));
+    // The virtual card gets Mesa. Alpine's drivers can't be installed yet.
+    let graphics = (!system.is_alpine()).then(|| json!({ "video_acceleration": true }));
+    // Alpine's own shell doesn't tell the console when it's ready. Its keymaps have other names.
+    let shell = system.is_alpine().then_some("bash");
+    let keymap = system.is_alpine().then_some("pt");
     json!({
         "distro": { "name": system.distro },
         "kernel": kernel,
         "package_management": repos,
         "disk": {
-            "target": format!("/dev/disk/by-id/virtio-{}", system.name),
+            "target": target,
+            "image": image,
             "filesystem": system.filesystem,
             "swap": { "type": system.swap },
         },
@@ -193,15 +269,15 @@ fn config(system: &System) -> Value {
             "timeout_seconds": 1,
             "kernel_parameters": ["console=tty0", "console=ttyS0"],
         },
-        "locale": { "language": "en_US", "timezone": "Europe/Lisbon", "keyboard_layouts": ["pt", "us"], "ntp": true },
+        "locale": { "language": "en_US", "timezone": "Europe/Lisbon", "console_keymap": keymap, "keyboard_layouts": ["pt", "us"], "ntp": true },
         "network": { "hostname": HOSTNAME, "manager": system.network },
         "users": { "accounts": [{
             "name": USER,
             "admin": true,
             "password": { "secret": "e2e_user" },
+            "login_shell": shell,
         }] },
-        // The virtual card gets Mesa.
-        "graphics": { "video_acceleration": true },
+        "graphics": graphics,
         "apps": { "catalog": apps },
         "security": { "firewall": "nftables", "ssh": { "enable": true, "root_login": false } },
     })
@@ -217,6 +293,11 @@ fn chosen(names: &[&str]) -> Result<Vec<&'static System>, String> {
         .iter()
         .filter(|system| names.is_empty() || names.contains(&system.name))
         .collect())
+}
+
+/// Returns where the live system builds an image.
+fn image(system: &System) -> String {
+    format!("/root/{IMAGES}/{}.raw", system.name)
 }
 
 fn disk(root: &Path, name: &str) -> PathBuf {
@@ -239,6 +320,11 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         disks.push(disk(&root, system.name));
         new_disk(&disk(&root, system.name), DISK_BYTES)?;
     }
+    let builds_images = systems.iter().any(|system| system.is_image);
+    if builds_images {
+        disks.push(disk(&root, IMAGES));
+        new_disk(&disk(&root, IMAGES), DISK_BYTES)?;
+    }
     let setup = Setup {
         name: LIVE,
         firmware: Firmware::Uefi,
@@ -255,6 +341,12 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
     prepare(&mut live)?;
     // The debug build takes much of the live system's space in memory, and tools need some too.
     live.run("mount -o remount,size=2G /run/archiso/cowspace")?;
+    if builds_images {
+        live.run(&format!(
+            "mkfs.ext4 -q /dev/disk/by-id/virtio-{IMAGES} && mkdir {IMAGES} && \
+             mount /dev/disk/by-id/virtio-{IMAGES} {IMAGES}"
+        ))?;
+    }
     for system in &systems {
         let name = system.name;
         step(&format!("Installing: {name}"));
@@ -271,6 +363,15 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         result?;
         is_unmounted(&mut live)?;
         live.run(&format!("test -d {SHARED}"))?;
+        if system.is_image {
+            let image = image(system);
+            live.run(&format!(
+                "dd if={image} of=/dev/disk/by-id/virtio-{name} bs=4M conv=sparse status=none && rm {image}"
+            ))?;
+        }
+    }
+    if builds_images {
+        live.run(&format!("umount {IMAGES}"))?;
     }
     live.power_off()?;
     check(names)
@@ -331,8 +432,13 @@ fn signs_in(
 fn starts(root: &Path, system: &System) -> Result<(), String> {
     let name = system.name;
     step(&format!("Checking the installed system: {name}"));
-    let computer = (system.firmware == Firmware::Uefi).then_some(LIVE);
+    // An image is for other computers, so their firmware doesn't know it.
+    let computer = (system.firmware == Firmware::Uefi && !system.is_image).then_some(LIVE);
     let mut vm = signs_in(root, system, "start", computer)?;
+    if system.is_alpine() {
+        alpine_works(&mut vm, system)?;
+        return vm.power_off();
+    }
     let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
     contains(&state, "running")?;
     let (keyboard, ssh, updates) = if system.distro == "fedora" {
@@ -354,7 +460,7 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
         &format!("systemctl is-active {ssh}"),
         &format!(
             "systemctl is-active {}",
-            if system.network == "networkmanager" {
+            if system.network == Some("networkmanager") {
                 "NetworkManager"
             } else {
                 "systemd-networkd"
@@ -405,6 +511,48 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     vm.power_off()
 }
 
+/// Checks an installed Alpine, which has other tools than the systems with systemd.
+fn alpine_works(vm: &mut Vm, system: &System) -> Result<(), String> {
+    // Signing in is only possible once every service was started.
+    vm.run("for level in sysinit boot default; do rc-status $level; done > services.txt; cat services.txt; ! grep -E 'stopped|crashed|inactive' services.txt")?;
+    let network = system.network.unwrap_or("networking");
+    let swap = match system.swap {
+        "zram" => "zram0",
+        "partition" => "dm-",
+        _ => "/swapfile",
+    };
+    for check in [
+        ". /etc/os-release && test \"$ID\" = alpine",
+        &format!("test \"$(hostname)\" = {HOSTNAME} && getent hosts {HOSTNAME}"),
+        "test \"$(readlink /etc/localtime)\" = /usr/share/zoneinfo/Europe/Lisbon",
+        "test \"$LANG\" = en_US.UTF-8",
+        "grep -q '\"pt,us\"' /etc/X11/xorg.conf.d/00-keyboard.conf",
+        "rc-service loadkmap status",
+        "nvim --version",
+        "rc-service sshd status",
+        "rc-service chronyd status",
+        &format!("rc-service {network} status"),
+        &format!("grep {swap} /proc/swaps"),
+        "sudo nft list ruleset | grep 'tcp dport 22'",
+        "timeout 60 sh -c 'until getent hosts alpinelinux.org; do sleep 2; done'",
+        "sudo sshd -T | grep -i 'permitrootlogin no'",
+        "test \"$(sudo stat -c %a /var/lib/tuxsculpt/state.json)\" = 600",
+        "test -s /etc/machine-id",
+        // Nobody can sign in as root.
+        "sudo grep '^root:!' /etc/shadow",
+        "sudo apk update && sudo apk fix && sudo apk audit --system",
+    ] {
+        vm.run(check)?;
+    }
+    if system.encrypted {
+        vm.run("sudo cryptsetup status root | grep LUKS")?;
+    }
+    for check in app_checks(system) {
+        vm.run(&check)?;
+    }
+    Ok(())
+}
+
 /// Returns the commands that show the vendors' apps were installed from their repos, and work.
 fn app_checks(system: &System) -> Vec<String> {
     let package = |name: &str| {
@@ -418,7 +566,10 @@ fn app_checks(system: &System) -> Vec<String> {
     for app in system.apps {
         match *app {
             "docker" => {
-                checks.push(package("docker-ce"));
+                // Alpine packages it itself.
+                if !system.is_alpine() {
+                    checks.push(package("docker-ce"));
+                }
                 checks.push("sudo docker info --format '{{.ServerVersion}}'".to_owned());
             }
             "vscode" => checks.push(package("code")),

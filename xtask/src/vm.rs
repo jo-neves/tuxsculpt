@@ -65,6 +65,13 @@ impl Vm {
             .args(["-m", setup.memory, "-smp", PROCESSORS])
             .args(["-serial", "stdio", "-nic", "user,model=virtio-net-pci"])
             .arg("-no-reboot");
+        // The port that virtual machine managers add for the guest agent, which needs it to start.
+        command
+            .args(["-device", "virtio-serial", "-chardev", "null,id=agent"])
+            .args([
+                "-device",
+                "virtserialport,chardev=agent,name=org.qemu.guest_agent.0",
+            ]);
         let monitor = folder.join(format!("{}.sock", setup.name));
         // Left behind by a machine that was stopped.
         let _ = std::fs::remove_file(&monitor);

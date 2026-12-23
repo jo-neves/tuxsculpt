@@ -17,7 +17,7 @@ const USAGE: &str = "Usage:
   cargo xtask e2e <iso>       Install in virtual machines, using the Arch ISO at <iso>
   cargo xtask e2e --check     Only start the systems that the last run installed
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
-  cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu and Fedora";
+  cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
