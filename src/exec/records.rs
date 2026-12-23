@@ -160,10 +160,12 @@ fn look_in(
     filesystem: &str,
     mount: &Path,
 ) -> Result<Option<Records>, Failure> {
-    // Without these, even a read-only mount repairs the filesystem after a crash.
+    // Without these, even a read-only mount repairs the filesystem after a crash, or fails when the
+    // device is read-only too.
     let options = match filesystem {
         "ext4" => "ro,noload",
-        "xfs" => "ro,norecovery",
+        "xfs" | "f2fs" => "ro,norecovery",
+        "btrfs" => "ro,rescue=nologreplay",
         _ => "ro",
     };
     let target = mount.display().to_string();
@@ -270,6 +272,21 @@ mod tests {
         assert!(runner.find("open").to_string().contains("--readonly"));
         assert!(runner.lines().last().unwrap().contains("close"));
         assert!(!runner.lines().join(" ").contains("correct horse"));
+    }
+
+    #[test]
+    fn no_filesystem_is_repaired_while_looking_for_logs() {
+        for (filesystem, options) in [
+            ("ext4", "ro,noload"),
+            ("xfs", "ro,norecovery"),
+            ("f2fs", "ro,norecovery"),
+            ("btrfs", "ro,rescue=nologreplay"),
+        ] {
+            let runner = Recorder::default();
+            let mount = tempfile::tempdir().unwrap();
+            look_in(&runner, "/dev/sda1", filesystem, mount.path()).unwrap();
+            runner.find(&format!("mount --options {options} -- /dev/sda1"));
+        }
     }
 
     #[test]
