@@ -36,6 +36,8 @@ pub(super) fn fill_in(
         .distro
         .as_mut()
         .and_then(|distro_config| {
+            // A later layer can empty the list, which means the distro's own mirrors.
+            distro_config.mirrors.take_if(|mirrors| mirrors.is_empty());
             let default = || {
                 Catalog::get()
                     .releases(distro)

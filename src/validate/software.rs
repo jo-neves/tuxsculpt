@@ -19,8 +19,9 @@ const NEOVIM_DISTRIBUTIONS: &str = "Neovim distributions";
 const ROOT: &str = "root";
 /// Users and groups that the distros create themselves. A new user can't have the name of either,
 /// because each user also gets a group.
-const SYSTEM_ACCOUNTS: [&str; 69] = [
+const SYSTEM_ACCOUNTS: [&str; 75] = [
     "_apt",
+    "abuild",
     "adm",
     "audio",
     "avahi",
@@ -54,6 +55,7 @@ const SYSTEM_ACCOUNTS: [&str; 69] = [
     "man",
     "mem",
     "messagebus",
+    "netdev",
     "network",
     "news",
     "nobody",
@@ -61,6 +63,7 @@ const SYSTEM_ACCOUNTS: [&str; 69] = [
     "ntp",
     "operator",
     "optical",
+    "ping",
     "plugdev",
     "polkitd",
     "power",
@@ -69,6 +72,7 @@ const SYSTEM_ACCOUNTS: [&str; 69] = [
     "render",
     "rfkill",
     "rpc",
+    "sasl",
     "scanner",
     "sgx",
     "shadow",
@@ -88,7 +92,9 @@ const SYSTEM_ACCOUNTS: [&str; 69] = [
     "uucp",
     "uuidd",
     "video",
+    "voice",
     "wheel",
+    "www-data",
 ];
 /// What the names of systemd's own users start with.
 const SYSTEMD_PREFIX: &str = "systemd-";

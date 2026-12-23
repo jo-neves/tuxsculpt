@@ -1635,7 +1635,7 @@ fn every_account_is_a_new_user() {
         with(&["me", "root"]),
         one("root_account", "users.accounts[1].name")
     );
-    for name in ["ftp", "wheel", "systemd-network"] {
+    for name in ["ftp", "wheel", "systemd-network", "www-data", "ping"] {
         assert_eq!(
             with(&["me", name]),
             one("system_account", "users.accounts[1].name")
