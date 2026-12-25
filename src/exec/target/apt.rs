@@ -1,12 +1,12 @@
 //! Debian and Ubuntu.
 
 use super::{
-    init::enable_systemd_only,
+    init::{self, Runit, enable_systemd_only},
     storage::TARGET,
     system::{self, Chroot},
 };
 use crate::{
-    catalog::Catalog,
+    catalog::{Availability, Catalog, Source},
     config::{
         hardware::{Network, NetworkManager},
         system::{DistroName, Init, Locale},
@@ -21,16 +21,69 @@ use crate::{
 
 /// Stops packages from starting their services while they're installed.
 const SERVICE_POLICY: &str = "/usr/sbin/policy-rc.d";
+/// Packages turn on their runit services through `runit-helper`, which skips that when it's refused.
+/// It only starts them when runit is running, which it isn't here.
+const SERVICE_POLICY_SCRIPT: &str = r#"#!/bin/sh
+case "$(tr '\0' ' ' < /proc/$PPID/cmdline)" in
+*runit-helper*) exit 0 ;;
+esac
+exit 101
+"#;
 /// What the next steps need, besides what debootstrap installs.
-const BASE_PACKAGES: [&str; 6] = [
+const BASE_PACKAGES: [&str; 4] = [
     "ca-certificates",
     "console-setup",
     "initramfs-tools",
     "locales",
+];
+/// What a system with systemd needs too.
+const SYSTEMD_PACKAGES: [&str; 2] = [
     "systemd-timesyncd",
     // Debian's debootstrap leaves it out, and without it nobody who signs in gets a session.
     "libpam-systemd",
 ];
+/// What a system with another init needs too.
+const OTHER_INIT_PACKAGES: [&str; 14] = [
+    // Gives everybody who signs in a session.
+    "libpam-elogind",
+    // The init scripts that packages such as NetworkManager and nftables no longer have.
+    "orphan-sysvinit-scripts",
+    // systemd writes the log, runs regular tasks and handles devices by itself.
+    "cron",
+    "logrotate",
+    "rsyslog",
+    "udev",
+    // The parts of debootstrap's standard variant that people expect.
+    "ifupdown",
+    "iproute2",
+    "iputils-ping",
+    "kmod",
+    "less",
+    "nano",
+    "procps",
+    "tzdata",
+];
+/// Keeps apt from replacing the init system. Many packages need either systemd or a smaller
+/// package, and apt prefers systemd, now and in every later update.
+const INIT_PIN_FILE: &str = "/etc/apt/preferences.d/tuxsculpt-init";
+const INIT_PIN: &str = "# Written by tuxsculpt. Without it, apt replaces this system's init with systemd.\nPackage: systemd systemd-sysv\nPin: release *\nPin-Priority: -1\n";
+/// Where D-Bus keeps the machine ID, which it creates when it starts without one.
+const DBUS_MACHINE_ID: &str = "/var/lib/dbus/machine-id";
+/// Creates the SSH keys that are missing, before SSH starts.
+const SSH_KEYS_SCRIPT: &str = "#!/bin/sh
+# Written by tuxsculpt.
+### BEGIN INIT INFO
+# Provides:          tuxsculpt-ssh-keys
+# Required-Start:    $local_fs $remote_fs
+# Required-Stop:
+# Default-Start:     S
+# Default-Stop:
+# Short-Description: Create missing SSH keys
+### END INIT INFO
+case \"$1\" in
+start) ssh-keygen -A ;;
+esac
+";
 /// A list of languages that Ubuntu's `locale-gen` builds. Debian's only reads `/etc/locale.gen`.
 const UBUNTU_LOCALES: &str = "/var/lib/locales/supported.d/tuxsculpt";
 /// `NetworkManager`'s list of devices to leave to other tools. Ubuntu's leaves out wired ones.
@@ -71,7 +124,13 @@ pub(super) fn bootstrap(
     let mirrors = mirrors(resolved);
     let mirror = mirrors.first().copied().unwrap_or(archive.mirror);
     let keyring = format!("--keyring={}", archive.keyring);
-    let args = ["--arch=amd64", &keyring, codename, TARGET, mirror];
+    let has_systemd = resolved.init == Init::Systemd;
+    // The standard variant always has systemd.
+    let variant = (!has_systemd).then_some("--variant=minbase");
+    let args = ["--arch=amd64", &keyring]
+        .into_iter()
+        .chain(variant)
+        .chain([codename, TARGET, mirror]);
     run_with_retries(chroot.runner, &Cmd::new("debootstrap", args))?;
 
     let name = distro.to_string().to_lowercase();
@@ -90,12 +149,96 @@ pub(super) fn bootstrap(
     chroot.run("passwd", ["--lock", "root"])?;
     chroot.write("/etc/fstab", "0644", fstab)?;
     let mut packages: Vec<String> = BASE_PACKAGES.map(str::to_owned).to_vec();
+    if has_systemd {
+        packages.extend(SYSTEMD_PACKAGES.map(str::to_owned));
+    } else {
+        chroot.write(INIT_PIN_FILE, "0644", INIT_PIN)?;
+        packages.extend(init_packages(resolved));
+        packages.extend(OTHER_INIT_PACKAGES.map(str::to_owned));
+    }
     // The kernel package builds the initramfs, which needs these first.
     if !crypttab.is_empty() {
         chroot.write("/etc/crypttab", "0600", crypttab)?;
         packages.push("cryptsetup-initramfs".to_owned());
+        if !has_systemd {
+            // Its init scripts unlock everything that the initramfs doesn't, such as swap.
+            packages.push("cryptsetup".to_owned());
+        }
     }
-    install_packages(chroot, &packages)
+    install_packages(chroot, &packages)?;
+    if has_systemd {
+        return Ok(());
+    }
+    // Only systemd creates this file. D-Bus creates its own at the first start if it's missing.
+    chroot.run(
+        "ln",
+        [
+            "--symbolic",
+            "--force",
+            "--",
+            DBUS_MACHINE_ID,
+            "/etc/machine-id",
+        ],
+    )?;
+    add_serial_consoles(chroot, resolved)
+}
+
+/// Makes each copy of a Debian image without systemd create its own machine ID and SSH keys when it
+/// first starts.
+pub(super) fn renew_identity_at_start(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    chroot.run("rm", ["--force", "--", DBUS_MACHINE_ID])?;
+    if !resolved.has("security.ssh.enable") {
+        return Ok(());
+    }
+    // Debian only has a systemd unit for this.
+    chroot.write("/etc/init.d/tuxsculpt-ssh-keys", "0755", SSH_KEYS_SCRIPT)?;
+    chroot
+        .run("update-rc.d", ["tuxsculpt-ssh-keys", "defaults"])
+        .map(|_| ())
+}
+
+/// Returns the packages of the chosen init system.
+fn init_packages(resolved: &Resolved) -> Vec<String> {
+    let key = match resolved.init {
+        Init::Openrc => "init.openrc",
+        Init::Runit => "init.runit",
+        Init::Systemd | Init::S6 | Init::Dinit => return Vec::new(),
+    };
+    let availability = Catalog::get()
+        .entry(key)
+        .map(|entry| entry.availability(&resolved.target));
+    let Some(Availability::Available(sources)) = availability else {
+        return Vec::new();
+    };
+    let package = |source| match source {
+        Source::Package(name) => Some(name),
+        _ => None,
+    };
+    sources.into_iter().filter_map(package).collect()
+}
+
+/// Lets people sign in on the serial ports that the kernel writes to, as systemd does by itself.
+fn add_serial_consoles(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let is_runit = resolved.init == Init::Runit;
+    for (index, port) in system::serial_ports(resolved).enumerate() {
+        let getty = format!("/sbin/getty --keep-baud 115200,57600,38400,9600 {port} vt100");
+        if !is_runit {
+            // sysvinit only takes 4 characters.
+            let id = port.trim_start_matches("tty");
+            system::set_inittab_line(chroot, id, &format!("{id}:2345:respawn:{getty}"))?;
+            continue;
+        }
+        if index == 0 {
+            // It only uses the kernel's last console, which may be a screen or one of these ports.
+            Runit::remove(chroot, "getty-ttyS0")?;
+        }
+        let folder = format!("/etc/sv/tuxsculpt-getty-{port}");
+        // A console needs a session of its own.
+        let script = format!("#!/bin/sh\n# Written by tuxsculpt.\nexec chpst -P {getty}\n");
+        chroot.write(&format!("{folder}/run"), "0755", script)?;
+        Runit::add(chroot, &folder)?;
+    }
+    Ok(())
 }
 
 /// Returns where the distro's packages come from.
@@ -226,10 +369,14 @@ pub(super) fn configure_locale(
         chroot.write("/etc/default/keyboard", "0644", keyboard)?;
         system::configure_plasma_keyboard(chroot, &layouts)?;
     }
-    if locale.ntp == Some(true) {
-        enable_systemd_only(chroot, init, &["systemd-timesyncd"])?;
+    match (locale.ntp, init) {
+        (Some(true), Init::Systemd) => enable_systemd_only(chroot, init, &["systemd-timesyncd"]),
+        (Some(true), _) => {
+            install_packages(chroot, &["chrony".to_owned()])?;
+            init::backend(distro, init)?.enable(chroot, &["chrony"])
+        }
+        (Some(false) | None, _) => Ok(()),
     }
-    Ok(())
 }
 
 /// Sets up the network, and lets the computer find itself by its name.
@@ -251,7 +398,7 @@ pub(super) fn configure_network(
 
 /// Installs packages from the repos that are on. Updates the others too.
 pub(super) fn install_packages(chroot: Chroot, packages: &[String]) -> Result<(), Failure> {
-    chroot.write(SERVICE_POLICY, "0755", "#!/bin/sh\nexit 101\n")?;
+    chroot.write(SERVICE_POLICY, "0755", SERVICE_POLICY_SCRIPT)?;
     let installed = install_without_services(chroot, packages);
     // Also after a failure, so that services can start on the new system.
     let removed = chroot.run("rm", ["--force", "--", SERVICE_POLICY]);
@@ -335,6 +482,134 @@ mod tests {
         assert!(!runner.lines().concat().contains("cryptsetup-initramfs"));
         // debootstrap leaves it out, and without it nobody who signs in gets a session.
         runner.find("--no-install-recommends -- ca-certificates console-setup initramfs-tools locales systemd-timesyncd libpam-systemd");
+    }
+
+    #[test]
+    fn debian_without_systemd_never_installs_it() {
+        for (init, packages) in [("openrc", "openrc sysvinit-core"), ("runit", "runit-init")] {
+            let changes = json!({ "distro": { "name": "debian" }, "init": init });
+            let runner = booted(&changes, "root line\n");
+            let line = runner.find("debootstrap").to_string();
+            // The standard variant always has systemd.
+            assert!(line.contains("--variant=minbase"), "{line}");
+            let pin = runner.find("/etc/apt/preferences.d/tuxsculpt-init");
+            assert!(pin.has_input("Package: systemd systemd-sysv\n"));
+            assert!(pin.has_input("Pin-Priority: -1\n"));
+            let lines = runner.lines();
+            let position = |text: &str| lines.iter().position(|line| line.contains(text));
+            assert!(position("tuxsculpt-init") < position("apt-get update"));
+            let install = runner
+                .find("--no-install-recommends -- ca-certificates")
+                .to_string();
+            for package in [
+                packages,
+                "libpam-elogind",
+                "orphan-sysvinit-scripts",
+                "cryptsetup-initramfs",
+                // Its init script unlocks encrypted swap.
+                "cryptsetup",
+                "tzdata",
+                "udev",
+            ] {
+                assert!(
+                    install.contains(&format!(" {package}")),
+                    "{package}: {install}"
+                );
+            }
+            assert!(!install.contains("systemd"), "{install}");
+        }
+    }
+
+    #[test]
+    fn debian_without_systemd_has_one_machine_id() {
+        let link = "ln --symbolic --force -- /var/lib/dbus/machine-id /etc/machine-id";
+        for init in ["openrc", "runit"] {
+            let changes = json!({ "distro": { "name": "debian" }, "init": init });
+            booted(&changes, "").find(link);
+        }
+        let systemd = booted(&json!({ "distro": { "name": "debian" } }), "");
+        assert!(!systemd.lines().concat().contains(link));
+    }
+
+    #[test]
+    fn a_copied_image_without_systemd_gets_its_own_identity() {
+        let image = |ssh: bool| {
+            let runner = Recorder::default();
+            let changes = json!({
+                "distro": { "name": "debian" },
+                "init": "runit",
+                "disk": { "target": "image" },
+                "security": { "ssh": { "enable": ssh } },
+            });
+            renew_identity_at_start(Chroot { runner: &runner }, &resolved(&changes)).unwrap();
+            runner
+        };
+        let with_ssh = image(true);
+        // Emptying the file instead would leave it empty: only systemd fills it in.
+        with_ssh.find("rm --force -- /var/lib/dbus/machine-id");
+        let script = with_ssh.find("/etc/init.d/tuxsculpt-ssh-keys");
+        assert!(script.has_input("ssh-keygen -A"));
+        assert!(script.has_input("# Default-Start:     S\n"));
+        with_ssh.find("update-rc.d tuxsculpt-ssh-keys defaults");
+        assert!(!image(false).lines().concat().contains("ssh-keys"));
+    }
+
+    #[test]
+    fn debian_with_systemd_is_not_changed_by_the_other_inits() {
+        let runner = booted(&json!({ "distro": { "name": "debian" } }), "");
+        let lines = runner.lines().join("\n");
+        for part in ["--variant", "preferences.d", "elogind", "inittab"] {
+            assert!(!lines.contains(part), "{part}: {lines}");
+        }
+    }
+
+    #[test]
+    fn people_can_sign_in_on_a_serial_port_without_systemd() {
+        let with = |init: &str| {
+            let changes = json!({
+                "distro": { "name": "debian" },
+                "init": init,
+                "boot": { "kernel_parameters": ["console=tty0", "console=ttyS1,115200"] },
+            });
+            booted(&changes, "")
+        };
+        let inittab = with("openrc").find("/etc/inittab").to_string();
+        assert!(
+            inittab.contains(
+                "$a S1:2345:respawn:/sbin/getty --keep-baud 115200,57600,38400,9600 ttyS1 vt100"
+            ),
+            "{inittab}"
+        );
+        // Its own service only uses the kernel's last console.
+        let runit = with("runit");
+        runit.find("update-service --remove /etc/sv/getty-ttyS0");
+        let script = runit.find("/etc/sv/tuxsculpt-getty-ttyS1/run");
+        assert!(script.has_input(
+            "exec chpst -P /sbin/getty --keep-baud 115200,57600,38400,9600 ttyS1 vt100\n"
+        ));
+        runit.find("update-service --add /etc/sv/tuxsculpt-getty-ttyS1");
+    }
+
+    #[test]
+    fn packages_can_turn_on_their_runit_services() {
+        let runner = Recorder::default();
+        install_packages(Chroot { runner: &runner }, &["dnsmasq".to_owned()]).unwrap();
+        let policy = runner.find(SERVICE_POLICY);
+        assert!(policy.has_input("*runit-helper*) exit 0 ;;\n"));
+        assert!(policy.has_input("\nexit 101\n"));
+    }
+
+    #[test]
+    fn the_clock_is_set_by_chrony_without_systemd() {
+        for init in [Init::Openrc, Init::Runit] {
+            let runner = Recorder::default().fail("test -d /etc/sv/");
+            let locale = serde_json::from_value(json!({ "ntp": true })).unwrap();
+            let chroot = Chroot { runner: &runner };
+            configure_locale(chroot, DistroName::Debian, init, &locale).unwrap();
+            runner.find("--no-install-recommends -- chrony");
+            runner.find("update-rc.d chrony enable");
+            assert!(!runner.lines().concat().contains("systemctl"));
+        }
     }
 
     #[test]

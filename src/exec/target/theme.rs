@@ -89,12 +89,14 @@ pub(in crate::exec) fn configure(
         .and_then(|desktop| desktop.environments.as_deref())
         .unwrap_or_default();
     let has = |environment| environments.contains(&environment);
+    // Alpine doesn't package qt6ct.
+    let has_qt_theme = resolved.target.distro != DistroName::Alpine;
 
     if !environments.is_empty() {
         chroot.write(WALLPAPER, "0644", fill_in(WALLPAPER_IMAGE, ""))?;
         system_defaults(chroot, &fill_in(DCONF, ""))?;
         // KDE and LXQt set the colors of Qt apps themselves.
-        if !has(DesktopEnvironment::Kde) && !has(DesktopEnvironment::Lxqt) {
+        if has_qt_theme && !has(DesktopEnvironment::Kde) && !has(DesktopEnvironment::Lxqt) {
             let current = chroot.run("cat", ["--", ENVIRONMENT])?;
             chroot.write(ENVIRONMENT, "0644", with_qt_theme(&current))?;
         }
@@ -114,8 +116,10 @@ pub(in crate::exec) fn configure(
             write(&format!(".config/gtk-{version}/gtk.css"), GTK_COLORS)?;
             write(&format!(".config/gtk-{version}/settings.ini"), GTK_SETTINGS)?;
         }
-        write(".config/qt6ct/qt6ct.conf", QT)?;
-        write(".config/qt6ct/colors/tuxsculpt.conf", QT_COLORS)?;
+        if has_qt_theme {
+            write(".config/qt6ct/qt6ct.conf", QT)?;
+            write(".config/qt6ct/colors/tuxsculpt.conf", QT_COLORS)?;
+        }
         if has(DesktopEnvironment::Xfce) {
             let folder = ".config/xfce4/xfconf/xfce-perchannel-xml";
             write(&format!("{folder}/xsettings.xml"), XFCE)?;
@@ -256,6 +260,23 @@ mod tests {
         });
         let settings = run(&nord, &[]).find("gtk-3.0/settings.ini");
         assert!(settings.has_input("gtk-theme-name=Adwaita-dark\n"));
+    }
+
+    #[test]
+    fn alpine_does_not_name_a_qt_theme_it_does_not_have() {
+        let nord = json!({
+            "distro": { "name": "alpine" },
+            "themes": { "theme": "nord" },
+            "desktop": { "environments": ["sway"] },
+        });
+        let runner = run(&nord, &[]);
+        let settings = runner.find("gtk-3.0/settings.ini");
+        assert!(settings.has_input("gtk-theme-name=adw-gtk3-dark\n"));
+        let lines = runner.lines().concat();
+        assert!(
+            !lines.contains("qt6ct") && !lines.contains(ENVIRONMENT),
+            "{lines}"
+        );
     }
 
     #[test]

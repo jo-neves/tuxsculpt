@@ -30,7 +30,7 @@ const KEY: &str =
     include_str!("../../../catalog/keys/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub");
 /// Alpine's own parts, and the full versions of programs that the next steps use, because
 /// `BusyBox` doesn't have all of their options.
-const BASE_PACKAGES: [&str; 12] = [
+const BASE_PACKAGES: [&str; 13] = [
     "alpine-base",
     "coreutils",
     // Checks the EFI partition on each start.
@@ -39,6 +39,8 @@ const BASE_PACKAGES: [&str; 12] = [
     "eudev",
     "findutils",
     "grep",
+    // Runs programs as a user.
+    "runuser",
     "sed",
     "shadow",
     "tzdata",
@@ -217,21 +219,10 @@ fn set_keymap(chroot: Chroot, keymap: &str) -> Result<(), Failure> {
 
 /// Lets people sign in on the serial ports that the kernel writes to, as systemd does by itself.
 fn add_serial_consoles(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
-    let boot = resolved.config.boot.as_ref();
-    let parameters = boot.and_then(|boot| boot.kernel_parameters.as_ref());
-    let ports = parameters
-        .into_iter()
-        .flatten()
-        .filter_map(|parameter| parameter.strip_prefix("console="))
-        .filter_map(|console| console.split(',').next())
-        .filter(|port| {
-            port.starts_with("ttyS") && port.chars().all(|part| part.is_ascii_alphanumeric())
-        });
-    for port in ports {
-        // Replaces the line of an earlier try. A speed of 0 keeps the kernel's.
-        let remove = format!("/^{port}:/d");
-        let add = format!("$a {port}::respawn:/sbin/getty -L 0 {port} vt100");
-        chroot.run("sed", ["-i", "-e", &remove, "-e", &add, "/etc/inittab"])?;
+    for port in system::serial_ports(resolved) {
+        // A speed of 0 keeps the kernel's.
+        let line = format!("{port}::respawn:/sbin/getty -L 0 {port} vt100");
+        system::set_inittab_line(chroot, port, &line)?;
     }
     Ok(())
 }

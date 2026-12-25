@@ -242,6 +242,18 @@ fn warns_about_experimental_init_systems() {
 }
 
 #[test]
+fn alpine_s_window_managers_without_a_usable_config_are_unavailable() {
+    for environment in ["hyprland", "niri", "river"] {
+        assert_error(
+            "alpine",
+            &json!({ "desktop": { "environments": [environment] } }),
+            "unavailable",
+            "desktop.environments[0]",
+        );
+    }
+}
+
+#[test]
 fn some_features_need_systemd() {
     for (changes, path) in [
         (

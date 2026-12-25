@@ -87,6 +87,8 @@ mod tests {
             "runuser --user ana -- env --ignore-environment --chdir=/home/ana HOME=/home/ana",
         );
         runner.find("git status");
+        // Alpine keeps some programs only there.
+        runner.find("PATH=/usr/local/bin:/usr/bin:/bin ");
     }
 
     #[test]

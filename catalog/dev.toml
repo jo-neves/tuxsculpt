@@ -171,6 +171,7 @@ install.any = ["gcc", "make"]
 install.debian = ["build-essential"]
 install.ubuntu = ["build-essential"]
 install.arch = ["base-devel"]
+install.alpine = ["build-base"]
 
 ["dev_envs.envs.cpp.tools.gcc"]
 summary = "The GNU compiler."

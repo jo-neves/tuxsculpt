@@ -37,7 +37,7 @@ use crate::{
         hardware::Network,
         security::PrivilegeTool,
         storage::{Filesystem, SwapKind},
-        system::{DistroName, Locale},
+        system::{DistroName, Init, Locale},
     },
     plan::{Action, Manager, Plan, Step},
     resolve::Resolved,
@@ -146,10 +146,12 @@ impl<'a> Installer<'a> {
             Action::CreateUser { name, .. } => self.create_user(name),
             Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
             Action::EnableServices { services } => {
-                init::backend(self.resolved.init)?.enable(chroot, &names(services))
+                init::backend(self.resolved.target.distro, self.resolved.init)?
+                    .enable(chroot, &names(services))
             }
             Action::DisableServices { services } => {
-                init::backend(self.resolved.init)?.disable(chroot, &names(services))
+                init::backend(self.resolved.target.distro, self.resolved.init)?
+                    .disable(chroot, &names(services))
             }
             Action::CopyFile {
                 source,
@@ -407,7 +409,12 @@ impl<'a> Installer<'a> {
             return Ok(());
         }
         // Every copy of an image needs its own. They're created at the first start.
-        self.chroot.write("/etc/machine-id", "0444", "")?;
+        let has_systemd = self.resolved.init == Init::Systemd;
+        if self.resolved.target.distro == DistroName::Debian && !has_systemd {
+            apt::renew_identity_at_start(self.chroot, self.resolved)?;
+        } else {
+            self.chroot.write("/etc/machine-id", "0444", "")?;
+        }
         let keys = ["/etc/ssh", "-name", "ssh_host_*", "-delete"];
         if self.resolved.has("security.ssh.enable") {
             self.chroot.run("find", keys)?;

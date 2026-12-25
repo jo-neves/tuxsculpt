@@ -144,24 +144,35 @@ install.arch = ["neovide"]
 install.alpine = ["neovide"]
 install.any = ["flatpak:dev.neovide.neovide"]
 
+# These setups compile parsers at their first start. gcc doesn't bring the C library's headers on
+# Debian, Ubuntu and Alpine.
 ["apps.catalog.lazyvim"]
 category = "Neovim distributions"
 summary = "A ready-made Neovim setup that's easy to extend."
 pick_if = "You want a complete Neovim setup you can still change."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
 install.any = ["ripgrep", "gcc", "git:https://github.com/LazyVim/starter"]
+install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LazyVim/starter"]
+install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LazyVim/starter"]
+install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/LazyVim/starter"]
 
 ["apps.catalog.nvchad"]
 category = "Neovim distributions"
 summary = "A ready-made Neovim setup focused on speed and looks."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
 install.any = ["ripgrep", "gcc", "git:https://github.com/NvChad/starter"]
+install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/NvChad/starter"]
+install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/NvChad/starter"]
+install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/NvChad/starter"]
 
 ["apps.catalog.astronvim"]
 category = "Neovim distributions"
 summary = "A ready-made Neovim setup with many built-in features."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
 install.any = ["ripgrep", "gcc", "git:https://github.com/AstroNvim/template"]
+install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/AstroNvim/template"]
+install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/AstroNvim/template"]
+install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/AstroNvim/template"]
 
 ["apps.catalog.lunarvim"]
 category = "Neovim distributions"
@@ -169,6 +180,9 @@ summary = "A ready-made Neovim setup."
 warning = "LunarVim has had no updates since June 2025. LazyVim, NvChad and AstroNvim are maintained."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
 install.any = ["ripgrep", "gcc", "git:https://github.com/LunarVim/LunarVim"]
+install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LunarVim/LunarVim"]
+install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LunarVim/LunarVim"]
+install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/LunarVim/LunarVim"]
 
 # --- Terminals ---
 ["apps.catalog.wezterm"]

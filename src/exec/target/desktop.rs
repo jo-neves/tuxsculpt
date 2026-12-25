@@ -6,6 +6,7 @@ use super::{home, palette::Palette, shell::bar_command, system::Chroot, theme::W
 use crate::{
     config::{
         desktop::{DesktopEnvironment, DisplayManager, FontHinting, FontRendering, SubpixelOrder},
+        hardware::AudioServer,
         system::DistroName,
     },
     exec::Failure,
@@ -20,6 +21,13 @@ const BSPWM_DEFAULTS: &str = "/usr/share/doc/bspwm/examples";
 /// After the distro's defaults, which are numbered 10, and before `50-user.conf`, so that each user's
 /// own settings still win. `/etc/fonts/local.conf` is read after those and would replace them.
 const FONT_SETTINGS: &str = "/etc/fonts/conf.d/20-tuxsculpt-rendering.conf";
+
+/// What `PipeWire` starts itself when systemd doesn't: the program that connects devices, and the one
+/// for `PulseAudio`'s apps.
+const PIPEWIRE_PROGRAMS: &str = "# Written by tuxsculpt.\ncontext.exec = [\n    { path = \"/usr/bin/wireplumber\" args = \"\" }\n    { path = \"/usr/bin/pipewire\" args = \"-c pipewire-pulse.conf\" }\n]\n";
+/// Starts sound on desktops that read `/etc/xdg/autostart`.
+const SOUND_START: &str =
+    "[Desktop Entry]\nType=Application\nName=Sound\nExec=pipewire\nNoDisplay=true\n";
 
 /// Sets up the sign-in screen, and the window managers that can't be used without a config.
 pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
@@ -81,17 +89,18 @@ fn river_default(distro: DistroName) -> &'static str {
 fn greeter(distro: DistroName) -> &'static str {
     match distro {
         DistroName::Debian | DistroName::Ubuntu => "_greetd",
-        DistroName::Fedora => "greetd",
-        _ => "greeter",
+        DistroName::Fedora | DistroName::Alpine => "greetd",
+        DistroName::Arch => "greeter",
     }
 }
 
 /// Returns the console that greetd's package is set up for. Its service stops the console's own
-/// sign-in prompt there, which would otherwise take the console from the signed-in desktop.
+/// sign-in prompt there, which would otherwise take the console from the signed-in desktop. Alpine's
+/// doesn't, so it gets a console without a prompt.
 fn greeter_terminal(distro: DistroName) -> u8 {
     match distro {
-        DistroName::Debian | DistroName::Ubuntu => 7,
-        _ => 1,
+        DistroName::Debian | DistroName::Ubuntu | DistroName::Alpine => 7,
+        DistroName::Arch | DistroName::Fedora => 1,
     }
 }
 
@@ -132,17 +141,26 @@ fn keyboard(resolved: &Resolved) -> String {
     layouts.map_or_else(|| "us".to_owned(), |layouts| layouts.join(","))
 }
 
+/// Returns whether sound has to start with the desktop, because no user service does it.
+fn starts_sound(resolved: &Resolved) -> bool {
+    let audio = resolved.config.audio.as_ref();
+    resolved.target.distro == DistroName::Alpine
+        && audio.is_some_and(|audio| audio.server == Some(AudioServer::Pipewire))
+}
+
+/// Returns the program that draws the theme's wallpaper.
+fn wallpaper(resolved: &Resolved) -> Option<String> {
+    let themes = resolved.config.themes.as_ref();
+    themes.map(|_| format!("swaybg --mode fill --image {WALLPAPER}"))
+}
+
 /// Returns the programs that window managers start: the one that asks for the administrator's
-/// password, the wallpaper and the bar.
-fn startup(resolved: &Resolved) -> Vec<String> {
-    let wallpaper = resolved
-        .config
-        .themes
-        .as_ref()
-        .map(|_| format!("swaybg --mode fill --image {WALLPAPER}"));
+/// password, sound, `wallpaper` and the bar.
+fn startup(resolved: &Resolved, wallpaper: Option<String>) -> Vec<String> {
     let bar = bar_command(resolved).map(str::to_owned);
     [password_prompt(resolved.target.distro).to_owned()]
         .into_iter()
+        .chain(starts_sound(resolved).then(|| "pipewire".to_owned()))
         .chain(wallpaper)
         .chain(bar)
         .collect()
@@ -151,7 +169,7 @@ fn startup(resolved: &Resolved) -> Vec<String> {
 /// Adds settings to the config that Hyprland comes with, because it has every key binding.
 fn hyprland(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let default = chroot.run("cat", ["--", HYPRLAND_DEFAULT])?;
-    let commands: Vec<_> = startup(resolved)
+    let commands: Vec<_> = startup(resolved, wallpaper(resolved))
         .iter()
         .map(|command| format!("\"{command}\""))
         .collect();
@@ -171,7 +189,11 @@ fn hyprland(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
 fn sway(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let palette = Palette::of(resolved.config.themes.as_ref());
     let mut settings = palette.fill_in(SWAY, &[("keyboard", &keyboard(resolved))]);
-    for command in startup(resolved) {
+    if resolved.config.themes.is_some() {
+        // Sway's own config sets a wallpaper too. A second program could draw below or above it.
+        let _ = writeln!(settings, "output * bg {WALLPAPER} fill");
+    }
+    for command in startup(resolved, None) {
         let _ = writeln!(settings, "exec {command}");
     }
     if bar_command(resolved).is_some() {
@@ -184,16 +206,17 @@ fn sway(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
 fn niri(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     const BAR: &str = "spawn-at-startup \"waybar\"\n";
     let default = chroot.run("cat", ["--", NIRI_DEFAULT])?;
-    let commands = startup(resolved)
-        .iter()
-        .fold(String::new(), |mut lines, command| {
-            let words: Vec<_> = command
-                .split(' ')
-                .map(|word| format!("\"{word}\""))
-                .collect();
-            let _ = writeln!(lines, "spawn-at-startup {}", words.join(" "));
-            lines
-        });
+    let commands =
+        startup(resolved, wallpaper(resolved))
+            .iter()
+            .fold(String::new(), |mut lines, command| {
+                let words: Vec<_> = command
+                    .split(' ')
+                    .map(|word| format!("\"{word}\""))
+                    .collect();
+                let _ = writeln!(lines, "spawn-at-startup {}", words.join(" "));
+                lines
+            });
     // Without that line, the programs still have to start.
     let started = if default.contains(BAR) {
         default.replacen(BAR, &commands, 1)
@@ -218,7 +241,7 @@ fn river(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
         "{default}\n# Added by tuxsculpt.\nriverctl keyboard-layout '{}'\n",
         keyboard(resolved)
     );
-    for command in startup(resolved) {
+    for command in startup(resolved, wallpaper(resolved)) {
         let _ = writeln!(settings, "riverctl spawn '{command}'");
     }
     for home in home::homes(chroot, resolved) {
@@ -242,8 +265,14 @@ fn bspwm(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The sound servers start by themselves. Only low-latency sound needs more.
+/// Sets up low-latency sound, and what starts sound where the server doesn't start by itself.
 pub(in crate::exec) fn configure_audio(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    if starts_sound(resolved) {
+        let programs = "/etc/pipewire/pipewire.conf.d/10-tuxsculpt.conf";
+        chroot.write(programs, "0644", PIPEWIRE_PROGRAMS)?;
+        let start = "/etc/xdg/autostart/tuxsculpt-sound.desktop";
+        chroot.write(start, "0644", SOUND_START)?;
+    }
     let audio = resolved.config.audio.as_ref();
     if audio.is_none_or(|audio| audio.pro_audio != Some(true)) {
         return Ok(());
@@ -356,6 +385,17 @@ mod tests {
     }
 
     #[test]
+    fn sway_replaces_its_own_wallpaper() {
+        let themed = json!({
+            "desktop": { "environments": ["sway"] },
+            "themes": { "theme": "nord" },
+        });
+        let settings = run(Recorder::default(), &themed).find("60-tuxsculpt.conf");
+        assert!(settings.has_input("output * bg /usr/share/backgrounds/tuxsculpt.svg fill\n"));
+        assert!(!settings.has_input("exec swaybg"));
+    }
+
+    #[test]
     fn niri_starts_the_chosen_bar() {
         let default = "input {\n    keyboard {\n        xkb {\n        }\n    }\n}\nspawn-at-startup \"waybar\"\n";
         let with = |changes: Value| {
@@ -397,6 +437,7 @@ mod tests {
             ("debian", "_greetd", 7, "/usr/libexec/polkit-mate-"),
             ("ubuntu", "_greetd", 7, "/usr/libexec/polkit-mate-"),
             ("fedora", "greetd", 1, "/usr/libexec/polkit-mate-"),
+            ("alpine", "greetd", 7, "/usr/libexec/polkit-mate-"),
         ] {
             let desktop = json!({ "environments": ["sway"], "display_manager": "greetd" });
             let runner = run(
@@ -439,6 +480,39 @@ mod tests {
         });
         configure_audio(Chroot { runner: &runner }, &resolved(&changes)).unwrap();
         runner.find("usermod --append --groups pipewire -- ana");
+    }
+
+    #[test]
+    fn alpine_starts_sound_with_the_desktop() {
+        let sound = |distro: &str, server: &str| {
+            let runner = Recorder::default();
+            let changes = json!({
+                "distro": { "name": distro },
+                "audio": { "server": server },
+                "desktop": { "environments": ["sway"] },
+            });
+            let resolved = resolved(&changes);
+            configure_audio(Chroot { runner: &runner }, &resolved).unwrap();
+            configure(Chroot { runner: &runner }, &resolved).unwrap();
+            runner
+        };
+        let alpine = sound("alpine", "pipewire");
+        let programs = alpine.find("/etc/pipewire/pipewire.conf.d/10-tuxsculpt.conf");
+        assert!(programs.has_input("path = \"/usr/bin/wireplumber\""));
+        assert!(programs.has_input("args = \"-c pipewire-pulse.conf\""));
+        let start = alpine.find("/etc/xdg/autostart/tuxsculpt-sound.desktop");
+        assert!(start.has_input("Exec=pipewire\n"));
+        // Sway doesn't read that folder.
+        assert!(
+            alpine
+                .find("60-tuxsculpt.conf")
+                .has_input("exec pipewire\n")
+        );
+
+        for other in [sound("debian", "pipewire"), sound("alpine", "pulseaudio")] {
+            assert!(!other.lines().concat().contains("pipewire.conf.d"));
+            assert!(!other.find("60-tuxsculpt.conf").has_input("exec pipewire"));
+        }
     }
 
     #[test]

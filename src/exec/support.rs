@@ -6,9 +6,10 @@ use serde_json::Value;
 use crate::{
     catalog::Catalog,
     config::{
+        desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
         security::Firewall,
-        storage::{DiskScheme, Filesystem, UnlockMethod},
+        storage::{DiskScheme, Filesystem, SwapKind, UnlockMethod},
         system::{Bootloader, DistroName, Init},
     },
     diagnostic::Diagnostic,
@@ -83,24 +84,29 @@ const ARCH_ONLY: [&str; 2] = [
 ];
 
 /// The fields of [`SUPPORTED`] that don't work on Alpine yet.
-const NOT_ON_ALPINE: [&str; 10] = [
-    "graphics",
-    "audio",
-    "desktop",
-    "shell",
-    "fonts",
-    "themes",
-    "dotfiles",
-    "package_management.flatpak",
-    "package_management.flathub",
-    "services.cloud_init",
+const NOT_ON_ALPINE: [&str; 1] = ["services.cloud_init"];
+
+/// The desktops that Alpine's own setup tool installs. Nothing says that the others work there.
+const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
+    DesktopEnvironment::Kde,
+    DesktopEnvironment::Gnome,
+    DesktopEnvironment::Xfce,
+    DesktopEnvironment::Lxqt,
+    DesktopEnvironment::Mate,
+    DesktopEnvironment::Sway,
 ];
 
-/// Returns whether everything inside a field can be installed on `distro`.
-fn is_supported_field(path: &str, distro: DistroName) -> bool {
+/// The fields of [`SUPPORTED`] that don't work on Debian without systemd yet. Desktops and sound
+/// start through systemd's user services.
+const NOT_WITHOUT_SYSTEMD: [&str; 3] = ["audio", "desktop", "services.cloud_init"];
+
+/// Returns whether everything inside a field can be installed on `distro` with `init`.
+fn is_supported_field(path: &str, distro: DistroName, init: Init) -> bool {
+    let is_debian_without_systemd = distro == DistroName::Debian && init != Init::Systemd;
     SUPPORTED.contains(&path)
         && (distro == DistroName::Arch || !ARCH_ONLY.contains(&path))
         && (distro != DistroName::Alpine || !NOT_ON_ALPINE.contains(&path))
+        && (!is_debian_without_systemd || !NOT_WITHOUT_SYSTEMD.contains(&path))
 }
 
 /// Returns a problem for everything in the config that can't be installed yet. `today` is the day
@@ -109,7 +115,12 @@ pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     let json = serde_json::to_value(&resolved.config).expect("a config converts to JSON");
     let mut fields = Vec::new();
-    unsupported_fields(&json, "", resolved.target.distro, &mut fields);
+    unsupported_fields(
+        &json,
+        "",
+        (resolved.target.distro, resolved.init),
+        &mut fields,
+    );
     let mut problems: Vec<_> = fields
         .iter()
         .map(|path| not_yet(path, &format!("\"{path}\" can't be installed yet.")))
@@ -142,15 +153,20 @@ fn not_yet(path: &str, message: &str) -> Diagnostic {
 
 /// Collects the fields that are set and not in [`SUPPORTED`]. Turning something off is always
 /// supported.
-fn unsupported_fields(value: &Value, path: &str, distro: DistroName, found: &mut Vec<String>) {
-    if is_supported_field(path, distro) {
+fn unsupported_fields(
+    value: &Value,
+    path: &str,
+    (distro, init): (DistroName, Init),
+    found: &mut Vec<String>,
+) {
+    if is_supported_field(path, distro, init) {
         return;
     }
     match value {
         Value::Object(fields) => {
             for (name, field) in fields {
                 let path = format!("{path}.{name}");
-                unsupported_fields(field, path.trim_start_matches('.'), distro, found);
+                unsupported_fields(field, path.trim_start_matches('.'), (distro, init), found);
             }
         }
         Value::Null | Value::Bool(false) => {}
@@ -200,11 +216,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .and_then(|locale| locale.console_keymap.as_ref());
     let is_alpine = resolved.target.distro == DistroName::Alpine;
     let checks = [
-        (
-            resolved.init == supported_init(resolved.target.distro),
-            "init",
-            "Only systemd can be installed so far, and OpenRC on Alpine.",
-        ),
         (
             !is_alpine || !has_new_hash(resolved),
             "users.accounts.password_hash",
@@ -273,19 +284,56 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "firewalld can't let in another SSH port yet.",
         ),
     ];
-    checks
+    distro_values(resolved)
         .into_iter()
+        .chain(checks)
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
 }
 
-/// Returns the only init system that can be installed on `distro` so far.
-fn supported_init(distro: DistroName) -> Init {
-    if distro == DistroName::Alpine {
-        Init::Openrc
-    } else {
-        Init::Systemd
+/// Checks the init system, and what depends on it or on the distro. Returns whether each value is
+/// supported, its field, and what to say when it isn't.
+fn distro_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3] {
+    let distro = resolved.target.distro;
+    let swap = resolved
+        .config
+        .disk
+        .as_ref()
+        .and_then(|disk| disk.swap.as_ref());
+    let has_zram = swap.is_some_and(|swap| swap.kind == Some(SwapKind::Zram));
+    let is_debian_without_systemd = distro == DistroName::Debian && resolved.init != Init::Systemd;
+    let desktop = resolved.config.desktop.as_ref();
+    let mut environments = desktop
+        .and_then(|desktop| desktop.environments.as_ref())
+        .into_iter()
+        .flatten();
+    [
+        (
+            distro != DistroName::Alpine
+                || environments.all(|environment| ALPINE_DESKTOPS.contains(environment)),
+            "desktop.environments",
+            "Only KDE, GNOME, Xfce, LXQt, MATE and Sway can be installed on Alpine so far.",
+        ),
+        (
+            is_supported_init(distro, resolved.init),
+            "init",
+            "Only systemd, OpenRC on Alpine and Debian, and runit on Debian can be installed so far.",
+        ),
+        (
+            !(is_debian_without_systemd && has_zram),
+            "disk.swap.type",
+            "zram needs systemd on Debian so far. Use \"file\" or \"partition\".",
+        ),
+    ]
+}
+
+/// Returns whether an init system can be installed on `distro` so far.
+fn is_supported_init(distro: DistroName, init: Init) -> bool {
+    match distro {
+        DistroName::Alpine => init == Init::Openrc,
+        DistroName::Debian => matches!(init, Init::Systemd | Init::Openrc | Init::Runit),
+        DistroName::Arch | DistroName::Ubuntu | DistroName::Fedora => init == Init::Systemd,
     }
 }
 
@@ -389,11 +437,9 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
 /// Returns whether `apply` can run a step on `distro` so far.
 fn is_supported(action: &Action, distro: DistroName) -> bool {
     match action {
-        Action::InstallPackages { manager, .. } => match manager {
-            Manager::Native | Manager::Aur => true,
-            Manager::Flatpak => distro != DistroName::Alpine,
-            _ => false,
-        },
+        Action::InstallPackages { manager, .. } => {
+            matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
+        }
         // Each repo is added with its own distro's tools, and a config may allow any of them.
         Action::AddRepo { repo, .. } => {
             let from_sources = Catalog::get()
@@ -415,11 +461,8 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
                         | (DistroName::Fedora, "rpmfusion")
                 )
         }
-        // LunarVim needs its own installer. On Alpine, nothing can run as the user yet: `runuser`
-        // isn't installed, and `/bin` isn't in the user's `PATH`.
-        Action::CloneRepository { url } => {
-            distro != DistroName::Alpine && !url.ends_with("/LunarVim")
-        }
+        // LunarVim needs its own installer.
+        Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
@@ -506,7 +549,7 @@ mod tests {
     fn anything_else_is_refused_by_its_field() {
         for (changes, path) in [
             (
-                json!({ "distro": { "name": "debian" }, "init": "openrc" }),
+                json!({ "distro": { "name": "alpine" }, "init": "runit" }),
                 "init",
             ),
             (json!({ "disk": { "lvm": true } }), "disk.lvm"),
@@ -994,29 +1037,89 @@ mod tests {
     }
 
     #[test]
+    fn a_debian_server_without_systemd_is_supported() {
+        for init in ["openrc", "runit"] {
+            for swap in ["file", "partition"] {
+                let server = json!({
+                    "distro": { "name": "debian" },
+                    "init": init,
+                    "disk": { "filesystem": "btrfs", "swap": { "type": swap } },
+                    "encryption": { "luks": true, "passphrase": { "secret": "disk" } },
+                    "locale": { "language": "en_US", "timezone": "UTC", "keyboard_layouts": ["pt"], "ntp": true },
+                    "network": { "hostname": "web-1", "manager": "networkmanager" },
+                    "security": { "firewall": "nftables", "ssh": { "enable": true } },
+                    "apps": { "catalog": ["neovim", "docker"] },
+                });
+                assert_eq!(paths(&server), [""; 0], "{init} {swap}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_debian_cannot_install_without_systemd_is_refused() {
+        for init in ["openrc", "runit"] {
+            for (changes, path) in [
+                (
+                    json!({ "desktop": { "environments": ["xfce"] } }),
+                    "desktop",
+                ),
+                (json!({ "audio": { "server": "pipewire" } }), "audio"),
+                (
+                    json!({ "services": { "cloud_init": true } }),
+                    "services.cloud_init",
+                ),
+                (
+                    json!({ "disk": { "swap": { "type": "zram" } } }),
+                    "disk.swap.type",
+                ),
+            ] {
+                let mut changes = changes;
+                changes["distro"] = json!({ "name": "debian" });
+                assert!(
+                    !paths(&changes).iter().any(|found| found.starts_with(path)),
+                    "{path} works with systemd"
+                );
+                changes["init"] = json!(init);
+                let found = paths(&changes);
+                assert!(
+                    found.iter().any(|found| found.starts_with(path)),
+                    "{init} {path}: {found:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alpine_s_own_desktops_are_supported() {
+        for environment in ["kde", "gnome", "xfce", "lxqt", "mate", "sway"] {
+            let desktop = json!({
+                "network": { "manager": "networkmanager" },
+                "graphics": { "video_acceleration": true },
+                "audio": { "server": "pipewire", "pro_audio": true },
+                "desktop": { "environments": [environment] },
+                "shell": { "profile": "modern-zsh", "desktop_shell": "waybar" },
+                "fonts": { "families": ["noto"], "rendering": { "hinting": "slight" } },
+                "themes": { "theme": "nord" },
+                "dotfiles": { "repo": "https://example.com/dots", "user": "ana" },
+                "package_management": { "flathub": true },
+                "apps": { "catalog": ["neovim", "lazyvim"], "custom": { "flatpak": ["org.example.App"] } },
+            });
+            assert_eq!(on_alpine(desktop), [""; 0], "{environment}");
+        }
+    }
+
+    #[test]
     fn what_alpine_cannot_install_yet_is_refused() {
         for (changes, path) in [
             (json!({ "init": "runit" }), "init"),
             (json!({ "init": "s6" }), "init"),
             (
-                json!({ "desktop": { "environments": ["xfce"] } }),
-                "desktop",
+                json!({ "desktop": { "environments": ["kde", "i3"] } }),
+                "desktop.environments",
             ),
             (
-                json!({ "graphics": { "video_acceleration": true } }),
-                "graphics",
-            ),
-            (json!({ "audio": { "server": "pipewire" } }), "audio"),
-            (json!({ "shell": { "profile": "minimal" } }), "shell"),
-            (json!({ "fonts": { "families": ["noto"] } }), "fonts"),
-            (json!({ "themes": { "theme": "nord" } }), "themes"),
-            (
-                json!({ "dotfiles": { "repo": "https://example.com/dots", "user": "ana" } }),
-                "dotfiles",
-            ),
-            (
-                json!({ "package_management": { "flathub": true } }),
-                "package_management.flathub",
+                json!({ "desktop": { "environments": ["cosmic"] } }),
+                "desktop.environments",
             ),
             (
                 json!({ "services": { "cloud_init": true } }),
@@ -1029,11 +1132,6 @@ mod tests {
                 "{path}: {found:?}"
             );
         }
-        // Its steps have no field of their own.
-        let flatpak = json!({ "apps": { "custom": { "flatpak": ["org.example.App"] } } });
-        assert_ne!(on_alpine(flatpak), [""; 0]);
-        let neovim_setup = json!({ "apps": { "catalog": ["neovim", "lazyvim"] } });
-        assert_ne!(on_alpine(neovim_setup), [""; 0]);
     }
 
     #[test]

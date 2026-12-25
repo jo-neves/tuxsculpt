@@ -1,5 +1,12 @@
 # Desktops, sign-in screens, file managers, shells, fonts and input methods.
 
+# What every desktop needs. systemd does it on the other distros: elogind gives people a session, and
+# no package turns it or D-Bus on.
+["desktop"]
+install.any = []
+install.alpine = ["dbus", "elogind", "polkit-elogind", "font-dejavu"]
+services.alpine = ["dbus", "elogind"]
+
 ["desktop.environments.kde"]
 details = "A full desktop that looks familiar to Windows users, with many settings."
 pick_if = "You want a complete desktop you can customize in detail."
@@ -10,7 +17,9 @@ install.ubuntu = ["kde-plasma-desktop", "sddm-theme-breeze"]
 # KWin loads OpenGL ES while it runs, so Fedora's packages only recommend it, and KWin crashes
 # without it.
 install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze", "libglvnd-gles"]
-install.alpine = ["plasma-desktop", "plasma-workspace", "konsole"]
+install.alpine = ["plasma-desktop-meta", "konsole", "sddm-breeze"]
+# Its Discover needs a library that the release doesn't have, so the rest is named.
+install."alpine@3.22" = ["plasma-desktop", "plasma-workspace", "systemsettings", "plasma-nm", "plasma-pa", "kscreen", "powerdevil", "bluedevil", "dolphin", "konsole", "sddm-breeze"]
 
 ["desktop.environments.gnome"]
 details = "A full desktop with a simple layout and few settings. The default on Ubuntu and Fedora Workstation."
@@ -28,7 +37,7 @@ install.arch = ["xfce4"]
 install.debian = ["xfce4"]
 install.ubuntu = ["xfce4"]
 install.fedora = ["xfce4-session", "xfdesktop", "xfce4-panel", "xfce4-terminal"]
-install.alpine = ["xfce4", "xfce4-terminal"]
+install.alpine = ["xfce4", "xfce4-terminal", "xfce4-screensaver", "gvfs", "adwaita-icon-theme", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
 
 ["desktop.environments.lxqt"]
 details = "A very light desktop."
@@ -36,7 +45,7 @@ install.arch = ["lxqt"]
 install.debian = ["lxqt"]
 install.ubuntu = ["lxqt"]
 install.fedora = ["lxqt-session", "lxqt-panel", "qterminal"]
-install.alpine = ["lxqt-desktop"]
+install.alpine = ["lxqt-desktop", "openbox", "qterminal", "gvfs", "udisks2", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
 
 ["desktop.environments.cinnamon"]
 details = "A traditional desktop with a start menu, made by Linux Mint."
@@ -52,7 +61,7 @@ install.arch = ["mate"]
 install.debian = ["mate-desktop-environment"]
 install.ubuntu = ["mate-desktop-environment"]
 install.fedora = ["mate-session-manager", "mate-panel", "mate-terminal"]
-install.alpine = ["mate-desktop-environment"]
+install.alpine = ["mate-desktop-environment", "gvfs", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
 
 ["desktop.environments.budgie"]
 install.arch = ["budgie-desktop"]
@@ -70,7 +79,7 @@ install.alpine = ["cosmic-session"]
 details = "A tiling window manager with animations. You set it up in a text file."
 pick_if = "You like building your own desktop and working from the keyboard."
 install.arch = ["hyprland", "xdg-desktop-portal-hyprland", "hyprlauncher", "kitty", "brightnessctl", "playerctl", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
-install.alpine = ["hyprland"]
+unsupported.alpine = "Alpine's Hyprland is too old for the config that tuxsculpt writes."
 unsupported.ubuntu = "Ubuntu's Hyprland is too old for the config that tuxsculpt writes."
 
 ["desktop.environments.sway"]
@@ -82,12 +91,13 @@ install.debian = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-des
 install."debian@12" = ["sway", "foot", "suckless-tools", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 install.ubuntu = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 install.fedora = ["sway", "foot", "wmenu", "brightnessctl", "xorg-x11-server-Xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
+install.alpine = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 
 ["desktop.environments.niri"]
 details = "Arranges windows in a strip you scroll through."
 install.arch = ["niri", "alacritty", "fuzzel", "xwayland-satellite", "xdg-desktop-portal-gnome", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
 install.fedora = ["niri", "alacritty", "fuzzel", "xwayland-satellite", "xdg-desktop-portal-gnome", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
-install.alpine = ["niri"]
+unsupported.alpine = "Alpine's niri doesn't come with the config that tuxsculpt starts from."
 
 ["desktop.environments.i3"]
 details = "A tiling window manager for X11."
@@ -110,7 +120,7 @@ install.fedora = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-x11-server-Xorg"
 install.arch = ["river-classic", "foot", "wmenu", "xdg-desktop-portal-wlr", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
 # Its "river" package is the newer river, which needs a separate window manager.
 install.fedora = ["river-classic", "foot", "wmenu", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
-install.alpine = ["river"]
+unsupported.alpine = "Alpine's river doesn't come with the config that tuxsculpt starts from."
 
 ["desktop.display_manager.sddm"]
 pick_if = "You use KDE Plasma or LXQt."
@@ -144,6 +154,7 @@ install.arch = ["greetd", "greetd-tuigreet"]
 install.debian = ["greetd", "tuigreet"]
 install.ubuntu = ["greetd", "tuigreet"]
 install.fedora = ["greetd", "tuigreet"]
+install.alpine = ["greetd", "greetd-tuigreet"]
 unsupported."debian@12" = "Debian 12 doesn't package tuigreet, the sign-in screen that tuxsculpt sets up for greetd."
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package tuigreet, the sign-in screen that tuxsculpt sets up for greetd."
 services.any = ["greetd"]
@@ -311,6 +322,7 @@ install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
 install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
+install.alpine = ["adw-gtk3", "librsvg", "dconf"]
 
 ["themes.theme.nord"]
 install.any = []
@@ -318,6 +330,7 @@ install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
 install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
+install.alpine = ["adw-gtk3", "librsvg", "dconf"]
 
 ["themes.theme.dracula"]
 install.any = []
@@ -325,6 +338,7 @@ install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
 install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
+install.alpine = ["adw-gtk3", "librsvg", "dconf"]
 
 ["themes.theme.gruvbox"]
 install.any = []
@@ -332,6 +346,7 @@ install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
 install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
+install.alpine = ["adw-gtk3", "librsvg", "dconf"]
 
 ["themes.theme.tokyo-night"]
 install.any = []
@@ -339,6 +354,7 @@ install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
 install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
+install.alpine = ["adw-gtk3", "librsvg", "dconf"]
 
 ["themes.theme.rose-pine"]
 install.any = []
@@ -346,3 +362,4 @@ install.arch = ["adw-gtk-theme", "qt6ct", "librsvg", "dconf"]
 install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
+install.alpine = ["adw-gtk3", "librsvg", "dconf"]

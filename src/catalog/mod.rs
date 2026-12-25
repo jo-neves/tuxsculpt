@@ -15,7 +15,7 @@ use serde::{
     de::{self, IntoDeserializer},
 };
 
-use crate::config::system::{DistroName, Firmware};
+use crate::config::system::{DistroName, Firmware, Init};
 
 pub use self::explain::{ExplainError, Explanation, ValueHelp, explain};
 pub use self::options::option_paths;
@@ -142,6 +142,9 @@ pub struct Entry {
     prebuilt: PerDistro<BTreeMap<String, Vec<String>>>,
     #[serde(default)]
     services: PerDistro<Vec<String>>,
+    /// The services without systemd, on distros that also have it, when they have other names.
+    #[serde(default)]
+    init_scripts: PerDistro<Vec<String>>,
     #[serde(default)]
     headers: PerDistro<Vec<String>>,
     /// For graphics drivers: what `graphics.video_acceleration` adds.
@@ -280,10 +283,14 @@ impl Entry {
         Some(sources.map(|source| self.source(target, source)).collect())
     }
 
-    /// Returns the services to turn on.
+    /// Returns the services to turn on, by the names that `init` knows them by.
     #[must_use]
-    pub fn services(&self, distro: DistroName) -> &[String] {
-        self.services.for_distro(distro).map_or(&[], Vec::as_slice)
+    pub fn services(&self, distro: DistroName, init: Init) -> &[String] {
+        self.init_scripts
+            .for_distro(distro)
+            .filter(|_| init != Init::Systemd)
+            .or_else(|| self.services.for_distro(distro))
+            .map_or(&[], Vec::as_slice)
     }
 }
 

@@ -319,13 +319,14 @@ services.any = ["cloud-init"]
 details = "The repository has 1 folder per app, and stow links the files into your home folder."
 install.any = ["stow", "git"]
 
+# Many repositories have scripts for Bash, which Alpine doesn't come with.
 ["dotfiles.method.chezmoi"]
 details = "Supports templates and secrets, so 1 repository can work on several computers."
 install.arch = ["chezmoi", "git"]
 install.debian = ["script:https://get.chezmoi.io", "git"]
 install.ubuntu = ["script:https://get.chezmoi.io", "git"]
 install.fedora = ["chezmoi", "git"]
-install.alpine = ["chezmoi", "git"]
+install.alpine = ["chezmoi", "git", "bash"]
 
 ["dotfiles.method.yadm"]
 install.arch = ["yadm", "git"]
@@ -337,7 +338,7 @@ install.alpine = ["yadm", "git"]
 ["dotfiles.method.auto"]
 install.arch = ["git", "stow", "chezmoi"]
 install.fedora = ["git", "stow", "chezmoi"]
-install.alpine = ["git", "stow", "chezmoi"]
+install.alpine = ["git", "stow", "chezmoi", "bash"]
 # The layout is only known after the clone, so chezmoi has to be there before it.
 unsupported.debian = "Debian doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
 unsupported.ubuntu = "Ubuntu doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
@@ -347,3 +348,4 @@ install.any = ["git"]
 install.any = ["git"]
 ["dotfiles.method.script"]
 install.any = ["git"]
+install.alpine = ["git", "bash"]

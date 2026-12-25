@@ -17,6 +17,8 @@ use crate::{
 };
 
 const BASH: &str = include_str!("../../../assets/shell/bashrc");
+/// Bash only reads `.bashrc` by itself in shells that nobody signed in to.
+const BASH_LOGIN: &str = "# Written by tuxsculpt.\n[[ -r ~/.bashrc ]] && . ~/.bashrc\n";
 const ZSH: &str = include_str!("../../../assets/shell/zshrc");
 const FISH: &str = include_str!("../../../assets/shell/config.fish");
 const NUSHELL: &str = include_str!("../../../assets/shell/config.nu");
@@ -61,7 +63,13 @@ fn write_profile(
     distro: DistroName,
 ) -> Result<(), Failure> {
     let (path, settings) = match profile {
-        ShellProfile::Minimal => return home.write(".bashrc", BASH),
+        ShellProfile::Minimal => {
+            // The other distros give new users a file like this.
+            if distro == DistroName::Alpine {
+                home.write(".bash_profile", BASH_LOGIN)?;
+            }
+            return home.write(".bashrc", BASH);
+        }
         ShellProfile::ModernZsh => (".zshrc", ZSH),
         ShellProfile::FishFriendly => (".config/fish/config.fish", FISH),
         ShellProfile::Nushell => (".config/nushell/config.nu", NUSHELL),
@@ -79,7 +87,7 @@ fn bat(distro: DistroName) -> &'static str {
 /// Returns the folder that has a folder for each zsh plugin.
 fn zsh_plugins(distro: DistroName) -> &'static str {
     match distro {
-        DistroName::Arch => "/usr/share/zsh/plugins",
+        DistroName::Arch | DistroName::Alpine => "/usr/share/zsh/plugins",
         _ => "/usr/share",
     }
 }
@@ -169,12 +177,26 @@ mod tests {
         let arch = zsh("arch");
         assert!(arch.has_input("alias cat='bat "));
         assert!(arch.has_input("source /usr/share/zsh/plugins/zsh-autosuggestions/"));
+        let alpine = zsh("alpine");
+        assert!(alpine.has_input("alias cat='bat "));
+        assert!(alpine.has_input("source /usr/share/zsh/plugins/zsh-autosuggestions/"));
         let debian = zsh("debian");
         assert!(debian.has_input("alias cat='batcat "));
         assert!(debian.has_input("source /usr/share/zsh-syntax-highlighting/"));
         let fedora = zsh("fedora");
         assert!(fedora.has_input("alias cat='bat "));
         assert!(fedora.has_input("source /usr/share/zsh-autosuggestions/"));
+    }
+
+    #[test]
+    fn signing_in_on_alpine_reads_the_bash_settings() {
+        let minimal = |distro: &str| {
+            run(&json!({ "distro": { "name": distro }, "shell": { "profile": "minimal" } }))
+        };
+        let alpine = minimal("alpine");
+        alpine.find("/home/ana/.bashrc");
+        assert!(alpine.find(".bash_profile").has_input(". ~/.bashrc\n"));
+        assert!(!minimal("debian").lines().concat().contains(".bash_profile"));
     }
 
     #[test]

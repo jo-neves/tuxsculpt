@@ -627,7 +627,12 @@ impl Builder<'_> {
             .selections
             .iter()
             .filter_map(|selection| Catalog::get().entry(&selection.key))
-            .flat_map(|entry| entry.services(resolved.target.distro).iter().cloned());
+            .flat_map(|entry| {
+                entry
+                    .services(resolved.target.distro, resolved.init)
+                    .iter()
+                    .cloned()
+            });
         let from_config = chosen
             .into_iter()
             .flatten()

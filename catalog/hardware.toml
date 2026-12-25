@@ -135,6 +135,7 @@ services.any = ["power-profiles-daemon"]
 # D-Bus starts it there, and it has no service. No package turns D-Bus on.
 install.alpine = ["power-profiles-daemon", "dbus"]
 services.alpine = ["dbus"]
+init_scripts.debian = ["dbus"]
 
 ["hardware.power.tlp"]
 details = "Saves more battery with no interaction, with many settings in a text file."
@@ -153,6 +154,8 @@ install.any = ["modemmanager"]
 install.fedora = ["ModemManager"]
 services.any = ["ModemManager"]
 services.alpine = ["modemmanager"]
+# It has no init script there. D-Bus starts it.
+init_scripts.debian = ["dbus"]
 
 ["hardware.surface"]
 details = "Adds touch, pen and camera support on many Surface models."
@@ -217,6 +220,7 @@ details = "The default on most distros. Also runs apps made for PulseAudio and J
 pick_if = "You're not sure. This is the right choice for almost everyone."
 install.any = ["pipewire", "wireplumber", "pipewire-pulse"]
 install.fedora = ["pipewire", "wireplumber", "pipewire-pulseaudio"]
+install.alpine = ["pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "rtkit"]
 
 ["audio.server.pulseaudio"]
 details = "The older sound server. Pick it only if PipeWire doesn't work with your hardware."
@@ -235,12 +239,14 @@ install.alpine = ["pipewire-jack", "rtkit"]
 ["network.manager.networkmanager"]
 pick_if = "You use a desktop or a laptop."
 install.arch = ["networkmanager"]
-install.debian = ["network-manager"]
-install.ubuntu = ["network-manager"]
+# Their package only recommends what Wi-Fi with a password needs.
+install.debian = ["network-manager", "wpasupplicant"]
+install.ubuntu = ["network-manager", "wpasupplicant"]
 install.fedora = ["NetworkManager", "NetworkManager-wifi"]
 install.alpine = ["networkmanager", "networkmanager-wifi"]
 services.any = ["NetworkManager"]
 services.alpine = ["networkmanager"]
+init_scripts.debian = ["network-manager"]
 
 ["network.manager.systemd-networkd"]
 pick_if = "You run a server with a wired connection."

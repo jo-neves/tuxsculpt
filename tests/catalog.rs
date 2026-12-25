@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use tuxsculpt::{
     catalog::{Availability, Catalog, ExplainError, Extra, Source, Target, explain, option_paths},
-    config::system::{DistroName, Firmware},
+    config::system::{DistroName, Firmware, Init},
 };
 
 fn target(distro: DistroName) -> Target {
@@ -489,6 +489,71 @@ fn a_service_that_alpine_does_not_have_is_not_turned_on() {
         .entry("hardware.power.power-profiles-daemon")
         .unwrap();
     // D-Bus starts it there, and turning on a missing service would stop the install.
-    assert_eq!(entry.services(DistroName::Alpine), ["dbus"]);
-    assert_eq!(entry.services(DistroName::Arch), ["power-profiles-daemon"]);
+    let services = |distro, init| entry.services(distro, init);
+    assert_eq!(services(DistroName::Alpine, Init::Openrc), ["dbus"]);
+    assert_eq!(
+        services(DistroName::Arch, Init::Systemd),
+        ["power-profiles-daemon"]
+    );
+}
+
+#[test]
+fn network_manager_can_connect_to_wi_fi() {
+    for distro in [DistroName::Debian, DistroName::Ubuntu] {
+        // Its package only recommends it, and recommended packages aren't installed.
+        assert_installs("network.manager.networkmanager", distro, "wpasupplicant");
+    }
+}
+
+#[track_caller]
+fn assert_installs(key: &str, distro: DistroName, package: &str) {
+    let entry = Catalog::get().entry(key).unwrap();
+    let Availability::Available(sources) = entry.availability(&target(distro)) else {
+        panic!("{distro} has {key}");
+    };
+    assert!(
+        sources.contains(&Source::Package(package.to_owned())),
+        "{key} on {distro}: {sources:?}"
+    );
+}
+
+#[test]
+fn neovim_setups_can_compile_their_parsers() {
+    for setup in ["lazyvim", "nvchad", "astronvim", "lunarvim"] {
+        let key = format!("apps.catalog.{setup}");
+        // Their gcc comes without the C library's headers.
+        assert_installs(&key, DistroName::Debian, "libc6-dev");
+        assert_installs(&key, DistroName::Ubuntu, "libc6-dev");
+        assert_installs(&key, DistroName::Alpine, "musl-dev");
+    }
+}
+
+#[test]
+fn alpine_has_bash_for_the_scripts_in_dotfiles() {
+    for method in ["auto", "chezmoi", "script"] {
+        let key = format!("dotfiles.method.{method}");
+        assert_installs(&key, DistroName::Alpine, "bash");
+    }
+}
+
+#[test]
+fn debian_s_init_scripts_have_their_own_names() {
+    let services = |key: &str, init| {
+        let entry = Catalog::get().entry(key).unwrap();
+        entry.services(DistroName::Debian, init).to_vec()
+    };
+    let network = "network.manager.networkmanager";
+    assert_eq!(services(network, Init::Systemd), ["NetworkManager"]);
+    for init in [Init::Openrc, Init::Runit] {
+        assert_eq!(services(network, init), ["network-manager"]);
+        // These have no init script. D-Bus starts them.
+        for key in [
+            "hardware.power.power-profiles-daemon",
+            "hardware.mobile_broadband",
+        ] {
+            assert_eq!(services(key, init), ["dbus"], "{key}");
+        }
+        // The names that are the same aren't repeated.
+        assert_eq!(services("security.ssh.enable", init), ["ssh"]);
+    }
 }

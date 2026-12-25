@@ -61,7 +61,8 @@ impl Chroot<'_> {
             format!("HOME={home}"),
             format!("USER={user}"),
             format!("LOGNAME={user}"),
-            "PATH=/usr/local/bin:/usr/bin".to_owned(),
+            // Only Alpine has programs in `/bin` that aren't in `/usr/bin` too.
+            "PATH=/usr/local/bin:/usr/bin:/bin".to_owned(),
             "LANG=C.UTF-8".to_owned(),
             program.to_owned(),
         ];
@@ -383,6 +384,29 @@ pub(in crate::exec) fn configure_network(
         _ => {}
     }
     Ok(())
+}
+
+/// Returns the serial ports that the kernel writes to, such as `ttyS0`.
+pub(super) fn serial_ports(resolved: &Resolved) -> impl Iterator<Item = &str> {
+    let boot = resolved.config.boot.as_ref();
+    let parameters = boot.and_then(|boot| boot.kernel_parameters.as_ref());
+    parameters
+        .into_iter()
+        .flatten()
+        .filter_map(|parameter| parameter.strip_prefix("console="))
+        .filter_map(|console| console.split(',').next())
+        .filter(|port| {
+            port.starts_with("ttyS") && port.chars().all(|part| part.is_ascii_alphanumeric())
+        })
+}
+
+/// Adds a line to `/etc/inittab`, or replaces the one with the same `id` from an earlier try.
+pub(super) fn set_inittab_line(chroot: Chroot, id: &str, line: &str) -> Result<(), Failure> {
+    let remove = format!("/^{id}:/d");
+    let add = format!("$a {line}");
+    chroot
+        .run("sed", ["-i", "-e", &remove, "-e", &add, "/etc/inittab"])
+        .map(|_| ())
 }
 
 /// Lets programs look up the computer's own name, on distros without another way to.

@@ -2,7 +2,10 @@
 //! names services.
 
 use super::system::Chroot;
-use crate::{config::system::Init, exec::Failure};
+use crate::{
+    config::system::{DistroName, Init},
+    exec::{Failure, succeeded},
+};
 
 /// One init system's way of choosing the services that start with the computer.
 pub(in crate::exec) trait InitBackend {
@@ -14,16 +17,21 @@ pub(in crate::exec) trait InitBackend {
     fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure>;
 }
 
-/// Returns the backend of `init`. The other inits are refused before the first step, so the error
-/// here only guards that check.
-pub(in crate::exec) fn backend(init: Init) -> Result<&'static dyn InitBackend, Failure> {
-    match init {
-        Init::Systemd => Ok(&Systemd),
-        Init::Openrc => Ok(&Openrc),
+/// Returns the backend of `init` on `distro`. The others are refused before the first step, so the
+/// error here only guards that check.
+pub(in crate::exec) fn backend(
+    distro: DistroName,
+    init: Init,
+) -> Result<&'static dyn InitBackend, Failure> {
+    match (distro, init) {
+        (_, Init::Systemd) => Ok(&Systemd),
+        (DistroName::Alpine, Init::Openrc) => Ok(&Openrc),
+        (DistroName::Debian, Init::Openrc) => Ok(&InitScripts),
+        (DistroName::Debian, Init::Runit) => Ok(&Runit),
         // Another init changes the plan, so the install can't be continued with `--resume`.
-        Init::Runit | Init::S6 | Init::Dinit => Err(Failure::in_config(
+        _ => Err(Failure::in_config(
             "not_supported_yet",
-            "Only systemd and OpenRC can be installed so far.".to_owned(),
+            format!("This init system can't be installed on {distro} yet."),
         )),
     }
 }
@@ -101,6 +109,87 @@ impl InitBackend for Openrc {
     }
 }
 
+/// Turns Debian's init scripts on and off. Its tool keeps `OpenRC`'s runlevels in step, and fails
+/// for a service without a script.
+pub(in crate::exec) struct InitScripts;
+
+impl InitScripts {
+    fn update(chroot: Chroot, services: &[&str], action: &str) -> Result<(), Failure> {
+        for service in services {
+            chroot.run("update-rc.d", [service, action])?;
+        }
+        Ok(())
+    }
+}
+
+impl InitBackend for InitScripts {
+    fn enable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
+        Self::update(chroot, services, "enable")
+    }
+
+    fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
+        Self::update(chroot, services, "disable")
+    }
+}
+
+/// Turns services on and off for Debian's runit. It has its own version of a few services, and
+/// starts the init scripts of the others. When it has its own, it ignores the script.
+pub(in crate::exec) struct Runit;
+
+impl Runit {
+    /// Returns the folder of runit's own version of a service, if it has one.
+    fn own_service(chroot: Chroot, service: &str) -> Result<Option<String>, Failure> {
+        let folder = format!("/etc/sv/{service}");
+        let exists = succeeded(chroot.run("test", ["-d", &folder]))?;
+        Ok(exists.then_some(folder))
+    }
+
+    /// Starts a service that runit has itself.
+    pub(super) fn add(chroot: Chroot, folder: &str) -> Result<(), Failure> {
+        chroot.run("update-service", ["--add", folder]).map(|_| ())
+    }
+
+    /// Turns off a service that runit has itself.
+    pub(super) fn remove(chroot: Chroot, service: &str) -> Result<(), Failure> {
+        // Removing one that's already off fails.
+        let link = format!("/etc/service/{service}");
+        if !succeeded(chroot.run("test", ["-L", &link]))? {
+            return Ok(());
+        }
+        let folder = format!("/etc/sv/{service}");
+        chroot
+            .run("update-service", ["--remove", &folder])
+            .map(|_| ())
+    }
+}
+
+impl InitBackend for Runit {
+    fn enable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
+        for service in services {
+            match Self::own_service(chroot, service)? {
+                Some(folder) => Self::add(chroot, &folder)?,
+                None => InitScripts.enable(chroot, &[service])?,
+            }
+        }
+        Ok(())
+    }
+
+    fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
+        for service in services {
+            if Self::own_service(chroot, service)?.is_some() {
+                Self::remove(chroot, service)?;
+                // Some of its own, such as those of the consoles, have no init script.
+                let script = format!("/etc/init.d/{service}");
+                if !succeeded(chroot.run("test", ["-e", &script]))? {
+                    continue;
+                }
+            }
+            InitScripts.disable(chroot, &[service])?;
+        }
+        Ok(())
+    }
+}
+
 /// Returns the runlevels that `service` is in, from the output of `rc-update show --all`.
 fn runlevels_of<'a>(enabled: &'a str, service: &str) -> Vec<&'a str> {
     let line = enabled.lines().find_map(|line| {
@@ -122,7 +211,7 @@ mod tests {
     #[test]
     fn systemd_turns_services_on_and_off_with_systemctl() {
         let runner = Recorder::default();
-        let systemd = backend(Init::Systemd).unwrap();
+        let systemd = backend(DistroName::Arch, Init::Systemd).unwrap();
         systemd.enable(chroot(&runner), &["sshd", "cups"]).unwrap();
         systemd.disable(chroot(&runner), &["bluetooth"]).unwrap();
         runner.find("systemctl enable -- sshd cups");
@@ -132,7 +221,7 @@ mod tests {
     #[test]
     fn openrc_starts_services_once_the_system_is_up() {
         let runner = Recorder::default();
-        let openrc = backend(Init::Openrc).unwrap();
+        let openrc = backend(DistroName::Alpine, Init::Openrc).unwrap();
         openrc
             .enable(chroot(&runner), &["sshd", "chronyd"])
             .unwrap();
@@ -144,7 +233,7 @@ mod tests {
     fn openrc_removes_a_service_from_each_of_its_runlevels() {
         let shown = "            chronyd | boot default\n               sshd | default\n";
         let runner = Recorder::default().answer("rc-update show", shown);
-        let openrc = backend(Init::Openrc).unwrap();
+        let openrc = backend(DistroName::Alpine, Init::Openrc).unwrap();
         openrc.disable(chroot(&runner), &["chronyd"]).unwrap();
         runner.find("rc-update del chronyd boot");
         runner.find("rc-update del chronyd default");
@@ -154,7 +243,7 @@ mod tests {
     #[test]
     fn openrc_leaves_a_service_that_is_already_off() {
         let runner = Recorder::default().answer("rc-update show", "  sshd | default\n");
-        let openrc = backend(Init::Openrc).unwrap();
+        let openrc = backend(DistroName::Alpine, Init::Openrc).unwrap();
         openrc.disable(chroot(&runner), &["chronyd"]).unwrap();
         runner.find("rc-service --exists chronyd");
         assert!(!runner.lines().iter().any(|line| line.contains(" del ")));
@@ -163,7 +252,7 @@ mod tests {
     #[test]
     fn openrc_fails_to_turn_off_a_service_that_does_not_exist() {
         let runner = Recorder::default().fail("rc-service --exists nosuch");
-        let openrc = backend(Init::Openrc).unwrap();
+        let openrc = backend(DistroName::Alpine, Init::Openrc).unwrap();
         assert!(openrc.disable(chroot(&runner), &["nosuch"]).is_err());
     }
 
@@ -186,9 +275,78 @@ mod tests {
     }
 
     #[test]
+    fn debian_turns_init_scripts_on_and_off_with_its_own_tool() {
+        for init in [Init::Openrc, Init::Runit] {
+            // Only runit has services of its own, and these aren't among them.
+            let runner = Recorder::default().fail("test -d /etc/sv/");
+            let scripts = backend(DistroName::Debian, init).unwrap();
+            scripts.enable(chroot(&runner), &["ssh", "cron"]).unwrap();
+            scripts.disable(chroot(&runner), &["cups"]).unwrap();
+            runner.find("update-rc.d ssh enable");
+            runner.find("update-rc.d cron enable");
+            runner.find("update-rc.d cups disable");
+            let lines = runner.lines().join("\n");
+            assert!(!lines.contains("rc-update"), "{init:?}: {lines}");
+        }
+    }
+
+    #[test]
+    fn debian_fails_when_a_service_has_no_init_script() {
+        let runner = Recorder::default()
+            .fail("test -d /etc/sv/nosuch")
+            .fail("update-rc.d nosuch");
+        let scripts = backend(DistroName::Debian, Init::Runit).unwrap();
+        assert!(scripts.enable(chroot(&runner), &["nosuch"]).is_err());
+        assert!(scripts.disable(chroot(&runner), &["nosuch"]).is_err());
+    }
+
+    #[test]
+    fn runit_turns_on_its_own_service_instead_of_the_init_script() {
+        // runit never starts the init script of a service that it has itself.
+        let runner = Recorder::default();
+        let runit = backend(DistroName::Debian, Init::Runit).unwrap();
+        runit.enable(chroot(&runner), &["ssh"]).unwrap();
+        runner.find("update-service --add /etc/sv/ssh");
+        assert!(!runner.lines().concat().contains("update-rc.d"));
+    }
+
+    #[test]
+    fn runit_turns_off_both_its_own_service_and_the_init_script() {
+        let runner = Recorder::default();
+        let runit = backend(DistroName::Debian, Init::Runit).unwrap();
+        runit.disable(chroot(&runner), &["ssh"]).unwrap();
+        runner.find("update-service --remove /etc/sv/ssh");
+        runner.find("update-rc.d ssh disable");
+    }
+
+    #[test]
+    fn runit_turns_off_its_own_service_without_an_init_script() {
+        let runner = Recorder::default().fail("test -e /etc/init.d/getty-tty6");
+        let runit = backend(DistroName::Debian, Init::Runit).unwrap();
+        runit.disable(chroot(&runner), &["getty-tty6"]).unwrap();
+        runner.find("update-service --remove /etc/sv/getty-tty6");
+        // It fails for a service without a script.
+        assert!(!runner.lines().concat().contains("update-rc.d"));
+    }
+
+    #[test]
+    fn runit_leaves_a_service_that_is_already_off() {
+        let runner = Recorder::default().fail("test -L /etc/service/ssh");
+        let runit = backend(DistroName::Debian, Init::Runit).unwrap();
+        runit.disable(chroot(&runner), &["ssh"]).unwrap();
+        assert!(!runner.lines().concat().contains("--remove"));
+    }
+
+    #[test]
     fn other_inits_are_not_supported_yet() {
-        for init in [Init::Runit, Init::S6, Init::Dinit] {
-            assert!(backend(init).is_err(), "{init:?}");
+        for (distro, init) in [
+            (DistroName::Alpine, Init::Runit),
+            (DistroName::Alpine, Init::S6),
+            (DistroName::Arch, Init::Openrc),
+            (DistroName::Arch, Init::Dinit),
+            (DistroName::Debian, Init::S6),
+        ] {
+            assert!(backend(distro, init).is_err(), "{distro} {init:?}");
         }
     }
 }
