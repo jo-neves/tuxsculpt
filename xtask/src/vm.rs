@@ -170,8 +170,12 @@ impl Vm {
                     self.unread.push_str(&String::from_utf8_lossy(&bytes));
                     continue;
                 }
-                Err(RecvTimeoutError::Timeout) => "it took too long",
-                Err(RecvTimeoutError::Disconnected) => "the machine stopped",
+                Err(RecvTimeoutError::Timeout) => "it took too long".to_owned(),
+                // How it ended tells a crash of the system from a stopped QEMU.
+                Err(RecvTimeoutError::Disconnected) => match self.process.wait() {
+                    Ok(status) => format!("the machine stopped ({status})"),
+                    Err(error) => format!("the machine stopped ({error})"),
+                },
             };
             let start = self.unread.len().saturating_sub(2000);
             let start = self.unread.ceil_char_boundary(start);

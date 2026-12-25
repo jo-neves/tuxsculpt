@@ -28,6 +28,8 @@ const IMAGES: &str = "distro-images";
 struct System {
     name: &'static str,
     distro: &'static str,
+    /// `None` is the distro's own.
+    init: Option<&'static str>,
     firmware: Firmware,
     encrypted: bool,
     filesystem: &'static str,
@@ -45,10 +47,11 @@ struct System {
     is_image: bool,
 }
 
-const SYSTEMS: [System; 12] = [
+const SYSTEMS: [System; 14] = [
     System {
         name: "debian",
         distro: "debian",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: false,
         filesystem: "ext4",
@@ -63,6 +66,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "debian-luks",
         distro: "debian",
+        init: None,
         firmware: Firmware::Bios,
         encrypted: true,
         filesystem: "btrfs",
@@ -77,6 +81,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "ubuntu",
         distro: "ubuntu",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: false,
         filesystem: "ext4",
@@ -91,6 +96,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "ubuntu-luks",
         distro: "ubuntu",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: true,
         filesystem: "ext4",
@@ -105,6 +111,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "fedora",
         distro: "fedora",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: false,
         filesystem: "ext4",
@@ -119,6 +126,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "fedora-luks",
         distro: "fedora",
+        init: None,
         firmware: Firmware::Bios,
         encrypted: true,
         filesystem: "btrfs",
@@ -133,6 +141,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "debian-systemd-boot",
         distro: "debian",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: true,
         filesystem: "btrfs",
@@ -147,6 +156,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "ubuntu-systemd-boot",
         distro: "ubuntu",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: false,
         filesystem: "ext4",
@@ -161,6 +171,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "fedora-systemd-boot",
         distro: "fedora",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: true,
         filesystem: "btrfs",
@@ -175,6 +186,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "alpine",
         distro: "alpine",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: false,
         filesystem: "ext4",
@@ -189,6 +201,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "alpine-luks",
         distro: "alpine",
+        init: None,
         firmware: Firmware::Bios,
         encrypted: true,
         filesystem: "btrfs",
@@ -203,6 +216,7 @@ const SYSTEMS: [System; 12] = [
     System {
         name: "alpine-image",
         distro: "alpine",
+        init: None,
         firmware: Firmware::Uefi,
         encrypted: false,
         filesystem: "ext4",
@@ -210,6 +224,36 @@ const SYSTEMS: [System; 12] = [
         network: None,
         loader: "grub",
         apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: true,
+    },
+    System {
+        name: "debian-openrc",
+        distro: "debian",
+        init: Some("openrc"),
+        firmware: Firmware::Bios,
+        encrypted: true,
+        filesystem: "btrfs",
+        swap: "partition",
+        network: Some("networkmanager"),
+        loader: "grub",
+        apps: &["docker"],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+    },
+    System {
+        name: "debian-runit",
+        distro: "debian",
+        init: Some("runit"),
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: Some("networkmanager"),
+        loader: "grub",
+        apps: &["docker"],
         kernel: None,
         kernel_mark: "",
         is_image: true,
@@ -247,13 +291,14 @@ fn config(system: &System) -> Value {
     let image = system
         .is_image
         .then(|| json!({ "path": image(system), "format": "raw", "size": "14G" }));
-    // The virtual card gets Mesa. Alpine's drivers can't be installed yet.
+    // The virtual card gets Mesa. Alpine's is checked with its desktops.
     let graphics = (!system.is_alpine()).then(|| json!({ "video_acceleration": true }));
     // Alpine's own shell doesn't tell the console when it's ready. Its keymaps have other names.
     let shell = system.is_alpine().then_some("bash");
     let keymap = system.is_alpine().then_some("pt");
     json!({
         "distro": { "name": system.distro },
+        "init": system.init,
         "kernel": kernel,
         "package_management": repos,
         "disk": {
@@ -357,8 +402,10 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         ));
         // The folder is a read-only copy, so this goes to the console's log instead.
         if result.is_err() {
-            live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log")
-                .map(|log| step(&log))?;
+            // Keeps the install's own error if the log can't be read either.
+            if let Ok(log) = live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log") {
+                step(&log);
+            }
         }
         result?;
         is_unmounted(&mut live)?;
@@ -437,6 +484,10 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     let mut vm = signs_in(root, system, "start", computer)?;
     if system.is_alpine() {
         alpine_works(&mut vm, system)?;
+        return vm.power_off();
+    }
+    if system.init.is_some() {
+        debian_works_without_systemd(&mut vm, system)?;
         return vm.power_off();
     }
     let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
@@ -546,6 +597,64 @@ fn alpine_works(vm: &mut Vm, system: &System) -> Result<(), String> {
     }
     if system.encrypted {
         vm.run("sudo cryptsetup status root | grep LUKS")?;
+    }
+    for check in app_checks(system) {
+        vm.run(&check)?;
+    }
+    Ok(())
+}
+
+/// Checks an installed Debian with another init than systemd.
+fn debian_works_without_systemd(vm: &mut Vm, system: &System) -> Result<(), String> {
+    let is_runit = system.init == Some("runit");
+    let swap = if system.swap == "partition" {
+        "dm-"
+    } else {
+        "/swapfile"
+    };
+    let init = if is_runit { "runit" } else { "init" };
+    // runit has its own service for SSH. The rest are init scripts on both.
+    let ssh = if is_runit {
+        "sudo sv status /etc/service/ssh | grep '^run:'"
+    } else {
+        "sudo rc-status default | grep -E 'ssh .*started'"
+    };
+    // runit starts the last services after people can already sign in.
+    let is_running =
+        |program: &str| format!("timeout 60 sh -c 'until pgrep -x {program}; do sleep 1; done'");
+    for check in [
+        ". /etc/os-release && test \"$ID\" = debian",
+        &format!("test \"$(cat /proc/1/comm)\" = {init}"),
+        // Not even an update brings it back.
+        "! dpkg -s systemd && ! dpkg -s systemd-sysv",
+        "sudo apt-get update && sudo apt-get --simulate full-upgrade | grep -E '^0 upgraded.* 0 to remove'",
+        "test -d \"$XDG_RUNTIME_DIR\" && loginctl show-session \"$XDG_SESSION_ID\"",
+        &format!("test \"$(hostname)\" = {HOSTNAME} && getent hosts {HOSTNAME}"),
+        "test \"$(readlink /etc/localtime)\" = /usr/share/zoneinfo/Europe/Lisbon",
+        "locale | grep LANG=en_US.UTF-8",
+        "locale -a | grep -qix en_US.utf8",
+        "grep -q 'XKBLAYOUT=\"\\?pt,us' /etc/default/keyboard",
+        "nvim --version",
+        &is_running("NetworkManager"),
+        &is_running("chronyd"),
+        &is_running("cron"),
+        &is_running("rsyslogd"),
+        ssh,
+        "timeout 10 bash -c 'read -r banner < /dev/tcp/127.0.0.1/22; echo $banner' | grep SSH",
+        &format!("grep {swap} /proc/swaps"),
+        "sudo nft list ruleset | grep 'tcp dport 22'",
+        "timeout 60 sh -c 'until getent hosts debian.org; do sleep 2; done'",
+        "sudo sshd -T | grep -i 'permitrootlogin no'",
+        "test \"$(sudo stat -c %a /var/lib/tuxsculpt/state.json)\" = 600",
+        "test -s /etc/machine-id",
+        "test ! -e /usr/sbin/policy-rc.d",
+        "sudo grep '^root:!' /etc/shadow",
+        "dpkg --audit && test -z \"$(dpkg --audit)\"",
+    ] {
+        vm.run(check)?;
+    }
+    if system.encrypted {
+        vm.run("lsblk --noheadings --output TYPE | grep crypt")?;
     }
     for check in app_checks(system) {
         vm.run(&check)?;

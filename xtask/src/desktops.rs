@@ -40,7 +40,7 @@ struct Desktop {
 
 /// Returns every desktop the tests install.
 fn desktops() -> Vec<Desktop> {
-    [arch(), debian(), ubuntu_and_fedora()]
+    [arch(), debian(), ubuntu_and_fedora(), alpine()]
         .into_iter()
         .flatten()
         .collect()
@@ -231,7 +231,96 @@ fn ubuntu_and_fedora() -> Vec<Desktop> {
             checks: &[
                 "rpm -q greetd tuigreet sway mate-polkit",
                 "test \"$(stat -c %U /var/cache/tuigreet)\" = greetd",
-                "pgrep -f polkit-mate-authentication-agent-1 && pgrep -x swaybg && pgrep -x waybar",
+                "pgrep -f polkit-mate-authentication-agent-1 && pgrep -x waybar",
+                // Sway's own wallpaper would hide it.
+                "test \"$(pgrep -x swaybg | wc -l)\" = 1 && pgrep -f 'swaybg.*tuxsculpt.svg'",
+                "SWAYSOCK=\"$(ls /run/user/$(id -u)/sway-ipc.*.sock)\" swaymsg -t get_inputs | grep Portuguese",
+            ],
+        },
+    ]
+}
+
+/// Desktops on Alpine, which has no systemd to start the session, its message bus and sound.
+fn alpine() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "alpine-kde",
+            distro: "alpine",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["kde"], "display_manager": "sddm" },
+                "shell": { "profile": "modern-zsh" },
+                "themes": { "theme": "catppuccin", "flavor": "mocha" },
+                "apps": { "catalog": ["neovim", "lazyvim"] },
+                "dotfiles": {
+                    "repo": "https://github.com/mathiasbynens/dotfiles",
+                    "method": "copy",
+                    "user": USER,
+                },
+            }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &[
+                "getent passwd plantedana | cut -d: -f7 | grep -x /bin/zsh",
+                "zsh -i -c 'whence -w prompt_starship_precmd && alias ls' | grep eza",
+                "grep -x ColorScheme=Tuxsculpt ~/.config/kdeglobals",
+                "test -f ~/.aliases",
+                "test -f ~/.config/nvim/lua/config/lazy.lua && ! test -e ~/.config/nvim/.git",
+            ],
+        },
+        Desktop {
+            name: "alpine-gnome",
+            distro: "alpine",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire", "pro_audio": true },
+                "desktop": { "environments": ["gnome"], "display_manager": "gdm" },
+                "shell": { "profile": "fish-friendly" },
+                "themes": { "theme": "nord" },
+            }),
+            sign_in: "printf '[daemon]\\nAutomaticLoginEnable=True\\nAutomaticLogin=plantedana\\n' > /etc/gdm/custom.conf",
+            process: "gnome-shell",
+            checks: &[
+                "id -nG | grep -w pipewire",
+                "fish -i -c 'functions -q fish_prompt; and alias' | grep eza",
+                "gsettings get org.gnome.desktop.interface color-scheme | grep prefer-dark",
+            ],
+        },
+        Desktop {
+            name: "alpine-xfce",
+            distro: "alpine",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["xfce"], "display_manager": "lightdm" },
+                "fonts": { "families": ["noto"], "rendering": { "hinting": "slight", "subpixel": "rgb" } },
+                "apps": { "custom": { "flatpak": ["org.gnome.clocks"] } },
+            }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=xfce/' /etc/lightdm/lightdm.conf",
+            process: "xfce4-panel",
+            checks: &[
+                "flatpak info --system org.gnome.clocks",
+                "fc-match --verbose sans | grep 'hintstyle: 1'",
+            ],
+        },
+        Desktop {
+            name: "alpine-sway",
+            distro: "alpine",
+            config: json!({
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["sway"], "display_manager": "greetd" },
+                "shell": { "desktop_shell": "waybar" },
+                "themes": { "theme": "tokyo-night" },
+            }),
+            // tuigreet starts it the same way.
+            sign_in: "rm -f /run/greetd.run; printf '\\n[initial_session]\\ncommand = \"dbus-run-session sway\"\\nuser = \"plantedana\"\\n' >> /etc/greetd/config.toml",
+            process: "sway",
+            checks: &[
+                "test \"$(stat -c %U /var/cache/tuigreet)\" = greetd",
+                "pgrep -f polkit-mate-authentication-agent-1 && pgrep -x waybar",
+                // Sway's own wallpaper would hide it.
+                "test \"$(pgrep -x swaybg | wc -l)\" = 1 && pgrep -f 'swaybg.*tuxsculpt.svg'",
                 "SWAYSOCK=\"$(ls /run/user/$(id -u)/sway-ipc.*.sock)\" swaymsg -t get_inputs | grep Portuguese",
             ],
         },
@@ -247,6 +336,9 @@ fn config_for(desktop: &Desktop) -> Value {
     } else {
         "grub"
     };
+    // Alpine's own shell doesn't tell the console when it's ready.
+    let has_profile = !desktop.config["shell"]["profile"].is_null();
+    let shell = (desktop.distro == "alpine" && !has_profile).then_some("bash");
     let common = json!({
         "distro": { "name": desktop.distro },
         "disk": { "target": format!("/dev/disk/by-id/virtio-{}", desktop.name) },
@@ -260,6 +352,7 @@ fn config_for(desktop: &Desktop) -> Value {
             "name": USER,
             "admin": true,
             "password": { "secret": "e2e_user" },
+            "login_shell": shell,
         }] },
     });
     for (section, value) in common.as_object().into_iter().flatten() {
@@ -466,13 +559,17 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))?;
     let result = signs_in(root, &mut vm, desktop);
     // The disk can't be read from here, so the reasons go to the console's log.
-    if result.is_err()
-        && let Ok(log) = vm.run(
-            "sudo systemctl status --no-pager --lines 40 display-manager; \
+    let reasons = if desktop.distro == "alpine" {
+        "rc-status --all; sudo tail -n 150 /var/log/messages; ps -o user,pid,args | tail -n 60; \
+         sudo tail -n 40 /var/log/Xorg.0.log /var/log/lightdm/lightdm.log /var/log/sddm.log 2>/dev/null || true"
+    } else {
+        "sudo systemctl status --no-pager --lines 40 display-manager; \
              sudo journalctl --boot --no-pager --priority warning | tail -n 80; \
              sudo journalctl --boot --no-pager _UID=$(id -u) | grep -v -e 'platform plugin' -e 'Available platform' -e audit | tail -n 150; \
-             tail -n 40 ~/.local/share/xorg/Xorg.0.log 2>/dev/null || true",
-        )
+             tail -n 40 ~/.local/share/xorg/Xorg.0.log 2>/dev/null || true"
+    };
+    if result.is_err()
+        && let Ok(log) = vm.run(reasons)
     {
         step(&log);
     }
@@ -483,9 +580,17 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
 /// Checks the sign-in screen, signs in and runs the desktop's checks.
 fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
     let name = desktop.name;
-    let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
-    contains(&state, "running")?;
-    vm.run("systemctl is-active graphical.target display-manager")?;
+    let is_alpine = desktop.distro == "alpine";
+    let manager = desktop.config["desktop"]["display_manager"].as_str();
+    let manager = manager.unwrap_or_default();
+    if is_alpine {
+        vm.run("for level in sysinit boot default; do rc-status $level; done > services.txt; cat services.txt; ! grep -E 'stopped|crashed|inactive' services.txt")?;
+        vm.run(&format!("rc-service {manager} status"))?;
+    } else {
+        let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
+        contains(&state, "running")?;
+        vm.run("systemctl is-active graphical.target display-manager")?;
+    }
     thread::sleep(DRAWING);
     vm.screenshot(&root.join(format!("{name}-sign-in.png")))?;
 
@@ -493,18 +598,30 @@ fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
         "sudo sh -c \"{}\"",
         desktop.sign_in.replace('"', "\\\"")
     ))?;
-    vm.run("sudo systemctl restart display-manager")?;
+    if is_alpine {
+        vm.run(&format!("sudo rc-service {manager} restart"))?;
+    } else {
+        vm.run("sudo systemctl restart display-manager")?;
+    }
     let process = desktop.process;
     vm.run(&format!(
         "timeout 120 sh -c 'until pgrep -u {USER} -x {process}; do sleep 1; done'"
     ))?;
     thread::sleep(DRAWING);
     vm.screenshot(&root.join(format!("{name}.png")))?;
-    // It's still the same one, so it didn't crash and start again.
+    // It's still the same one, so it didn't crash and start again. After its name, the 20th value is
+    // when it started, in hundredths of a second. BusyBox's `ps` can't show that.
     vm.run(&format!(
-        "test \"$(ps -o etimes= -p \"$(pgrep -u {USER} -x {process} | head -1)\")\" -ge 20"
+        "started=$(sed 's/.*) //' /proc/$(pgrep -u {USER} -x {process} | head -1)/stat | cut -d' ' -f20); \
+         test $(($(cut -d. -f1 /proc/uptime) - started / 100)) -ge 20"
     ))?;
-    vm.run("systemctl --user is-active pipewire.socket")?;
+    if is_alpine {
+        // Apps made for PulseAudio connect here.
+        vm.run("pgrep -x wireplumber && test -S /run/user/$(id -u)/pulse/native")?;
+        vm.run("loginctl list-sessions --no-legend | grep seat0")?;
+    } else {
+        vm.run("systemctl --user is-active pipewire.socket")?;
+    }
     for check in desktop.checks {
         vm.run(check)?;
     }
