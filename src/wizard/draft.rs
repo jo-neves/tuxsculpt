@@ -170,6 +170,12 @@ impl Draft {
         self.own(path).or_else(|| find(&self.merged, path))
     }
 
+    /// Returns the value in the merged config, which is what an install reads.
+    #[cfg(test)]
+    pub(crate) fn merged(&self, path: &str) -> Option<&Value> {
+        find(&self.merged, path)
+    }
+
     /// Sets a field, or unsets it with `None`.
     pub(crate) fn set(&mut self, path: &str, value: Option<Value>) {
         self.copy_inherited_list(path);

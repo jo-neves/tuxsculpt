@@ -181,7 +181,7 @@ fn answer(
         return Ok(true);
     };
     if line == "-" && picker.selected.is_some() {
-        question::select(draft, field, Vec::new());
+        question::select(draft, field, &[]);
         return Ok(true);
     }
     let numbers: Result<Vec<usize>, _> = line.split_whitespace().map(str::parse).collect();
@@ -214,11 +214,11 @@ fn answer(
         .collect();
     let chosen = chosen.ok_or("plain-invalid")?;
     if picker.selected.is_some() {
-        let values = chosen
+        let values: Vec<_> = chosen
             .iter()
             .filter_map(|offer| offer.value.as_ref()?.as_str().map(str::to_owned))
             .collect();
-        question::select(draft, field, values);
+        question::select(draft, field, &values);
     } else {
         let [offer] = chosen.as_slice() else {
             return Err("plain-invalid");

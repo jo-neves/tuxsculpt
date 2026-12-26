@@ -23,6 +23,8 @@ const MIN_HEIGHT: u16 = 24;
 const WIDE: u16 = 110;
 const SIDEBAR_WIDTH: u16 = 24;
 const HELP_HEIGHT: u16 = 8;
+/// The rows that stay free for questions when there are many notes above them.
+const MIN_QUESTIONS: u16 = 4;
 
 /// Where things went on screen.
 #[derive(Default)]
@@ -157,7 +159,9 @@ fn body(frame: &mut Frame, screen: &Screen, theme: &Theme, area: Rect, drawn: &m
             if !notes.is_empty() {
                 notes.push(Line::default());
             }
-            let height = u16::try_from(notes.len()).unwrap_or(0);
+            let height = u16::try_from(notes.len())
+                .unwrap_or(u16::MAX)
+                .min(inner.height.saturating_sub(MIN_QUESTIONS));
             let [top, list] =
                 Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(inner);
             frame.render_widget(Paragraph::new(notes).style(theme.muted), top);
@@ -244,11 +248,17 @@ fn centered(area: Rect, height: u16) -> Rect {
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyCode};
+    use serde_json::json;
 
     use super::{
-        super::{app::tests::app, form::PAGES, theme::Depth},
+        super::{
+            app::tests::{app, app_on},
+            form::PAGES,
+            theme::Depth,
+        },
         *,
     };
+    use crate::detect::Hardware;
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -277,6 +287,40 @@ mod tests {
         let mut app = app();
         app.on_key(KeyCode::Enter.into());
         insta::assert_snapshot!(screen(&mut app, 80, 24));
+    }
+
+    #[test]
+    fn many_partitions_leave_room_for_the_questions() {
+        let partition = |number: u8| {
+            json!({
+                "path": format!("/dev/sda{number}"), "ids": [], "size_bytes": 50_000_000_000_u64,
+                "used_bytes": null, "filesystem": "ext4", "label": null, "mounted": false,
+            })
+        };
+        let disk = json!({
+            "path": "/dev/sda", "ids": [], "model": null, "serial": null,
+            "size_bytes": 1_000_000_000_000_u64, "removable": false, "filesystem": null,
+            "partitions": (1..=15).map(partition).collect::<Vec<_>>(),
+        });
+        let hardware: Hardware = serde_json::from_value(json!({
+            "product": null, "virtual_machine": null, "memory_bytes": null, "secure_boot": null,
+            "cpu": { "vendor": null, "architecture": "x86_64", "threads": 1, "x86_level": null },
+            "firmware": "uefi", "tpm2": false, "apple_t2": false, "gpus": [], "disks": [disk],
+        }))
+        .unwrap();
+        let mut app = app_on(json!({ "disk": { "target": "/dev/sda" } }), Some(hardware));
+        let position = PAGES.iter().position(|page| page.id == "disk").unwrap();
+        for _ in 0..position {
+            app.on_key(KeyCode::Tab.into());
+        }
+        let shown = screen(&mut app, 80, 24);
+        let label = app.screen().body;
+        let Body::Questions { rows, .. } = label else {
+            panic!("no questions");
+        };
+        let first = rows[0].split("  ").next().unwrap();
+        assert!(shown.contains(first), "{shown}");
+        assert!(shown.contains("/dev/sda1 "), "{shown}");
     }
 
     #[test]

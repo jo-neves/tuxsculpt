@@ -317,7 +317,8 @@ impl App {
             return;
         };
         if let Some(selected) = picker.selected {
-            question::select(&mut self.draft, field, selected.into_iter().collect());
+            let values: Vec<_> = selected.into_iter().collect();
+            question::select(&mut self.draft, field, &values);
             return;
         }
         if field.kind == Kind::Disk
@@ -428,12 +429,17 @@ fn line(text: &str) -> Box<TextArea<'static>> {
 #[cfg(test)]
 pub(super) mod tests {
     use jiff::civil::Date;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
+    use crate::detect::Hardware;
 
     pub(in crate::wizard) fn app() -> App {
-        let draft = Draft::new(json!({}), None, Date::constant(2026, 12, 21));
+        app_on(json!({}), None)
+    }
+
+    pub(in crate::wizard) fn app_on(document: Value, hardware: Option<Hardware>) -> App {
+        let draft = Draft::new(document, hardware, Date::constant(2026, 12, 21));
         App::new(draft, PathBuf::from("my.json"))
     }
 

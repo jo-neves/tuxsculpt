@@ -138,6 +138,7 @@ help-warning = Before you pick it
 help-fixed = Can't be changed after install without reinstalling
 help-none = There's no help for this yet.
 value-unset = Not set
+value-none = None
 value-yes = Yes
 value-no = No
 value-inherited = { $value } (from the preset)

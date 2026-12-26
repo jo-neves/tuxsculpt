@@ -193,27 +193,39 @@ fn plain(value: &Value) -> String {
 pub(super) fn selected(draft: &Draft, field: &Field) -> Vec<String> {
     match draft.value(field.path) {
         Some(Value::Array(items)) => items.iter().map(plain).collect(),
-        Some(Value::Object(entries)) => entries.keys().cloned().collect(),
+        // A null removes an entry of the preset.
+        Some(Value::Object(entries)) => entries
+            .iter()
+            .filter(|(_, settings)| !settings.is_null())
+            .map(|(name, _)| name.clone())
+            .collect(),
         _ => Vec::new(),
     }
 }
 
-/// Selects exactly `values`. An empty selection unsets the field.
-pub(super) fn select(draft: &mut Draft, field: &Field, values: Vec<String>) {
-    if values.is_empty() {
-        draft.set(field.path, None);
+/// Selects exactly `values`. An empty selection unsets the field, or empties it when the preset
+/// would fill it in again.
+pub(super) fn select(draft: &mut Draft, field: &Field, values: &[String]) {
+    // Entries that stay keep their settings.
+    let mut entries: Map<_, _> = values
+        .iter()
+        .map(|name| {
+            let settings = draft.value(&format!("{}.{name}", field.path));
+            let settings = settings.filter(|settings| !settings.is_null()).cloned();
+            (name.clone(), settings.unwrap_or_else(|| json!({})))
+        })
+        .collect();
+    // Without the field, only what the preset selects is left.
+    draft.set(field.path, None);
+    let inherited = selected(draft, field);
+    if values.is_empty() && inherited.is_empty() {
         return;
     }
     let value = if field.kind == Kind::Keys {
-        // Entries that stay keep their settings.
-        let entries: Map<_, _> = values
-            .into_iter()
-            .map(|name| {
-                let path = format!("{}.{name}", field.path);
-                let settings = draft.value(&path).cloned().unwrap_or_else(|| json!({}));
-                (name, settings)
-            })
-            .collect();
+        // Entries are merged with the preset's, so leaving one out wouldn't remove it.
+        for name in inherited {
+            entries.entry(name).or_insert(Value::Null);
+        }
         Value::Object(entries)
     } else {
         json!(values)
@@ -230,7 +242,14 @@ pub(super) fn show(draft: &Draft, text: &Text, field: &Field) -> String {
         (Kind::Secret(_), _) => text.get("value-secret"),
         (_, Value::Bool(true)) => text.get("value-yes"),
         (_, Value::Bool(false)) => text.get("value-no"),
-        (Kind::Keys, _) => selected(draft, field).join(", "),
+        (Kind::Many | Kind::Keys, _) => {
+            let names = selected(draft, field);
+            if names.is_empty() {
+                text.get("value-none")
+            } else {
+                names.join(", ")
+            }
+        }
         (kind, value) => written(kind, value),
     };
     if draft.own(field.path).is_some() {
@@ -353,11 +372,42 @@ mod tests {
         let mut draft = draft();
         draft.set("dev_envs.envs.rust.toolchain", Some(json!("stable")));
         let envs = field("dev_envs.envs", Kind::Keys);
-        select(&mut draft, &envs, vec!["rust".to_owned(), "go".to_owned()]);
+        select(&mut draft, &envs, &["rust".to_owned(), "go".to_owned()]);
         assert_eq!(
             draft.own(envs.path),
             Some(&json!({"go": {}, "rust": {"toolchain": "stable"}}))
         );
+    }
+
+    #[test]
+    fn what_the_preset_selects_can_be_unselected() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path().join("base.json");
+        let settings = json!({
+            "desktop": { "environments": ["kde"] },
+            "dev_envs": { "envs": { "rust": { "toolchain": "stable" }, "go": {} } },
+        });
+        std::fs::write(&base, settings.to_string()).unwrap();
+        let mut draft = draft();
+        draft.set("extends", Some(json!(base)));
+        let desktops = field("desktop.environments", Kind::Many);
+        let envs = field("dev_envs.envs", Kind::Keys);
+        assert_eq!(selected(&draft, &desktops), ["kde"]);
+
+        select(&mut draft, &desktops, &[]);
+        assert_eq!(selected(&draft, &desktops), Vec::<String>::new());
+        assert_eq!(show(&draft, &Text::english(), &desktops), "None");
+        select(&mut draft, &envs, &["rust".to_owned()]);
+        assert_eq!(selected(&draft, &envs), ["rust"]);
+        assert_eq!(
+            draft.own(envs.path),
+            Some(&json!({ "rust": { "toolchain": "stable" }, "go": null }))
+        );
+        select(&mut draft, &envs, &[]);
+        assert_eq!(selected(&draft, &envs), Vec::<String>::new());
+        // What's installed, and not only what's shown.
+        assert!(draft.merged("dev_envs.envs.rust").is_none());
+        assert!(draft.merged("desktop.environments.0").is_none());
     }
 
     #[test]

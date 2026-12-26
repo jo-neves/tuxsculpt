@@ -116,7 +116,7 @@ pub(crate) fn read_document(source: &str, inputs: &dyn Inputs) -> Result<Value, 
         Diagnostic::general("invalid_json", format!("This isn't valid JSON: {error}."))
             .in_file(&label)
     })?;
-    parse(&layer).map_err(|error| error.in_file(&label))?;
+    parse_layer(&layer).map_err(|error| error.in_file(&label))?;
     Ok(layer)
 }
 
@@ -279,7 +279,7 @@ fn merge_source(
             .in_file(&label)
     })?;
     // Checked here as well as after merging, to say which file a problem is in.
-    let config = parse(&layer).map_err(|error| error.in_file(&label))?;
+    let config = parse_layer(&layer).map_err(|error| error.in_file(&label))?;
     resolve_local_paths(&mut layer, source)?;
 
     if let Some(extends) = config.extends {
@@ -299,6 +299,21 @@ fn parse(json: &Value) -> Result<Config, Diagnostic> {
         }
         Diagnostic::error("invalid_value", &path, message)
     })
+}
+
+/// Checks 1 layer. An entry of a map can be `null` there, to remove the one of an earlier layer.
+fn parse_layer(layer: &Value) -> Result<Config, Diagnostic> {
+    let mut checked = layer.clone();
+    // An empty entry takes its place, so that a misspelled name is still a problem.
+    for (map, empty) in [("/dev_envs/envs", json!({})), ("/apps/custom", json!([]))] {
+        let entries = checked.pointer_mut(map).and_then(Value::as_object_mut);
+        for entry in entries.into_iter().flat_map(|entries| entries.values_mut()) {
+            if entry.is_null() {
+                *entry = empty.clone();
+            }
+        }
+    }
+    parse(&checked)
 }
 
 /// Reads a `field=value` pair. The value is JSON, or plain text when it isn't valid JSON.
@@ -328,13 +343,13 @@ fn set_layer(pair: &str) -> Result<Value, Diagnostic> {
     };
     let as_text = nested(Value::String(value.to_owned()));
     let Ok(parsed) = serde_json::from_str::<Value>(value) else {
-        return parse(&as_text).map(|_| as_text);
+        return parse_layer(&as_text).map(|_| as_text);
     };
     let as_json = nested(parsed);
-    match parse(&as_json) {
+    match parse_layer(&as_json) {
         Ok(_) => Ok(as_json),
         // `distro.release=13` reads as a number, but the field holds text.
-        Err(_) if parse(&as_text).is_ok() => Ok(as_text),
+        Err(_) if parse_layer(&as_text).is_ok() => Ok(as_text),
         Err(error) => Err(error),
     }
 }
@@ -502,6 +517,41 @@ mod tests {
         assert_eq!(read, written);
         let preset = read_document("omarchy-like", &NoInputs).unwrap();
         assert_eq!(preset, json!({"extends": "omarchy-like"}));
+    }
+
+    #[test]
+    fn null_removes_an_entry_of_a_map() {
+        let folder = tempfile::tempdir().unwrap();
+        let write = |name: &str, layer: &Value| {
+            let file = folder.path().join(name);
+            std::fs::write(&file, layer.to_string()).unwrap();
+            file.display().to_string()
+        };
+        let base = write(
+            "base.json",
+            &json!({
+                "dev_envs": { "envs": { "rust": {}, "go": {} } },
+                "apps": { "custom": { "flatpak": ["org.example.App"], "aur": ["foo"] } },
+            }),
+        );
+        let laptop = write(
+            "laptop.json",
+            &json!({ "dev_envs": { "envs": { "go": null } }, "apps": { "custom": { "aur": null } } }),
+        );
+        let load = |set: &[&str]| {
+            let set: Vec<_> = set.iter().map(|pair| (*pair).to_owned()).collect();
+            let config = load(&[base.clone(), laptop.clone()], &set, &NoInputs)?;
+            Ok::<_, Diagnostic>(serde_json::to_value(config).unwrap())
+        };
+        let merged = load(&[]).unwrap();
+        assert_eq!(merged["dev_envs"]["envs"], json!({ "rust": {} }));
+        assert_eq!(
+            merged["apps"]["custom"],
+            json!({ "flatpak": ["org.example.App"] })
+        );
+        let without_rust = load(&["dev_envs.envs.rust=null"]).unwrap();
+        assert_eq!(without_rust["dev_envs"]["envs"], json!({}));
+        assert!(load(&["dev_envs.envs.rsut=null"]).is_err());
     }
 
     #[test]
