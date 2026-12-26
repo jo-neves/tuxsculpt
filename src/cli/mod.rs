@@ -493,7 +493,7 @@ fn detect(json: bool) -> Reply {
         Err(reason) => {
             let problem = Diagnostic::general("detection_failed", reason)
                 .fix("Install util-linux, which has lsblk, and try again.");
-            Reply::failure(json, &[problem], INVALID)
+            Reply::failure(json, &[problem], NOT_READY)
         }
     }
 }

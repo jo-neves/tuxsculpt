@@ -387,6 +387,20 @@ fn detect_needs_linux() {
     assert_eq!(output.json()["problems"][0]["code"], "unsupported_host");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_computer_without_lsblk_is_not_ready() {
+    let empty = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tuxsculpt"))
+        .args(["detect", "--json"])
+        .env("PATH", empty.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("detection_failed"), "{stdout}");
+}
+
 /// Every write to `/dev/full` fails, like on a full disk.
 #[cfg(target_os = "linux")]
 #[test]
