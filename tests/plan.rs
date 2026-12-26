@@ -564,6 +564,19 @@ fn compiled_drivers_get_the_headers_of_the_chosen_kernel() {
         debian.contains(&"linux-headers-amd64".to_owned()),
         "{debian:?}"
     );
+    let liquorix = packages(
+        "ubuntu",
+        json!({
+            "kernel": { "source": "liquorix" },
+            "package_management": { "third_party_repos": ["liquorix"] },
+            "graphics": nvidia,
+        }),
+        RTX_4090,
+    );
+    assert!(
+        liquorix.contains(&"linux-headers-liquorix-amd64".to_owned()),
+        "{liquorix:?}"
+    );
 
     // Nothing to compile.
     let ubuntu = packages("ubuntu", json!({ "graphics": nvidia }), RTX_4090);

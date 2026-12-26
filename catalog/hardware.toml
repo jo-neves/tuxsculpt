@@ -65,7 +65,7 @@ offload.ubuntu = ["nvidia-prime"]
 cuda.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-cuda"]
 unsupported.debian = "Debian's open NVIDIA module doesn't compile on its kernel yet (Debian bug 1143204). Use \"nvidia-proprietary\" for GTX 900 to RTX 40 cards, or \"nouveau\" for newer ones."
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
-builds_modules = ["arch", "debian", "fedora"]
+builds_modules = ["arch", "debian", "ubuntu", "fedora"]
 
 ["graphics.gpus.driver.nvidia-proprietary"]
 details = "For GTX 900 to Volta cards. Driver 580 is the last one that supports them."
@@ -88,7 +88,7 @@ lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-libs.i686"]
 offload.ubuntu = ["nvidia-prime"]
 cuda.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-cuda"]
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
-builds_modules = ["arch", "debian", "fedora"]
+builds_modules = ["arch", "debian", "ubuntu", "fedora"]
 
 ["graphics.compute.cuda"]
 details = "Only works with NVIDIA's own driver. Fedora doesn't package CUDA's compiler, so it only gets what runs CUDA apps."
