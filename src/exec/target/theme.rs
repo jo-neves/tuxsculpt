@@ -168,6 +168,9 @@ fn system_defaults(chroot: Chroot, settings: &str) -> Result<(), Failure> {
 /// Writes Plasma's colors, and applies them and the wallpaper at the first start.
 fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
     const START: &str = ".config/autostart/tuxsculpt-theme.desktop";
+    const SCRIPT: &str = ".local/share/tuxsculpt-theme.sh";
+    /// Where Plasma keeps the wallpaper of each desktop.
+    const PLASMA_DESKTOPS: &str = ".config/plasma-org.kde.plasma.desktop-appletsrc";
     const PROFILE: &str =
         "[Appearance]\nColorScheme=Tuxsculpt\n\n[General]\nName=Tuxsculpt\nParent=FALLBACK/\n";
     home.write(".local/share/color-schemes/Tuxsculpt.colors", colors)?;
@@ -180,11 +183,24 @@ fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
     home.write(".config/konsolerc", default)?;
     // Plasma can only change its wallpaper while it runs, so this does it once, at the first start.
     // The colors have to be set the same way: Plasma forgets them if they're only in its file.
-    let file = format!("{}/{START}", home.path());
+    let folder = home.path();
+    let script = format!(
+        "# Written by tuxsculpt. Applies the theme once, then removes itself.\n\
+         # Setting the wallpaper also succeeds when Plasma has no desktop yet. Once Plasma saved it,\n\
+         # its panel is there too, and doesn't miss the colors.\n\
+         for delay in 1 2 4 8 16; do\n\
+         \x20   plasma-apply-wallpaperimage {WALLPAPER}\n\
+         \x20   sleep \"$delay\"\n\
+         \x20   if grep -qs {WALLPAPER} {folder}/{PLASMA_DESKTOPS}; then\n\
+         \x20       plasma-apply-colorscheme Tuxsculpt && rm -- {folder}/{START} {folder}/{SCRIPT}\n\
+         \x20       exit\n\
+         \x20   fi\n\
+         done\n"
+    );
+    home.write(SCRIPT, script)?;
     let start = format!(
         "[Desktop Entry]\nType=Application\nName=Apply the theme\nOnlyShowIn=KDE;\n\
-         Exec=sh -c \"plasma-apply-colorscheme Tuxsculpt && \
-         plasma-apply-wallpaperimage {WALLPAPER} && rm -- {file}\"\n"
+         Exec=sh {folder}/{SCRIPT}\n"
     );
     home.write(START, start)
 }
@@ -284,7 +300,12 @@ mod tests {
         let kde = json!({ "themes": { "theme": "nord" }, "desktop": { "environments": ["kde"] } });
         let runner = run(&kde, &[]);
         let start = runner.find("autostart/tuxsculpt-theme.desktop");
-        assert!(start.has_input("plasma-apply-colorscheme Tuxsculpt && plasma-apply-wallpaper"));
+        assert!(start.has_input("Exec=sh /home/ana/.local/share/tuxsculpt-theme.sh\n"));
+        let script = runner.find(".local/share/tuxsculpt-theme.sh");
+        // The command succeeds before Plasma has a desktop, so only Plasma's own file shows it worked.
+        assert!(script.has_input("grep -qs /usr/share/backgrounds/tuxsculpt.svg"));
+        // A panel that's still starting misses the new colors.
+        assert!(script.has_input("; then\n        plasma-apply-colorscheme Tuxsculpt && rm -- "));
         assert!(!runner.lines().concat().contains("kdeglobals"));
     }
 

@@ -529,6 +529,17 @@ fn neovim_setups_can_compile_their_parsers() {
 }
 
 #[test]
+fn alpine_s_desktops_have_icons_and_a_file_manager() {
+    // Alpine's own packages for these desktops leave them out.
+    assert_installs(
+        "desktop.environments.lxqt",
+        DistroName::Alpine,
+        "breeze-icons",
+    );
+    assert_installs("desktop.environments.kde", DistroName::Alpine, "dolphin");
+}
+
+#[test]
 fn alpine_has_bash_for_the_scripts_in_dotfiles() {
     for method in ["auto", "chezmoi", "script"] {
         let key = format!("dotfiles.method.{method}");

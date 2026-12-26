@@ -17,7 +17,7 @@ install.ubuntu = ["kde-plasma-desktop", "sddm-theme-breeze"]
 # KWin loads OpenGL ES while it runs, so Fedora's packages only recommend it, and KWin crashes
 # without it.
 install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze", "libglvnd-gles"]
-install.alpine = ["plasma-desktop-meta", "konsole", "sddm-breeze"]
+install.alpine = ["plasma-desktop-meta", "dolphin", "konsole", "sddm-breeze"]
 # Its Discover needs a library that the release doesn't have, so the rest is named.
 install."alpine@3.22" = ["plasma-desktop", "plasma-workspace", "systemsettings", "plasma-nm", "plasma-pa", "kscreen", "powerdevil", "bluedevil", "dolphin", "konsole", "sddm-breeze"]
 
@@ -45,7 +45,8 @@ install.arch = ["lxqt"]
 install.debian = ["lxqt"]
 install.ubuntu = ["lxqt"]
 install.fedora = ["lxqt-session", "lxqt-panel", "qterminal"]
-install.alpine = ["lxqt-desktop", "openbox", "qterminal", "gvfs", "udisks2", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
+# LXQt uses the Breeze icons, but its package doesn't bring them.
+install.alpine = ["lxqt-desktop", "breeze-icons", "openbox", "qterminal", "gvfs", "udisks2", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
 
 ["desktop.environments.cinnamon"]
 details = "A traditional desktop with a start menu, made by Linux Mint."
