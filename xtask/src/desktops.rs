@@ -40,10 +40,16 @@ struct Desktop {
 
 /// Returns every desktop the tests install.
 fn desktops() -> Vec<Desktop> {
-    [arch(), debian(), ubuntu_and_fedora(), alpine()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        arch(),
+        debian(),
+        ubuntu_and_fedora(),
+        alpine(),
+        alpine_x11(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Desktops on Arch.
@@ -69,7 +75,7 @@ fn arch() -> Vec<Desktop> {
                 "test \"$(getent passwd plantedana | cut -d: -f7)\" = /usr/bin/zsh",
                 "zsh -i -c 'whence -w prompt_starship_precmd && alias ls' | grep eza",
                 "grep -x ColorScheme=Tuxsculpt ~/.config/kdeglobals",
-                "! test -e ~/.config/autostart/tuxsculpt-theme.desktop",
+                "grep tuxsculpt.svg ~/.config/plasma-org.kde.plasma.desktop-appletsrc && ! test -e ~/.config/autostart/tuxsculpt-theme.desktop",
                 // From the dotfiles.
                 "test -f ~/.aliases",
                 "flatpak remotes --system | grep flathub",
@@ -147,6 +153,7 @@ fn debian() -> Vec<Desktop> {
                 "zsh -i -c 'whence -w prompt_starship_precmd && alias ls' | grep eza",
                 "zsh -i -c 'alias cat' | grep batcat",
                 "grep -x ColorScheme=Tuxsculpt ~/.config/kdeglobals",
+                "grep tuxsculpt.svg ~/.config/plasma-org.kde.plasma.desktop-appletsrc && ! test -e ~/.config/autostart/tuxsculpt-theme.desktop",
                 "test -f ~/.aliases",
                 "grep -q 'LayoutList=pt,us' /etc/xdg/kxkbrc",
                 "nvim --headless '+lua io.write(string.format(\"%06x\", vim.api.nvim_get_hl(0, {name=\"Normal\"}).bg))' +qa 2>&1 | grep 1e1e2e",
@@ -252,7 +259,8 @@ fn alpine() -> Vec<Desktop> {
                 "desktop": { "environments": ["kde"], "display_manager": "sddm" },
                 "shell": { "profile": "modern-zsh" },
                 "themes": { "theme": "catppuccin", "flavor": "mocha" },
-                "apps": { "catalog": ["neovim", "lazyvim"] },
+                // The checks run in Bash, which zsh doesn't bring on Alpine.
+                "apps": { "catalog": ["neovim", "lazyvim"], "custom": { "apk": ["bash"] } },
                 "dotfiles": {
                     "repo": "https://github.com/mathiasbynens/dotfiles",
                     "method": "copy",
@@ -265,6 +273,7 @@ fn alpine() -> Vec<Desktop> {
                 "getent passwd plantedana | cut -d: -f7 | grep -x /bin/zsh",
                 "zsh -i -c 'whence -w prompt_starship_precmd && alias ls' | grep eza",
                 "grep -x ColorScheme=Tuxsculpt ~/.config/kdeglobals",
+                "grep tuxsculpt.svg ~/.config/plasma-org.kde.plasma.desktop-appletsrc && ! test -e ~/.config/autostart/tuxsculpt-theme.desktop",
                 "test -f ~/.aliases",
                 "test -f ~/.config/nvim/lua/config/lazy.lua && ! test -e ~/.config/nvim/.git",
             ],
@@ -278,6 +287,7 @@ fn alpine() -> Vec<Desktop> {
                 "desktop": { "environments": ["gnome"], "display_manager": "gdm" },
                 "shell": { "profile": "fish-friendly" },
                 "themes": { "theme": "nord" },
+                "apps": { "custom": { "apk": ["bash"] } },
             }),
             sign_in: "printf '[daemon]\\nAutomaticLoginEnable=True\\nAutomaticLogin=plantedana\\n' > /etc/gdm/custom.conf",
             process: "gnome-shell",
@@ -285,23 +295,6 @@ fn alpine() -> Vec<Desktop> {
                 "id -nG | grep -w pipewire",
                 "fish -i -c 'functions -q fish_prompt; and alias' | grep eza",
                 "gsettings get org.gnome.desktop.interface color-scheme | grep prefer-dark",
-            ],
-        },
-        Desktop {
-            name: "alpine-xfce",
-            distro: "alpine",
-            config: json!({
-                "network": { "manager": "networkmanager" },
-                "audio": { "server": "pipewire" },
-                "desktop": { "environments": ["xfce"], "display_manager": "lightdm" },
-                "fonts": { "families": ["noto"], "rendering": { "hinting": "slight", "subpixel": "rgb" } },
-                "apps": { "custom": { "flatpak": ["org.gnome.clocks"] } },
-            }),
-            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=xfce/' /etc/lightdm/lightdm.conf",
-            process: "xfce4-panel",
-            checks: &[
-                "flatpak info --system org.gnome.clocks",
-                "fc-match --verbose sans | grep 'hintstyle: 1'",
             ],
         },
         Desktop {
@@ -322,6 +315,62 @@ fn alpine() -> Vec<Desktop> {
                 // Sway's own wallpaper would hide it.
                 "test \"$(pgrep -x swaybg | wc -l)\" = 1 && pgrep -f 'swaybg.*tuxsculpt.svg'",
                 "SWAYSOCK=\"$(ls /run/user/$(id -u)/sway-ipc.*.sock)\" swaymsg -t get_inputs | grep Portuguese",
+            ],
+        },
+    ]
+}
+
+/// The Alpine desktops that start an X11 session.
+fn alpine_x11() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "alpine-xfce",
+            distro: "alpine",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["xfce"], "display_manager": "lightdm" },
+                "fonts": { "families": ["noto"], "rendering": { "hinting": "slight", "subpixel": "rgb" } },
+                "apps": { "custom": { "flatpak": ["org.gnome.clocks"] } },
+            }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=xfce/' /etc/lightdm/lightdm.conf",
+            process: "xfce4-panel",
+            checks: &[
+                "flatpak info --system org.gnome.clocks",
+                "fc-match --verbose sans | grep 'hintstyle: 1'",
+            ],
+        },
+        Desktop {
+            name: "alpine-lxqt",
+            distro: "alpine",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["lxqt"], "display_manager": "sddm" },
+                "themes": { "theme": "nord" },
+            }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=lxqt\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "lxqt-panel",
+            checks: &[
+                "pgrep -x openbox",
+                "pgrep -x lxqt-policykit-", // Linux shortens names to 15 characters.
+                "test -d /usr/share/icons/breeze",
+            ],
+        },
+        Desktop {
+            name: "alpine-mate",
+            distro: "alpine",
+            config: json!({
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["mate"], "display_manager": "lightdm" },
+                "themes": { "theme": "nord" },
+            }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=mate/' /etc/lightdm/lightdm.conf",
+            process: "mate-panel",
+            checks: &[
+                "pgrep -x marco",
+                "pgrep -f polkit-mate-authentication-agent-1",
             ],
         },
     ]
@@ -560,7 +609,7 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
     let result = signs_in(root, &mut vm, desktop);
     // The disk can't be read from here, so the reasons go to the console's log.
     let reasons = if desktop.distro == "alpine" {
-        "rc-status --all; sudo tail -n 150 /var/log/messages; ps -o user,pid,args | tail -n 60; \
+        "sudo rc-status --all; sudo tail -n 150 /var/log/messages; ps -o user,pid,args | tail -n 60; \
          sudo tail -n 40 /var/log/Xorg.0.log /var/log/lightdm/lightdm.log /var/log/sddm.log 2>/dev/null || true"
     } else {
         "sudo systemctl status --no-pager --lines 40 display-manager; \
@@ -584,8 +633,10 @@ fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
     let manager = desktop.config["desktop"]["display_manager"].as_str();
     let manager = manager.unwrap_or_default();
     if is_alpine {
-        vm.run("for level in sysinit boot default; do rc-status $level; done > services.txt; cat services.txt; ! grep -E 'stopped|crashed|inactive' services.txt")?;
-        vm.run(&format!("rc-service {manager} status"))?;
+        // Only root's `PATH` always has these programs.
+        vm.run("sudo sh -ec 'for level in sysinit boot default; do rc-status $level; done' > services.txt")?;
+        vm.run("grep started services.txt && ! grep -E 'stopped|crashed|inactive' services.txt")?;
+        vm.run(&format!("sudo rc-service {manager} status"))?;
     } else {
         let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
         contains(&state, "running")?;
@@ -599,7 +650,9 @@ fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
         desktop.sign_in.replace('"', "\\\"")
     ))?;
     if is_alpine {
-        vm.run(&format!("sudo rc-service {manager} restart"))?;
+        // SDDM's service waits for its sign-in screen, which signing in automatically skips, and
+        // then reports a failure. The desktop's own process shows whether it worked.
+        vm.run(&format!("sudo rc-service {manager} restart || true"))?;
     } else {
         vm.run("sudo systemctl restart display-manager")?;
     }
