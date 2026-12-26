@@ -404,8 +404,9 @@ pub(super) fn serial_ports(resolved: &Resolved) -> impl Iterator<Item = &str> {
 pub(super) fn set_inittab_line(chroot: Chroot, id: &str, line: &str) -> Result<(), Failure> {
     let remove = format!("/^{id}:/d");
     let add = format!("$a {line}");
+    // Added first, because removing the last line would end the script before the new one is added.
     chroot
-        .run("sed", ["-i", "-e", &remove, "-e", &add, "/etc/inittab"])
+        .run("sed", ["-i", "-e", &add, "-e", &remove, "/etc/inittab"])
         .map(|_| ())
 }
 
@@ -708,6 +709,13 @@ mod tests {
         ] {
             assert!(ssh.has_input(line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_console_line_is_added_before_the_old_one_is_removed() {
+        let runner = Recorder::default();
+        set_inittab_line(chroot(&runner), "ttyS0", "ttyS0::respawn:getty").unwrap();
+        runner.find(r#"sed -i -e "$a ttyS0::respawn:getty" -e /^ttyS0:/d /etc/inittab"#);
     }
 
     #[test]

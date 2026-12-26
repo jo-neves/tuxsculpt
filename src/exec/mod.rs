@@ -594,6 +594,32 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_file_belongs_to_its_users_group_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("a");
+        fs::write(&source, "text").unwrap();
+        for (owner, wanted) in [
+            ("ana", "--owner ana --group ana --mode 0640"),
+            // A system account may have no group of the same name.
+            ("nobody", "--owner nobody --mode 0640"),
+        ] {
+            let changes = json!({ "post_install": { "files": [
+                { "source": source, "destination": "/etc/a", "owner": owner, "mode": "0640" },
+            ] } });
+            let (resolved, plan) = (resolved(&changes), plan_for(&changes));
+            let (runner, secrets) = (Recorder::default(), Secrets::default());
+            let mut installer = Installer::new(&runner, &resolved, &plan, &secrets);
+            let step = plan
+                .steps
+                .iter()
+                .find(|step| step.id == "post_install.file.1")
+                .unwrap();
+            installer.perform(step).unwrap();
+            runner.find(wanted);
+        }
+    }
+
+    #[test]
     fn agreeing_to_everything_leaves_only_the_secret() {
         let plan = plan_for(&json!({}));
         let secrets = Secrets::default();

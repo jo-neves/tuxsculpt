@@ -147,6 +147,8 @@ pub(super) fn install_packages(chroot: Chroot, packages: &[String]) -> Result<()
         "--",
     ];
     run_with_retries(chroot.runner, &dnf(&download, packages))?;
+    let updates = ["upgrade", "--assumeyes", "--downloadonly"];
+    run_with_retries(chroot.runner, &dnf(&updates, &[]))?;
     // Stopping these would leave packages that aren't set up.
     let upgrade = dnf(&["upgrade", "--assumeyes"], &[]).must_finish();
     chroot.runner.run(&upgrade)?;
@@ -294,9 +296,13 @@ mod tests {
             lines[0].contains("dnf install") && lines[0].contains("--downloadonly -- htop"),
             "{lines:#?}"
         );
-        assert!(lines[1].contains("dnf upgrade --assumeyes"), "{lines:#?}");
         assert!(
-            lines[2].contains("--setopt=install_weak_deps=False -- htop"),
+            lines[1].ends_with("dnf upgrade --assumeyes --downloadonly"),
+            "{lines:#?}"
+        );
+        assert!(lines[2].ends_with("dnf upgrade --assumeyes"), "{lines:#?}");
+        assert!(
+            lines[3].contains("--setopt=install_weak_deps=False -- htop"),
             "{lines:#?}"
         );
     }

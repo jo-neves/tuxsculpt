@@ -438,6 +438,8 @@ fn install_without_services(chroot: Chroot, packages: &[String]) -> Result<(), F
         "--",
     ];
     run_with_retries(chroot.runner, &apt(&download, packages))?;
+    let updates = ["upgrade", "--yes", "--download-only"];
+    run_with_retries(chroot.runner, &apt(&updates, &[]))?;
     // Stopping these would leave packages that aren't set up.
     let upgrade = apt(&["upgrade", "--yes"], &[]).must_finish();
     chroot.runner.run(&upgrade)?;
@@ -675,6 +677,17 @@ mod tests {
         let policy = position("/usr/sbin/policy-rc.d");
         let update = position("apt-get update");
         let download = position("--download-only -- htop");
+        let updates = position("apt-get upgrade --yes --download-only");
+        let upgrade = lines
+            .iter()
+            .position(|line| line.ends_with("apt-get upgrade --yes"))
+            .unwrap();
+        assert!(updates < upgrade, "{lines:#?}");
+        assert!(
+            runner
+                .find("upgrade --yes --download-only")
+                .can_be_stopped()
+        );
         let install = position("apt-get install --yes --no-install-recommends -- htop");
         let removed = position("rm --force -- /usr/sbin/policy-rc.d");
         assert!(policy < update && update < download && download < install && install < removed);

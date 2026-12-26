@@ -204,7 +204,10 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
     let manager = config.network.as_ref().and_then(|network| network.manager);
     let security = config.security.as_ref();
     let firewall = security.and_then(|security| security.firewall);
-    let ssh_port = security.and_then(|security| security.ssh.as_ref()?.port);
+    let ssh = security.and_then(|security| security.ssh.as_ref());
+    let has_other_ssh_port = ssh.is_some_and(|ssh| {
+        ssh.enable == Some(true) && ssh.port.is_some_and(|port| port.get() != 22)
+    });
     let hybrid = config
         .graphics
         .as_ref()
@@ -279,9 +282,15 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "ufw can't be set up yet.",
         ),
         (
-            firewall != Some(Firewall::Firewalld) || ssh_port.is_none(),
+            firewall != Some(Firewall::Firewalld) || !has_other_ssh_port,
             "security.ssh.port",
             "firewalld can't let in another SSH port yet.",
+        ),
+        (
+            // Its SELinux policy only lets the SSH server use port 22.
+            resolved.target.distro != DistroName::Fedora || !has_other_ssh_port,
+            "security.ssh.port",
+            "Fedora can't use another SSH port yet, because SELinux blocks it. Use port 22.",
         ),
     ];
     distro_values(resolved)
@@ -675,6 +684,25 @@ mod tests {
             });
             assert_eq!(paths(&server), [""; 0], "{distro}");
         }
+    }
+
+    #[test]
+    fn another_ssh_port_is_refused_where_it_would_be_blocked() {
+        let with = |distro: &str, firewall: &str, port: u16| {
+            paths(&json!({
+                "distro": { "name": distro },
+                "security": { "firewall": firewall, "ssh": { "enable": true, "port": port } },
+            }))
+        };
+        for (distro, firewall) in [("fedora", "nftables"), ("arch", "firewalld")] {
+            assert_eq!(
+                with(distro, firewall, 2222),
+                ["security.ssh.port"],
+                "{distro}"
+            );
+            assert_eq!(with(distro, firewall, 22), [""; 0], "{distro}");
+        }
+        assert_eq!(with("debian", "nftables", 2222), [""; 0]);
     }
 
     #[test]

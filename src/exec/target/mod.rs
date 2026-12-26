@@ -35,7 +35,7 @@ use crate::{
     catalog::{CATALOG_VERSION, Catalog},
     config::{
         hardware::Network,
-        security::PrivilegeTool,
+        security::{Account, PrivilegeTool},
         storage::{Filesystem, SwapKind},
         system::{DistroName, Init, Locale},
     },
@@ -163,6 +163,10 @@ impl<'a> Installer<'a> {
                 let mode = mode.clone().unwrap_or(original_mode);
                 let owner = owner.as_deref().unwrap_or("root");
                 users::create_home_folders(chroot, owner, destination)?;
+                if self.account(owner).is_some() {
+                    return chroot.write_for_user(owner, destination, &mode, contents);
+                }
+                // A system account may have no group of the same name.
                 chroot.write_as(owner, destination, &mode, contents)
             }
             Action::RunScript { path } => {
@@ -367,17 +371,21 @@ impl<'a> Installer<'a> {
         })
     }
 
+    /// Returns the config's user with this name.
+    fn account(&self, name: &str) -> Option<&Account> {
+        let users = self.resolved.config.users.as_ref()?;
+        let accounts = users.accounts.as_ref()?;
+        accounts
+            .iter()
+            .find(|account| account.name.as_str() == name)
+    }
+
     fn create_user(&self, name: &str) -> Result<(), Failure> {
         let options = self.resolved.config.users.as_ref();
         let tool = options
             .and_then(|users| users.privilege_tool)
             .unwrap_or(PrivilegeTool::Sudo);
-        let accounts = options.and_then(|users| users.accounts.as_ref());
-        let account = accounts
-            .into_iter()
-            .flatten()
-            .find(|account| account.name.as_str() == name);
-        let Some(account) = account else {
+        let Some(account) = self.account(name) else {
             return Ok(());
         };
         let password = account
