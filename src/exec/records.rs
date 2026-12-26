@@ -114,32 +114,25 @@ fn search(
         Failure::problem("disk_not_read", format!("Couldn't read {disk}: {error}."))
     })?;
     let mut is_locked = false;
-    for Device { path, fstype } in listed.flatten() {
-        let found = match fstype.as_deref() {
-            Some("crypto_LUKS") => {
-                let Some(passphrase) = passphrase else {
-                    is_locked = true;
-                    continue;
-                };
-                let open = ["open", "--readonly", "--key-file", "-", "--", &path, VOLUME];
-                runner.run(&Cmd::new("cryptsetup", open).input(passphrase))?;
-                let volume = format!("/dev/mapper/{VOLUME}");
-                let filesystem = ["--match-tag", "TYPE", "--output", "value", "--", &volume];
-                let found = runner
-                    .run(&Cmd::new("blkid", filesystem))
-                    .and_then(|filesystem| look_in(runner, &volume, filesystem.trim(), mount));
-                let close = Cmd::new("cryptsetup", ["close", "--", VOLUME]);
-                runner.run(&close.must_finish())?;
-                found?
-            }
-            Some(filesystem @ ("ext4" | "xfs" | "btrfs" | "f2fs")) => {
-                look_in(runner, &path, filesystem, mount)?
-            }
-            _ => None,
-        };
-        if let Some(records) = found {
-            return Ok(records);
+    let mut first_problem = None;
+    for device in listed.flatten() {
+        let is_encrypted = device.fstype.as_deref() == Some("crypto_LUKS");
+        if is_encrypted && passphrase.is_none() {
+            is_locked = true;
+            continue;
         }
+        match search_device(runner, &device, passphrase, mount) {
+            Ok(Some(records)) => return Ok(records),
+            Ok(None) => {}
+            Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+            // Another system on the disk can have its own passphrase or be damaged.
+            Err(failure) => {
+                first_problem.get_or_insert(failure);
+            }
+        }
+    }
+    if let Some(failure) = first_problem {
+        return Err(failure);
     }
     if is_locked {
         return Err(Failure::problem(
@@ -151,6 +144,34 @@ fn search(
         "no_records",
         format!("There are no tuxsculpt logs on {disk}."),
     ))
+}
+
+/// Looks for logs on one partition or volume, and locks it again if it had to be unlocked.
+fn search_device(
+    runner: &dyn Runner,
+    device: &Device,
+    passphrase: Option<&str>,
+    mount: &Path,
+) -> Result<Option<Records>, Failure> {
+    let path = &device.path;
+    match (device.fstype.as_deref(), passphrase) {
+        (Some("crypto_LUKS"), Some(passphrase)) => {
+            let open = ["open", "--readonly", "--key-file", "-", "--", path, VOLUME];
+            runner.run(&Cmd::new("cryptsetup", open).input(passphrase))?;
+            let volume = format!("/dev/mapper/{VOLUME}");
+            let filesystem = ["--match-tag", "TYPE", "--output", "value", "--", &volume];
+            let found = runner
+                .run(&Cmd::new("blkid", filesystem))
+                .and_then(|filesystem| look_in(runner, &volume, filesystem.trim(), mount));
+            let close = Cmd::new("cryptsetup", ["close", "--", VOLUME]);
+            runner.run(&close.must_finish())?;
+            found
+        }
+        (Some(filesystem @ ("ext4" | "xfs" | "btrfs" | "f2fs")), _) => {
+            look_in(runner, path, filesystem, mount)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Mounts a filesystem without changing it, and reads the logs if it has any.
@@ -297,6 +318,27 @@ mod tests {
             panic!("it worked");
         };
         assert_eq!(problem.code, "missing_secret");
+    }
+
+    #[test]
+    fn a_partition_that_cannot_be_read_does_not_hide_the_others() {
+        let disk = r#"{ "blockdevices": [{ "path": "/dev/sda", "fstype": null, "children": [
+            { "path": "/dev/sda1", "fstype": "ext4" }, { "path": "/dev/sda2", "fstype": "crypto_LUKS" }] }] }"#;
+        // The last partition is looked at first.
+        let runner = Recorder::default()
+            .answer("lsblk", disk)
+            .fail("cryptsetup open");
+        let mount = with_logs("var/log/tuxsculpt");
+        let found = search(&runner, "/dev/sda", Some("wrong"), mount.path());
+        assert_eq!(found.ok().unwrap().log.unwrap(), "the log");
+        // Without logs elsewhere, the reason is still reported.
+        let empty = tempfile::tempdir().unwrap();
+        let Err(Failure::Problem(problem)) =
+            search(&runner, "/dev/sda", Some("wrong"), empty.path())
+        else {
+            panic!("it worked");
+        };
+        assert_eq!(problem.code, "command_failed");
     }
 
     #[test]
