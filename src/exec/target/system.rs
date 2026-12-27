@@ -498,15 +498,24 @@ pub(in crate::exec) fn configure_swap(
     match swap.kind {
         Some(SwapKind::File) => {
             let default = Size::from_gib(DEFAULT_SWAP_FILE_GIB);
-            let size = swap.size.as_ref().unwrap_or(&default).as_str();
+            let size = swap.size.as_ref().unwrap_or(&default);
             // Left behind by an interrupted install. btrfs doesn't replace it.
             chroot.run("rm", ["--force", "--", SWAP_FILE])?;
             if is_btrfs {
+                let size = size.as_str();
                 let args = ["filesystem", "mkswapfile", "--size", size, "--", SWAP_FILE];
                 return chroot.run("btrfs", args).map(|_| ());
             }
-            let args = ["--file", "--size", size, "--", SWAP_FILE];
-            chroot.run("mkswap", args).map(|_| ())
+            // The mkswap of Debian 12 and Ubuntu 24.04 can't create the file. "fallocate" could leave
+            // holes on some filesystems, and swap can't have any.
+            let target = format!("of={SWAP_FILE}");
+            let count = format!("count={}", size.bytes().div_ceil(1 << 20));
+            chroot.run(
+                "dd",
+                ["if=/dev/zero", &target, "bs=1M", &count, "conv=fsync"],
+            )?;
+            chroot.run("chmod", ["0600", "--", SWAP_FILE])?;
+            chroot.run("mkswap", ["--", SWAP_FILE]).map(|_| ())
         }
         Some(SwapKind::Zram) => {
             let size = swap.size.as_ref().map_or_else(
@@ -748,7 +757,15 @@ mod tests {
             false,
         )
         .unwrap();
-        runner.find("mkswap --file --size 2G -- /swapfile");
+        let lines = runner.lines();
+        let steps = [
+            "rm --force -- /swapfile",
+            "dd if=/dev/zero of=/swapfile bs=1M count=2048 conv=fsync",
+            "chmod 0600 -- /swapfile",
+            "mkswap -- /swapfile",
+        ]
+        .map(|step| lines.iter().position(|line| line.contains(step)));
+        assert!(steps[0].is_some() && steps.is_sorted(), "{lines:?}");
         configure_swap(
             chroot(&runner),
             &swap(json!({ "type": "file", "size": "2G" })),
