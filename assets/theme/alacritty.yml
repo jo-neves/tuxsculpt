@@ -1,0 +1,30 @@
+# Written by tuxsculpt. Change anything you like.
+
+colors:
+  primary:
+    background: "{{background}}"
+    foreground: "{{text}}"
+  cursor:
+    text: "{{background}}"
+    cursor: "{{accent}}"
+  selection:
+    text: "{{text}}"
+    background: "{{selection}}"
+  normal:
+    black: "{{surface}}"
+    red: "{{red}}"
+    green: "{{green}}"
+    yellow: "{{yellow}}"
+    blue: "{{blue}}"
+    magenta: "{{magenta}}"
+    cyan: "{{cyan}}"
+    white: "{{text}}"
+  bright:
+    black: "{{muted}}"
+    red: "{{red}}"
+    green: "{{green}}"
+    yellow: "{{yellow}}"
+    blue: "{{blue}}"
+    magenta: "{{magenta}}"
+    cyan: "{{cyan}}"
+    white: "{{text}}"

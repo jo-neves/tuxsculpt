@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::{home, home::Home, palette::Palette, system::Chroot};
 use crate::{
     config::{desktop::DesktopEnvironment, system::DistroName},
-    exec::Failure,
+    exec::{Failure, succeeded},
     resolve::Resolved,
 };
 
@@ -22,7 +22,15 @@ const XFCE: &str = include_str!("../../../assets/theme/xsettings.xml");
 const KDE: &str = include_str!("../../../assets/theme/kde.colors");
 const KONSOLE: &str = include_str!("../../../assets/theme/konsole.colorscheme");
 const QT: &str = include_str!("../../../assets/theme/qt6ct.conf");
+const FOOT_SETTINGS: &str = ".config/foot/foot.ini";
+const FOOT: &str = include_str!("../../../assets/theme/foot.ini");
 const QT_COLORS: &str = include_str!("../../../assets/theme/qt6ct-colors.conf");
+
+/// Debian 12's Alacritty only reads YAML.
+const ALACRITTY_YAML: &str = include_str!("../../../assets/theme/alacritty.yml");
+/// The section of foot's settings with the colors, and its name before foot 1.26. Later versions
+/// refuse the old name.
+const FOOT_COLORS: (&str, &str) = ("[colors-dark]", "[colors]");
 
 /// Apps that read their colors from a file in the home folder, by package name.
 const APPS: [(&str, &str, &str); 6] = [
@@ -31,11 +39,7 @@ const APPS: [(&str, &str, &str); 6] = [
         ".config/alacritty/alacritty.toml",
         include_str!("../../../assets/theme/alacritty.toml"),
     ),
-    (
-        "foot",
-        ".config/foot/foot.ini",
-        include_str!("../../../assets/theme/foot.ini"),
-    ),
+    ("foot", FOOT_SETTINGS, FOOT),
     (
         "ghostty",
         ".config/ghostty/config",
@@ -109,6 +113,13 @@ pub(in crate::exec) fn configure(
                 write(path, template)?;
             }
         }
+        if installed.contains("foot") && !succeeded(home.run("foot", &["--check-config"]))? {
+            let (new, old) = FOOT_COLORS;
+            write(FOOT_SETTINGS, &FOOT.replace(new, old))?;
+        }
+        if installed.contains("alacritty") && has_old_alacritty(resolved) {
+            write(".config/alacritty/alacritty.yml", ALACRITTY_YAML)?;
+        }
         if environments.is_empty() {
             continue;
         }
@@ -129,6 +140,12 @@ pub(in crate::exec) fn configure(
         }
     }
     Ok(())
+}
+
+/// Returns whether the distro's Alacritty is older than 0.13, the first version that reads TOML.
+fn has_old_alacritty(resolved: &Resolved) -> bool {
+    resolved.target.distro == DistroName::Debian
+        && matches!(resolved.target.release.as_str(), "11" | "12")
 }
 
 /// Returns the GTK 3 theme that looks like GTK 4 apps. Debian doesn't package adw-gtk3, so it gets
@@ -246,6 +263,36 @@ mod tests {
         for other in ["kitty", "gtk", "dconf", "kdeglobals", "backgrounds"] {
             assert!(!lines.concat().contains(other), "{other}");
         }
+    }
+
+    #[test]
+    fn foot_gets_the_section_name_its_version_knows() {
+        let nord = json!({ "themes": { "theme": "nord" } });
+        let written = |runner: Recorder| {
+            let installed = BTreeSet::from(["foot"]);
+            configure(Chroot { runner: &runner }, &resolved(&nord), &installed).unwrap();
+            let commands = runner.commands.borrow();
+            let has = |section: &str| commands.iter().any(|command| command.has_input(section));
+            (has("[colors-dark]\n"), has("[colors]\n"))
+        };
+        assert_eq!(written(Recorder::default()), (true, false));
+        let old = Recorder::default().fail("foot --check-config");
+        assert_eq!(written(old), (true, true));
+        assert!(FOOT.contains(FOOT_COLORS.0));
+    }
+
+    #[test]
+    fn debian_12_gets_alacritty_colors_as_yaml() {
+        let has_yaml = |release: &str| {
+            let config = json!({
+                "distro": { "name": "debian", "release": release },
+                "themes": { "theme": "nord" },
+            });
+            let lines = run(&config, &["alacritty"]).lines().concat();
+            lines.contains("alacritty.yml")
+        };
+        assert!(has_yaml("12"));
+        assert!(!has_yaml("13"));
     }
 
     #[test]
