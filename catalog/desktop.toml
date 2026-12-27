@@ -75,6 +75,8 @@ details = "A new desktop by System76, with built-in window tiling."
 install.arch = ["cosmic"]
 install.fedora = ["cosmic-session"]
 install.alpine = ["cosmic-session"]
+unsupported."alpine@3.22" = "Alpine 3.22 doesn't package COSMIC."
+unsupported."alpine@3.23" = "Alpine 3.23 doesn't package COSMIC."
 
 ["desktop.environments.hyprland"]
 details = "A tiling window manager with animations. You set it up in a text file."
@@ -307,6 +309,7 @@ install.fedora = ["ibus-mozc"]
 ["locale.input_method.engines.ibus.anthy"]
 summary = "Japanese input. Simpler than Mozc."
 install.any = ["ibus-anthy"]
+unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Anthy for IBus. Use \"mozc\" instead."
 ["locale.input_method.engines.ibus.pinyin"]
 summary = "Chinese input with Pinyin."
 install.any = ["ibus-libpinyin"]

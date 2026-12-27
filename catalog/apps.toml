@@ -203,6 +203,7 @@ summary = "A fast terminal with tabs, split panes and good defaults."
 pick_if = "You want a modern terminal that needs little setup."
 install.arch = ["ghostty"]
 install.ubuntu = ["ghostty"]
+unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Ghostty."
 
 ["apps.catalog.kitty"]
 category = "Terminals"
@@ -230,6 +231,8 @@ summary = "A visual way to use Git in the terminal."
 requires = ["apps.catalog.git"]
 install.any = ["lazygit"]
 install.fedora = ["release:https://github.com/jesseduffield/lazygit"]
+install."debian@12" = ["release:https://github.com/jesseduffield/lazygit"]
+install."ubuntu@24.04" = ["release:https://github.com/jesseduffield/lazygit"]
 
 ["apps.catalog.lazydocker"]
 category = "Terminal tools"
@@ -285,12 +288,14 @@ category = "Git"
 summary = "GitLab from the terminal."
 requires = ["apps.catalog.git"]
 install.any = ["glab"]
+install."debian@12" = ["repo:debian-backports/glab"]
 
 ["apps.catalog.delta"]
 category = "Git"
 summary = "Shows Git changes with colors and line numbers."
 requires = ["apps.catalog.git"]
 install.any = ["git-delta"]
+unsupported."debian@12" = "Debian 12 doesn't package delta."
 install.alpine = ["delta"]
 
 # --- Containers ---

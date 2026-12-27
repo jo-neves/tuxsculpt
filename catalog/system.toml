@@ -42,6 +42,7 @@ install.alpine = ["linux-virt"]
 summary = "A newer kernel for an Ubuntu LTS release, for recent hardware."
 pick_if = "Your computer is newer than your Ubuntu LTS release."
 install.ubuntu = ["linux-generic-hwe-{release}"]
+unsupported."ubuntu@26.10" = "Only Ubuntu's LTS releases have this kernel."
 headers.ubuntu = ["linux-headers-generic-hwe-{release}"]
 
 ["kernel.backports.default"]
@@ -183,6 +184,9 @@ details = "The disk unlocks by itself on this computer, as long as its startup f
 pick_if = "You want encryption without typing a passphrase each time."
 install.arch = ["tpm2-tss"]
 install.debian = ["tpm2-tools", "systemd-cryptsetup"]
+# These releases' systemd package has what systemd-cryptsetup split off later.
+install."debian@12" = ["tpm2-tools"]
+install."ubuntu@24.04" = ["tpm2-tools"]
 install.ubuntu = ["tpm2-tss", "systemd-cryptsetup"]
 install.fedora = ["tpm2-tss"]
 
@@ -190,6 +194,8 @@ install.fedora = ["tpm2-tss"]
 details = "Plug in your security key to unlock the disk. Keep a passphrase as a backup."
 install.arch = ["libfido2"]
 install.debian = ["libfido2-1", "systemd-cryptsetup"]
+install."debian@12" = ["libfido2-1"]
+install."ubuntu@24.04" = ["libfido2-1"]
 install.ubuntu = ["libfido2-1", "systemd-cryptsetup"]
 install.fedora = ["libfido2"]
 

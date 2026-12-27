@@ -67,6 +67,7 @@ summary = "Interactive notebooks."
 ["dev_envs.envs.rust"]
 pick_if = "You want fast programs that avoid memory bugs."
 install.any = ["rustup"]
+unsupported."debian@12" = "Debian 12 doesn't package rustup."
 
 ["dev_envs.envs.rust.components.clippy"]
 summary = "Finds common mistakes."
@@ -144,6 +145,7 @@ install.arch = ["dotnet-sdk"]
 install.ubuntu = ["dotnet-sdk-10.0"]
 install.fedora = ["dotnet-sdk-10.0"]
 install.alpine = ["dotnet10-sdk"]
+install."alpine@3.22" = ["dotnet9-sdk"]
 
 ["dev_envs.envs.ocaml"]
 pick_if = "You want a functional language with strong types."
@@ -159,6 +161,7 @@ summary = "Code completion for your editor."
 pick_if = "You want low-level control with a simpler language than C++."
 install.arch = ["zig"]
 install.ubuntu = ["zig"]
+unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Zig."
 install.fedora = ["zig"]
 install.alpine = ["zig"]
 

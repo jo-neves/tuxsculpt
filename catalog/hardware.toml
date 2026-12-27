@@ -56,9 +56,9 @@ install.ubuntu = ["nvidia-driver-{nvidia}-open"]
 prebuilt.ubuntu."kernel.official.default" = ["nvidia-driver-{nvidia}-open", "linux-modules-nvidia-{nvidia}-open-generic"]
 prebuilt.ubuntu."kernel.official.hwe" = ["nvidia-driver-{nvidia}-open", "linux-modules-nvidia-{nvidia}-open-generic-hwe-{release}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia"]
-video_acceleration.debian = ["repo:debian-contrib/nvidia-vaapi-driver"]
+video_acceleration.debian = ["nvidia-vaapi-driver"]
 video_acceleration.ubuntu = ["nvidia-vaapi-driver"]
-video_acceleration.fedora = ["repo:rpmfusion/libva-nvidia-driver"]
+video_acceleration.fedora = ["libva-nvidia-driver"]
 lib32.ubuntu = ["repo:i386/libnvidia-gl-{nvidia}:i386"]
 lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-libs.i686"]
 offload.ubuntu = ["nvidia-prime"]
@@ -72,16 +72,16 @@ details = "For GTX 900 to Volta cards. Driver 580 is the last one that supports 
 install.arch = ["aur:nvidia-580xx-dkms", "aur:nvidia-580xx-utils"]
 video_acceleration.arch = ["libva-nvidia-driver"]
 # The AUR package needs the multilib repo, which only a package from it turns on.
-lib32.arch = ["repo:multilib/lib32-glibc", "aur:lib32-nvidia-580xx-utils"]
+lib32.arch = ["repo:multilib/lib32-libglvnd", "aur:lib32-nvidia-580xx-utils"]
 offload.arch = ["nvidia-prime"]
 install.debian = ["repo:debian-non-free/nvidia-kernel-dkms", "repo:debian-non-free/nvidia-driver"]
 install.ubuntu = ["nvidia-driver-{nvidia}"]
 prebuilt.ubuntu."kernel.official.default" = ["nvidia-driver-{nvidia}", "linux-modules-nvidia-{nvidia}-generic"]
 prebuilt.ubuntu."kernel.official.hwe" = ["nvidia-driver-{nvidia}", "linux-modules-nvidia-{nvidia}-generic-hwe-{release}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia-580xx"]
-video_acceleration.debian = ["repo:debian-contrib/nvidia-vaapi-driver"]
+video_acceleration.debian = ["nvidia-vaapi-driver"]
 video_acceleration.ubuntu = ["nvidia-vaapi-driver"]
-video_acceleration.fedora = ["repo:rpmfusion/libva-nvidia-driver"]
+video_acceleration.fedora = ["libva-nvidia-driver"]
 lib32.debian = ["repo:i386/nvidia-driver-libs:i386"]
 lib32.ubuntu = ["repo:i386/libnvidia-gl-{nvidia}:i386"]
 lib32.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-libs.i686"]
@@ -304,6 +304,8 @@ install.alpine = ["gutenprint-cups"]
 ["printing.drivers.hplip"]
 summary = "Drivers for HP printers."
 install.any = ["hplip"]
+unsupported."alpine@3.22" = "Alpine 3.22 doesn't package HPLIP."
+unsupported."alpine@3.23" = "Alpine 3.23 doesn't package HPLIP."
 
 ["printing.drivers.brlaser"]
 summary = "Drivers for many Brother laser printers."
@@ -387,6 +389,7 @@ install.alpine = ["flatpak:com.valvesoftware.Steam"]
 
 ["gaming.launchers.lutris"]
 install.any = ["lutris"]
+install.debian = ["repo:debian-contrib/lutris"]
 install.alpine = ["flatpak:net.lutris.Lutris"]
 
 ["gaming.launchers.heroic"]
@@ -401,12 +404,15 @@ install.any = ["release:https://github.com/GloriousEggroll/proton-ge-custom"]
 
 ["gaming.gamemode"]
 install.any = ["gamemode"]
+unsupported."alpine@3.22" = "Alpine 3.22 doesn't package GameMode."
+unsupported."alpine@3.23" = "Alpine 3.23 doesn't package GameMode."
 
 ["gaming.mangohud"]
 install.any = ["mangohud"]
 
 ["gaming.controller_rules"]
 install.any = ["steam-devices"]
+install.arch = ["repo:multilib/steam-devices"]
 
 ["config_management.ansible.install"]
 install.any = ["ansible"]
@@ -455,4 +461,5 @@ install.arch = ["aur:obfs4proxy"]
 install.debian = ["snowflake-client"]
 install.ubuntu = ["snowflake-client"]
 install.alpine = ["snowflake-client"]
+install."alpine@3.22" = ["snowflake"]
 install.arch = ["aur:snowflake-pt-client"]
