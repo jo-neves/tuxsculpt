@@ -53,29 +53,36 @@ pub(super) struct Picker {
     pub(super) cursor: usize,
     /// The selected values, when more than one can be.
     pub(super) selected: Option<BTreeSet<String>>,
+    /// Position in `offers` of the value the question had when the list was opened.
+    current: Option<usize>,
+    /// Only the recommended choices are listed until something is searched for.
+    recommended_only: bool,
 }
 
 impl Picker {
-    /// Returns the list for a question, or `None` when it's answered another way.
-    pub(super) fn new(draft: &Draft, text: &Text, field: &Field) -> Option<Self> {
+    /// Returns the list for a question, or `None` when it's answered another way. For a
+    /// `beginner`, it starts with the recommended choices, if there are any.
+    pub(super) fn new(draft: &Draft, text: &Text, field: &Field, beginner: bool) -> Option<Self> {
         let many = matches!(field.kind, Kind::Many | Kind::Keys);
         let offers = question::offers(draft, text, field);
         if offers.is_empty() {
             return None;
         }
         let current = draft.value(field.path);
-        let cursor = offers
+        let current = offers
             .iter()
             .position(|offer| offer.value.as_ref() == current);
+        let recommended_only = beginner && offers.iter().any(|offer| offer.recommended);
         let mut picker = Self {
             offers,
             filter: String::new(),
             matches: Vec::new(),
             cursor: 0,
             selected: many.then(|| question::selected(draft, field).into_iter().collect()),
+            current,
+            recommended_only,
         };
         picker.search();
-        picker.cursor = cursor.unwrap_or(0);
         Some(picker)
     }
 
@@ -94,8 +101,58 @@ impl Picker {
             .is_some_and(|(value, selected)| selected.contains(value))
     }
 
-    /// Lists the offers that match the filter, best first, and moves the cursor to the top.
+    /// Returns how many choices are left out because they aren't recommended.
+    pub(super) fn left_out(&self) -> usize {
+        if self.recommended_only && self.filter.is_empty() {
+            self.offers.len() - self.matches.len()
+        } else {
+            0
+        }
+    }
+
+    /// Lists every choice, and not only the recommended ones. The cursor stays on the same one.
+    pub(super) fn show_all(&mut self) {
+        if self.left_out() == 0 {
+            return;
+        }
+        let under_cursor = self.matches.get(self.cursor).copied();
+        self.recommended_only = false;
+        self.search();
+        self.move_to(under_cursor);
+    }
+
+    /// Moves the cursor to the offer at this position in `offers`, or to the top when it isn't
+    /// listed.
+    fn move_to(&mut self, offer: Option<usize>) {
+        let cursor = self
+            .matches
+            .iter()
+            .position(|position| Some(*position) == offer);
+        self.cursor = cursor.unwrap_or(0);
+    }
+
+    /// Returns whether an offer is listed before anything is searched for. What unsets the field
+    /// and what's chosen already always are, so neither is lost by pressing Enter.
+    fn is_listed(&self, position: usize, offer: &Offer) -> bool {
+        !self.recommended_only
+            || offer.recommended
+            || offer.value.is_none()
+            || self.current == Some(position)
+            || self.is_selected(offer)
+    }
+
+    /// Lists the offers that match the filter, best first, and moves the cursor to the top. Without
+    /// a filter, it moves to the value the question has, so that Enter changes nothing.
     pub(super) fn search(&mut self) {
+        if self.filter.is_empty() {
+            let offers = self.offers.iter().enumerate();
+            self.matches = offers
+                .filter(|(position, offer)| self.is_listed(*position, offer))
+                .map(|(position, _)| position)
+                .collect();
+            self.move_to(self.current);
+            return;
+        }
         let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
         let pattern = Pattern::parse(&self.filter, CaseMatching::Ignore, Normalization::Smart);
         let mut buffer = Vec::new();
@@ -154,6 +211,8 @@ pub(super) struct App {
     mode: Mode,
     help: bool,
     pub(super) contrast: bool,
+    /// Keeps help open, and lists recommended choices first.
+    beginner: bool,
     /// Lines scrolled past on the review page.
     scroll: u16,
     /// What just happened, shown until the next key.
@@ -166,7 +225,7 @@ pub(super) struct App {
 
 impl App {
     /// Starts at the first page. `save_to` is offered when saving.
-    pub(super) fn new(draft: Draft, save_to: PathBuf) -> Self {
+    pub(super) fn new(draft: Draft, save_to: PathBuf, beginner: bool) -> Self {
         Self {
             draft,
             text: Text::english(),
@@ -176,6 +235,7 @@ impl App {
             mode: Mode::Browse,
             help: true,
             contrast: false,
+            beginner,
             scroll: 0,
             note: None,
             hits: Vec::new(),
@@ -251,8 +311,18 @@ impl App {
             KeyCode::Down if self.is_review() => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Up => self.field = self.field.saturating_sub(1),
             KeyCode::Down => self.field = (self.field + 1).min(last),
-            KeyCode::Char('?') => self.help = !self.help,
+            // Beginner mode keeps it open, so the key would only have an effect later.
+            KeyCode::Char('?') if !self.beginner => self.help = !self.help,
             KeyCode::F(2) => self.contrast = !self.contrast,
+            KeyCode::F(3) => {
+                self.beginner = !self.beginner;
+                let words = if self.beginner {
+                    "beginner-on"
+                } else {
+                    "beginner-off"
+                };
+                self.note = Some(self.text.get(words));
+            }
             KeyCode::Char('s') => {
                 self.mode = Mode::Save(line(&self.save_to.display().to_string()));
             }
@@ -277,7 +347,7 @@ impl App {
                 self.mode = Mode::Type(line(&question::typed(&self.draft, field)));
             }
             Kind::Preset | Kind::Disk | Kind::Choice | Kind::Many | Kind::Keys => {
-                if let Some(picker) = Picker::new(&self.draft, &self.text, field) {
+                if let Some(picker) = Picker::new(&self.draft, &self.text, field, self.beginner) {
                     self.mode = Mode::Pick(picker);
                 }
             }
@@ -298,6 +368,7 @@ impl App {
                 picker.cursor = (picker.cursor + 1).min(last);
             }
             KeyCode::Char(' ') if picker.selected.is_some() => picker.mark(),
+            KeyCode::F(3) => picker.show_all(),
             KeyCode::Char(letter) => {
                 picker.filter.push(letter);
                 picker.search();
@@ -440,7 +511,7 @@ pub(super) mod tests {
 
     pub(in crate::wizard) fn app_on(document: Value, hardware: Option<Hardware>) -> App {
         let draft = Draft::new(document, hardware, Date::constant(2026, 12, 21));
-        App::new(draft, PathBuf::from("my.json"))
+        App::new(draft, PathBuf::from("my.json"), false)
     }
 
     fn press(app: &mut App, keys: &[KeyCode]) {
@@ -496,6 +567,89 @@ pub(super) mod tests {
         );
         let desktops = app.draft.value("desktop.environments").unwrap();
         assert_eq!(desktops.as_array().unwrap().len(), 2, "{desktops}");
+    }
+
+    /// Opens the list for a question, and returns the app with what it lists.
+    fn open_list(app: &mut App, page: &str, field: usize) -> Vec<String> {
+        app.go_to(PAGES.iter().position(|found| found.id == page).unwrap());
+        app.field = field;
+        press(app, &[KeyCode::Enter]);
+        listed(app)
+    }
+
+    fn listed(app: &App) -> Vec<String> {
+        let Mode::Pick(picker) = &app.mode else {
+            panic!("no list is open");
+        };
+        picker.shown().map(|offer| offer.label.clone()).collect()
+    }
+
+    #[test]
+    fn beginner_mode_lists_recommended_choices_first() {
+        let mut app = app();
+        press(&mut app, &[KeyCode::F(3)]);
+        let shown = open_list(&mut app, "disk", 5);
+        assert_eq!(shown, ["Not set", "ext4"]);
+        // Searching finds the others.
+        write(&mut app, "zfs");
+        assert_eq!(listed(&app), ["zfs"]);
+        press(&mut app, &[KeyCode::Backspace; 3]);
+        assert_eq!(listed(&app), ["Not set", "ext4"]);
+        press(&mut app, &[KeyCode::F(3)]);
+        assert!(listed(&app).contains(&"zfs".to_owned()));
+    }
+
+    #[test]
+    fn beginner_mode_keeps_what_is_chosen_in_the_list() {
+        let mut app = app_on(json!({"disk": {"filesystem": "xfs"}}), None);
+        press(&mut app, &[KeyCode::F(3)]);
+        assert_eq!(open_list(&mut app, "disk", 5), ["Not set", "ext4", "xfs"]);
+        // The cursor starts on it, so Enter changes nothing.
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.draft.value("disk.filesystem"), Some(&json!("xfs")));
+    }
+
+    #[test]
+    fn listing_every_choice_or_clearing_a_search_keeps_the_value() {
+        for keys in [
+            [KeyCode::F(3)].as_slice(),
+            &[KeyCode::Char('z'), KeyCode::Backspace],
+        ] {
+            for beginner in [true, false] {
+                let mut app = app_on(json!({"disk": {"filesystem": "xfs"}}), None);
+                app.beginner = beginner;
+                open_list(&mut app, "disk", 5);
+                press(&mut app, keys);
+                press(&mut app, &[KeyCode::Enter]);
+                assert_eq!(
+                    app.draft.value("disk.filesystem"),
+                    Some(&json!("xfs")),
+                    "{keys:?}, beginner: {beginner}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn beginner_mode_lists_everything_when_nothing_is_recommended() {
+        let mut app = app();
+        press(&mut app, &[KeyCode::F(3)]);
+        assert!(open_list(&mut app, "preset", 0).len() > 2);
+    }
+
+    #[test]
+    fn beginner_mode_keeps_help_open() {
+        let mut app = app();
+        let hidden = Vec::new();
+        press(&mut app, &[KeyCode::Char('?')]);
+        assert_eq!(app.screen().help, hidden);
+        press(&mut app, &[KeyCode::F(3)]);
+        assert_ne!(app.screen().help, hidden);
+        press(&mut app, &[KeyCode::Char('?')]);
+        assert_ne!(app.screen().help, hidden);
+        // The key did nothing, so help is as it was before beginner mode.
+        press(&mut app, &[KeyCode::F(3)]);
+        assert_eq!(app.screen().help, hidden);
     }
 
     #[test]

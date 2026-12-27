@@ -102,7 +102,7 @@ pub struct Kernel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum KernelBuild {
-    /// Install a kernel package. Recommended.
+    /// Install a kernel package.
     Precompiled,
     /// Compile the kernel during the install.
     Source,

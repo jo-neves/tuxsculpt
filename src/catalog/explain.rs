@@ -36,6 +36,8 @@ pub struct Explanation {
     pub pick_if: Option<String>,
     /// Something to know before picking it.
     pub warning: Option<String>,
+    /// It suits someone who isn't sure what to pick.
+    pub recommended: bool,
     /// It can't change without reinstalling.
     pub fixed_after_install: bool,
     /// It can change, but the system may not start afterwards.
@@ -53,6 +55,8 @@ pub struct ValueHelp {
     pub value: String,
     /// What it is.
     pub summary: String,
+    /// It suits someone who isn't sure what to pick.
+    pub recommended: bool,
 }
 
 /// Why an option couldn't be explained.
@@ -105,6 +109,7 @@ fn exact(path: &str) -> Option<Explanation> {
         details: entry.and_then(|entry| entry.details.clone()),
         pick_if: entry.and_then(|entry| entry.pick_if.clone()),
         warning: entry.and_then(|entry| entry.warning.clone()),
+        recommended: Catalog::get().recommends(path),
         fixed_after_install: is_below(path, &FIXED_AFTER_INSTALL),
         risky_to_change: is_below(path, &RISKY_TO_CHANGE),
         distros: entry.map(super::Entry::distros),
@@ -119,24 +124,31 @@ fn exact(path: &str) -> Option<Explanation> {
 fn values(path: &str, names: &[String]) -> Vec<ValueHelp> {
     names
         .iter()
-        .map(|name| ValueHelp {
-            value: name.clone(),
-            summary: schema_options()
-                .get(&format!("{path}.{name}"))
-                .map_or_default(|option| option.summary.clone()),
+        .map(|name| {
+            let path = format!("{path}.{name}");
+            ValueHelp {
+                value: name.clone(),
+                summary: schema_options()
+                    .get(&path)
+                    .map_or_default(|option| option.summary.clone()),
+                recommended: Catalog::get().recommends(&path),
+            }
         })
         .collect()
 }
 
 /// Returns the catalog IDs a list accepts, such as the apps in `apps.catalog`.
 fn catalog_values(path: &str) -> impl Iterator<Item = ValueHelp> {
-    Catalog::get().children(path).filter_map(|(id, entry)| {
-        // Entries without their own summary are values from the schema, which are already listed.
-        Some(ValueHelp {
-            value: id.to_owned(),
-            summary: entry.summary.clone()?,
+    Catalog::get()
+        .children(path)
+        .filter_map(move |(id, entry)| {
+            // Entries without their own summary are values from the schema, which are already listed.
+            Some(ValueHelp {
+                value: id.to_owned(),
+                summary: entry.summary.clone()?,
+                recommended: Catalog::get().recommends(&format!("{path}.{id}")),
+            })
         })
-    })
 }
 
 fn is_below(path: &str, parents: &[&str]) -> bool {

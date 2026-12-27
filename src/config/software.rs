@@ -207,7 +207,7 @@ pub struct DevEnvs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum VersionManager {
-    /// mise: 1 tool for most languages. Recommended.
+    /// mise: 1 tool for most languages.
     Mise,
     /// Each language's own tool, such as rustup or uv.
     Native,

@@ -568,3 +568,35 @@ fn debian_s_init_scripts_have_their_own_names() {
         assert_eq!(services("security.ssh.enable", init), ["ssh"]);
     }
 }
+
+/// A typo would silently recommend nothing.
+#[test]
+fn every_recommendation_is_an_option() {
+    let kernels: BTreeSet<_> = Catalog::get()
+        .entries()
+        .filter_map(|(path, _)| path.strip_prefix("kernel.")?.split('.').next())
+        .collect();
+    for path in Catalog::get().recommended() {
+        // The sources are the groups of kernels, and not options of their own.
+        let is_known = match path.strip_prefix("kernel.source.") {
+            Some(source) => kernels.contains(source),
+            None => option_paths().any(|option| option == path),
+        };
+        assert!(is_known, "{path}");
+    }
+}
+
+#[test]
+fn explains_which_values_are_recommended() {
+    let filesystem = explain("disk.filesystem").unwrap();
+    let recommended: Vec<_> = filesystem
+        .values
+        .iter()
+        .filter(|value| value.recommended)
+        .map(|value| value.value.as_str())
+        .collect();
+    assert_eq!(recommended, ["ext4"]);
+    assert!(explain("disk.filesystem.ext4").unwrap().recommended);
+    assert!(!explain("disk.filesystem.zfs").unwrap().recommended);
+    assert!(explain("apps.catalog.firefox").unwrap().recommended);
+}

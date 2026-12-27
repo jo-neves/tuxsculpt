@@ -260,6 +260,9 @@ pub(super) fn explanation(help: &Explanation) -> String {
     if let Some(details) = &help.details {
         let _ = writeln!(text, "{details}");
     }
+    if help.recommended {
+        text.push_str("\nRecommended if you're not sure.\n");
+    }
     if let Some(pick_if) = &help.pick_if {
         let _ = writeln!(text, "\nWhen to pick it: {pick_if}");
     }
@@ -281,7 +284,16 @@ pub(super) fn explanation(help: &Explanation) -> String {
         let rows = help
             .values
             .iter()
-            .map(|value| (value.value.as_str(), value.summary.as_str()));
+            .map(|value| {
+                let mark = if value.recommended {
+                    " (recommended)"
+                } else {
+                    ""
+                };
+                (format!("{}{mark}", value.value), value.summary.as_str())
+            })
+            .collect::<Vec<_>>();
+        let rows = rows.iter().map(|(name, summary)| (name.as_str(), *summary));
         text.push_str(&table(&rows.collect::<Vec<_>>()));
     }
     text

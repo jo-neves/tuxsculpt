@@ -324,6 +324,20 @@ mod tests {
     }
 
     #[test]
+    fn beginner_mode_marks_recommended_choices_and_its_keys_fit() {
+        let mut app = app();
+        app.on_key(KeyCode::F(3).into());
+        app.on_key(KeyCode::Tab.into());
+        let shown = screen(&mut app, 80, 24);
+        assert!(shown.contains("F3 beginner mode off"), "{shown}");
+        app.on_key(KeyCode::Enter.into());
+        let shown = screen(&mut app, 80, 24);
+        assert!(shown.contains("fedora (recommended)"), "{shown}");
+        assert!(shown.contains("3 more"), "{shown}");
+        assert!(shown.contains("F3 show all"), "{shown}");
+    }
+
+    #[test]
     fn a_small_window_says_what_it_needs() {
         let shown = screen(&mut app(), 60, 20);
         assert!(shown.contains("at least 80×24"), "{shown}");

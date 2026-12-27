@@ -401,7 +401,7 @@ pub enum OtherSystem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Clock {
-    /// UTC. Recommended, with a small change in Windows.
+    /// UTC, with a small change in Windows.
     Utc,
     /// Local time.
     Local,

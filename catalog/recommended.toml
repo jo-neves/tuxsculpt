@@ -1,0 +1,35 @@
+# What to recommend to someone who isn't sure, by the config field. Beginner mode lists these first.
+# Fields that aren't here have no choice that suits almost everyone. The wizard only recommends a
+# choice where the chosen distro has it.
+#
+# These aren't in the entries, because an entry is also something to install.
+
+"distro.name" = ["ubuntu", "fedora"]
+"disk.scheme" = ["auto"]
+"disk.filesystem" = ["ext4"]
+"disk.swap.type" = ["zram"]
+"encryption.unlock" = ["passphrase"]
+"dual_boot.clock" = ["utc"]
+
+"kernel.build" = ["precompiled"]
+"kernel.source" = ["official"]
+# The kernels of that source.
+"kernel.official" = ["default"]
+"init" = ["systemd"]
+"boot.loader" = ["grub"]
+
+"graphics.policy" = ["auto"]
+"hardware.power" = ["power-profiles-daemon"]
+"network.manager" = ["networkmanager"]
+"audio.server" = ["pipewire"]
+
+"desktop.environments" = ["kde", "gnome", "xfce"]
+"shell.profile" = ["minimal"]
+"fonts.families" = ["noto", "noto-emoji"]
+"dotfiles.method" = ["auto"]
+
+"apps.catalog" = ["firefox", "libreoffice", "vlc"]
+"dev_envs.version_manager" = ["mise"]
+"security.firewall" = ["firewalld"]
+"users.accounts.login_shell" = ["bash"]
+"users.privilege_tool" = ["sudo"]

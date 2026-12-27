@@ -108,9 +108,13 @@ impl App {
             partitions,
             body,
             help_title: self.text.get("help-title"),
-            help: if self.help { self.help() } else { Vec::new() },
+            help: if self.help || self.beginner {
+                self.help()
+            } else {
+                Vec::new()
+            },
             state: self.state(),
-            keys: self.text.get(self.keys()),
+            keys: self.keys(),
             popup: self.popup(),
         }
     }
@@ -276,15 +280,22 @@ impl App {
         (Tone::Error, format!("! {words}"))
     }
 
-    /// Returns the key of the words that list what the keys do.
-    fn keys(&self) -> &'static str {
-        match &self.mode {
+    /// Returns what the keys do at the moment.
+    fn keys(&self) -> String {
+        let words = self.text.get(match &self.mode {
             Mode::Browse if self.is_review() => "keys-review",
+            Mode::Browse if self.beginner => "keys-browse-beginner",
             Mode::Browse => "keys-browse",
             Mode::Pick(picker) if picker.selected.is_some() => "keys-pick-many",
             Mode::Pick(_) => "keys-pick",
             Mode::Type(_) | Mode::Save(_) => "keys-input",
             Mode::Quit => "keys-quit",
+        });
+        match &self.mode {
+            Mode::Pick(picker) if picker.left_out() > 0 => {
+                format!("{words}  {}", self.text.get("keys-show-all"))
+            }
+            _ => words,
         }
     }
 
@@ -311,7 +322,12 @@ impl App {
 
     /// Returns a picker as a list, with a mark for each selected choice.
     fn list(&self, picker: &Picker, label: String) -> Popup<'static> {
-        let title = if picker.filter.is_empty() {
+        let left_out = picker.left_out();
+        let title = if left_out > 0 {
+            let count = left_out.to_string();
+            let values = [("label", label.as_str()), ("count", &count)];
+            self.text.with("beginner-list", &values)
+        } else if picker.filter.is_empty() {
             label
         } else {
             self.text.with("search-title", &[("text", &picker.filter)])
@@ -324,7 +340,8 @@ impl App {
                     Some(_) => "[ ] ",
                     None => "",
                 };
-                (format!("{mark}{}", offer.label), offer.summary.clone())
+                let label = question::choice(&self.text, offer);
+                (format!("{mark}{label}"), offer.summary.clone())
             })
             .collect();
         Popup::List {

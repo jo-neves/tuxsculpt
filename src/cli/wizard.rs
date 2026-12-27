@@ -26,6 +26,9 @@ pub(super) struct WizardArgs {
     /// Ask one line at a time, without drawing. Works with screen readers.
     #[arg(long)]
     plain: bool,
+    /// Keep help open, and list recommended choices first.
+    #[arg(long)]
+    beginner: bool,
     /// Use the output of "tuxsculpt detect --json" from another computer.
     #[arg(long, value_name = "FILE")]
     hardware: Option<PathBuf>,
@@ -92,9 +95,9 @@ pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
         draft.opened(file);
     }
     let result = if args.plain {
-        wizard::line_by_line(draft, &save_to)
+        wizard::line_by_line(draft, &save_to, args.beginner)
     } else {
-        wizard::full_screen(draft, save_to.clone())
+        wizard::full_screen(draft, save_to.clone(), args.beginner)
     };
     let reply = match result {
         Ok((End::Quit, _)) => Reply::success(String::new()),

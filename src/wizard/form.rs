@@ -1,7 +1,7 @@
 //! What the wizard asks, in order. Choices and help texts come from the schema and the catalog, so
 //! only the order and the kind of each question are listed here.
 
-use crate::catalog::{ValueHelp, explain};
+use crate::catalog::{Catalog, ValueHelp, explain};
 
 /// How a question is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,18 +296,19 @@ pub(super) fn values<'a>(
 
 /// Returns the catalog entries directly below `parent`.
 fn children(parent: &str) -> Vec<ValueHelp> {
-    crate::catalog::Catalog::get()
+    Catalog::get()
         .children(parent)
         .map(|(id, entry)| ValueHelp {
             value: id.to_owned(),
             summary: entry.summary.clone().unwrap_or_default(),
+            recommended: Catalog::get().recommends(&format!("{parent}.{id}")),
         })
         .collect()
 }
 
 /// Returns the groups of kernels in the catalog.
 fn kernel_sources() -> Vec<ValueHelp> {
-    let mut names: Vec<_> = crate::catalog::Catalog::get()
+    let mut names: Vec<_> = Catalog::get()
         .entries()
         .filter_map(|(path, _)| path.strip_prefix("kernel."))
         .filter_map(|rest| rest.split_once('.').map(|(source, _)| source.to_owned()))
@@ -316,6 +317,7 @@ fn kernel_sources() -> Vec<ValueHelp> {
     names
         .into_iter()
         .map(|value| ValueHelp {
+            recommended: Catalog::get().recommends(&format!("kernel.source.{value}")),
             value,
             summary: String::new(),
         })

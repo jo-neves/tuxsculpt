@@ -42,12 +42,16 @@ impl Drop for Restore {
 }
 
 /// Runs the full-screen wizard until the user quits or asks to install.
-pub(crate) fn full_screen(draft: Draft, save_to: PathBuf) -> io::Result<(End, Draft)> {
+pub(crate) fn full_screen(
+    draft: Draft,
+    save_to: PathBuf,
+    beginner: bool,
+) -> io::Result<(End, Draft)> {
     let mut terminal = ratatui::try_init()?;
     let _restore = Restore;
     execute!(io::stdout(), EnableMouseCapture)?;
     let depth = Depth::detect(|name| std::env::var(name).ok());
-    let mut app = App::new(draft, save_to);
+    let mut app = App::new(draft, save_to, beginner);
     loop {
         let theme = Theme::new(depth, app.contrast);
         terminal.draw(|frame| view::draw(frame, &mut app, &theme))?;
@@ -63,7 +67,17 @@ pub(crate) fn full_screen(draft: Draft, save_to: PathBuf) -> io::Result<(End, Dr
 }
 
 /// Runs the wizard one line at a time.
-pub(crate) fn line_by_line(mut draft: Draft, save_to: &Path) -> io::Result<(End, Draft)> {
-    let end = plain::run(&mut draft, save_to, io::stdin().lock(), io::stdout().lock())?;
+pub(crate) fn line_by_line(
+    mut draft: Draft,
+    save_to: &Path,
+    beginner: bool,
+) -> io::Result<(End, Draft)> {
+    let end = plain::run(
+        &mut draft,
+        save_to,
+        beginner,
+        io::stdin().lock(),
+        io::stdout().lock(),
+    )?;
     Ok((end, draft))
 }

@@ -248,7 +248,7 @@ pub struct Audio {
 pub enum AudioServer {
     /// No sound.
     None,
-    /// `PipeWire`. Recommended.
+    /// `PipeWire`.
     Pipewire,
     /// `PulseAudio`.
     Pulseaudio,

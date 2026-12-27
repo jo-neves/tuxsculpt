@@ -7,7 +7,7 @@ use super::{
     form::{self, Field, Kind},
     text::Text,
 };
-use crate::{config::layers, diagnostic::Diagnostic};
+use crate::{catalog::Catalog, config::layers, diagnostic::Diagnostic};
 
 /// Something a question offers.
 pub(super) struct Offer {
@@ -15,6 +15,8 @@ pub(super) struct Offer {
     pub(super) value: Option<Value>,
     pub(super) label: String,
     pub(super) summary: String,
+    /// Suits someone who isn't sure, and the chosen distro has it.
+    pub(super) recommended: bool,
 }
 
 impl Offer {
@@ -23,6 +25,7 @@ impl Offer {
             value,
             label: label.into(),
             summary: summary.into(),
+            recommended: false,
         }
     }
 }
@@ -33,6 +36,14 @@ pub(super) fn label(text: &Text, field: &Field) -> String {
         "field-{}",
         form::help_path(field.path).replace('.', "-")
     ))
+}
+
+/// Returns a choice's name, marked when it's recommended.
+pub(super) fn choice(text: &Text, offer: &Offer) -> String {
+    if offer.recommended {
+        return text.with("value-recommended", &[("value", &offer.label)]);
+    }
+    offer.label.clone()
 }
 
 /// Returns what a question offers. Typed questions offer nothing.
@@ -58,9 +69,23 @@ pub(super) fn offers(draft: &Draft, text: &Text, field: &Field) -> Vec<Offer> {
 /// Returns the values a list question accepts.
 fn listed(draft: &Draft, field: &Field) -> impl Iterator<Item = Offer> {
     let chosen = |path: &str| draft.value(path).and_then(Value::as_str);
-    form::values(field, chosen)
-        .into_iter()
-        .map(|found| Offer::new(Some(json!(found.value)), found.value, found.summary))
+    form::values(field, chosen).into_iter().map(|found| Offer {
+        recommended: found.recommended && is_on_distro(draft, field, &found.value),
+        ..Offer::new(Some(json!(found.value)), found.value, found.summary)
+    })
+}
+
+/// Returns whether the chosen distro has a value, as far as the catalog knows.
+fn is_on_distro(draft: &Draft, field: &Field, value: &str) -> bool {
+    let path = format!("{}.{value}", form::help_path(field.path));
+    let Some(entry) = Catalog::get().entry(&path) else {
+        return true;
+    };
+    let distro = draft.value("distro.name").and_then(Value::as_str);
+    distro.is_none_or(|distro| {
+        let mut distros = entry.distros().into_iter();
+        distros.any(|found| found.to_string().eq_ignore_ascii_case(distro))
+    })
 }
 
 /// Returns the disks in this computer, and a disk image.
@@ -307,6 +332,7 @@ mod tests {
     use jiff::civil::Date;
 
     use super::*;
+    use crate::config::system::DistroName;
 
     fn draft() -> Draft {
         Draft::new(json!({}), None, Date::constant(2026, 12, 21))
@@ -445,6 +471,58 @@ mod tests {
             Some(json!("/dev/disk/by-id/a"))
         );
         assert_eq!(typed_disk(&offers, "image"), None);
+    }
+
+    /// Beginners shouldn't be led to something that stops the install.
+    #[test]
+    fn recommended_choices_are_valid_on_every_distro() {
+        let text = Text::english();
+        for distro in DistroName::ALL {
+            let distro = distro.to_string().to_lowercase();
+            for field in form::PAGES.iter().flat_map(|page| page.fields) {
+                let image = json!({"path": "a.raw", "format": "raw", "size": "40G"});
+                let start = json!({
+                    "distro": {"name": distro},
+                    "disk": {"target": "image", "image": image},
+                    "encryption": {"luks": true, "passphrase": {"secret": "disk"}},
+                });
+                let mut draft = Draft::new(start, None, Date::constant(2026, 12, 21));
+                let recommended = offers(&draft, &text, field)
+                    .into_iter()
+                    .filter(|offer| offer.recommended);
+                for offer in recommended {
+                    let value = offer.value.unwrap();
+                    let value = match field.kind {
+                        Kind::Many => json!([value]),
+                        _ => value,
+                    };
+                    draft.set(field.path, Some(value));
+                    assert!(
+                        !draft.has_error_in(std::iter::once(field.path)),
+                        "{} = {} on {distro}: {:?}",
+                        field.path,
+                        offer.label,
+                        draft.problems()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_choice_the_distro_lacks_is_not_recommended() {
+        let init = field("init", Kind::Choice);
+        let recommended = |distro: &str| {
+            let mut draft = draft();
+            draft.set("distro.name", Some(json!(distro)));
+            let offers = offers(&draft, &Text::english(), &init).into_iter();
+            offers
+                .filter(|offer| offer.recommended)
+                .map(|offer| offer.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(recommended("fedora"), ["systemd"]);
+        assert_eq!(recommended("alpine"), Vec::<String>::new());
     }
 
     #[test]

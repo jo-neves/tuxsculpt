@@ -28,6 +28,8 @@ struct Plain<R, W> {
     input: R,
     output: W,
     text: Text,
+    /// Gives help without being asked, and lists recommended choices first.
+    beginner: bool,
 }
 
 impl<R: BufRead, W: Write> Plain<R, W> {
@@ -66,12 +68,17 @@ impl<R: BufRead, W: Write> Plain<R, W> {
 
     /// Asks one question until it has an answer the user is fine with.
     fn ask(&mut self, draft: &mut Draft, field: &Field) -> io::Result<Answer> {
-        let mut picker = Picker::new(draft, &self.text, field);
+        let mut picker = Picker::new(draft, &self.text, field, self.beginner);
+        let mut needs_help = self.beginner;
         loop {
             let label = question::label(&self.text, field);
             let current = question::show(draft, &self.text, field);
             let current = self.text.with("plain-current", &[("value", &current)]);
             writeln!(self.output, "\n{label}. {current}")?;
+            // Once is enough: a wrong answer asks again.
+            if std::mem::take(&mut needs_help) {
+                self.help(field)?;
+            }
             self.prompt(field, picker.as_ref())?;
             let Some(line) = self.read()? else {
                 return Ok(Answer::Quit);
@@ -81,6 +88,11 @@ impl<R: BufRead, W: Write> Plain<R, W> {
                 "b" => return Ok(Answer::Back),
                 "q" => return Ok(Answer::Quit),
                 "?" => self.help(field)?,
+                "a" if picker.as_ref().is_some_and(can_list_all) => {
+                    if let Some(picker) = &mut picker {
+                        picker.show_all();
+                    }
+                }
                 line => match answer(draft, field, picker.as_mut(), line) {
                     Ok(true) => return Ok(Answer::Next),
                     Ok(false) => {}
@@ -113,8 +125,19 @@ impl<R: BufRead, W: Write> Plain<R, W> {
             writeln!(
                 self.output,
                 "  {number}. {}{mark} {}",
-                offer.label, offer.summary
+                question::choice(&self.text, offer),
+                offer.summary
             )?;
+        }
+        if picker.left_out() > 0 {
+            let count = picker.left_out().to_string();
+            let key = if can_list_all(picker) {
+                "plain-more"
+            } else {
+                "plain-more-search"
+            };
+            let words = self.text.with(key, &[("count", &count)]);
+            writeln!(self.output, "{words}")?;
         }
         self.say(if picker.selected.is_some() {
             "plain-choose-many"
@@ -155,6 +178,11 @@ impl<R: BufRead, W: Write> Plain<R, W> {
             }
         }
     }
+}
+
+/// Returns whether the choices that were left out can be listed too. A long list is only searched.
+fn can_list_all(picker: &Picker) -> bool {
+    picker.left_out() > 0 && picker.offers.len() <= LONG_LIST
 }
 
 /// Applies a typed answer. Returns whether the question is done, or what's wrong with the answer.
@@ -202,6 +230,9 @@ fn answer(
             draft.set(field.path, Some(line.into()));
             return Ok(true);
         }
+        // Otherwise the next prompt would list nothing.
+        picker.filter.clear();
+        picker.search();
         return Err("search-none");
     };
     // A long list isn't read out, so its numbers weren't heard.
@@ -232,6 +263,7 @@ fn answer(
 pub(super) fn run(
     draft: &mut Draft,
     save_to: &Path,
+    beginner: bool,
     input: impl BufRead,
     output: impl Write,
 ) -> io::Result<End> {
@@ -239,6 +271,7 @@ pub(super) fn run(
         input,
         output,
         text: Text::english(),
+        beginner,
     };
     plain.say("plain-intro")?;
     let questions: Vec<_> = PAGES
@@ -279,11 +312,16 @@ mod tests {
     use super::*;
 
     fn run_with(input: &str) -> (End, Draft, String) {
+        run_as(input, false)
+    }
+
+    fn run_as(input: &str, beginner: bool) -> (End, Draft, String) {
         let mut draft = Draft::new(json!({}), None, Date::constant(2026, 12, 21));
         let mut output = Vec::new();
         let end = run(
             &mut draft,
             Path::new("my.json"),
+            beginner,
             input.as_bytes(),
             &mut output,
         )
@@ -312,6 +350,58 @@ mod tests {
             &json!({"extends": "endeavouros-like"}),
             "{output}"
         );
+    }
+
+    #[test]
+    fn beginner_mode_explains_and_lists_recommended_choices_first() {
+        // No preset, then show every distro, then choose the first one.
+        let (_, draft, output) = run_as("\na\n2\nq\n", true);
+        assert!(output.contains("  2. ubuntu (recommended)"), "{output}");
+        assert!(output.contains("3 more choices"), "{output}");
+        // The help about the question, without asking for it.
+        let help = explain("distro.name").unwrap().summary;
+        assert!(output.contains(&help), "{output}");
+        assert_eq!(
+            draft.document(),
+            &json!({"distro": {"name": "arch"}}),
+            "{output}"
+        );
+    }
+
+    /// Asks 1 question, and returns what was written.
+    fn ask_about(path: &str, input: &str, beginner: bool) -> String {
+        let mut draft = Draft::new(json!({}), None, Date::constant(2026, 12, 21));
+        let field = PAGES
+            .iter()
+            .flat_map(|page| page.fields)
+            .find(|field| field.path == path)
+            .unwrap();
+        let mut output = Vec::new();
+        let mut plain = Plain {
+            input: input.as_bytes(),
+            output: &mut output,
+            text: Text::english(),
+            beginner,
+        };
+        plain.ask(&mut draft, field).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn a_long_list_only_offers_to_search_for_the_other_choices() {
+        let output = ask_about("apps.catalog", "\n", true);
+        assert!(output.contains("firefox (recommended)"), "{output}");
+        assert!(
+            output.contains("more choices. Type part of a name"),
+            "{output}"
+        );
+        assert!(!output.contains("Type a to list them all"), "{output}");
+    }
+
+    #[test]
+    fn a_search_without_results_lists_the_choices_again() {
+        let output = ask_about("disk.filesystem", "qqqq\n\n", false);
+        assert_eq!(output.matches(". ext4").count(), 2, "{output}");
     }
 
     #[test]

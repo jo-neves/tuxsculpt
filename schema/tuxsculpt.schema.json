@@ -329,7 +329,7 @@
         },
         {
           "const": "pipewire",
-          "description": "`PipeWire`. Recommended.",
+          "description": "`PipeWire`.",
           "type": "string"
         },
         {
@@ -491,7 +491,7 @@
       "oneOf": [
         {
           "const": "utc",
-          "description": "UTC. Recommended, with a small change in Windows.",
+          "description": "UTC, with a small change in Windows.",
           "type": "string"
         },
         {
@@ -2537,7 +2537,7 @@
       "oneOf": [
         {
           "const": "precompiled",
-          "description": "Install a kernel package. Recommended.",
+          "description": "Install a kernel package.",
           "type": "string"
         },
         {
@@ -4216,7 +4216,7 @@
       "oneOf": [
         {
           "const": "mise",
-          "description": "mise: 1 tool for most languages. Recommended.",
+          "description": "mise: 1 tool for most languages.",
           "type": "string"
         },
         {

@@ -7,7 +7,10 @@
 mod explain;
 mod options;
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use jiff::civil::Date;
 use serde::{
@@ -32,6 +35,7 @@ const ENTRY_FILES: [&str; 5] = [
 ];
 const REPOS_FILE: &str = include_str!("../../catalog/repos.toml");
 const RELEASES_FILE: &str = include_str!("../../catalog/releases.toml");
+const RECOMMENDED_FILE: &str = include_str!("../../catalog/recommended.toml");
 
 /// Everything in `catalog/*.toml`.
 #[derive(Debug)]
@@ -39,6 +43,8 @@ pub struct Catalog {
     entries: BTreeMap<String, Entry>,
     repos: BTreeMap<String, Repo>,
     releases: BTreeMap<String, Releases>,
+    /// Paths of the values to recommend, such as `disk.filesystem.ext4`.
+    recommended: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -53,10 +59,18 @@ impl Catalog {
                         .expect("built-in catalog entries are valid")
                 })
                 .collect();
+            let recommended: BTreeMap<String, Vec<String>> =
+                toml::from_str(RECOMMENDED_FILE).expect("built-in recommendations are valid");
             Catalog {
                 entries,
                 repos: toml::from_str(REPOS_FILE).expect("built-in repos are valid"),
                 releases: toml::from_str(RELEASES_FILE).expect("built-in releases are valid"),
+                recommended: recommended
+                    .iter()
+                    .flat_map(|(field, values)| {
+                        values.iter().map(move |value| format!("{field}.{value}"))
+                    })
+                    .collect(),
             }
         });
         &CATALOG
@@ -81,6 +95,17 @@ impl Catalog {
             let id = path.strip_prefix(parent)?.strip_prefix('.')?;
             (!id.contains('.')).then_some((id, entry))
         })
+    }
+
+    /// Returns whether a value, such as `disk.filesystem.ext4`, suits someone who isn't sure.
+    #[must_use]
+    pub fn recommends(&self, path: &str) -> bool {
+        self.recommended.contains(path)
+    }
+
+    /// Returns the paths of the values that suit someone who isn't sure.
+    pub fn recommended(&self) -> impl Iterator<Item = &str> {
+        self.recommended.iter().map(String::as_str)
     }
 
     /// Returns an extra package repo.

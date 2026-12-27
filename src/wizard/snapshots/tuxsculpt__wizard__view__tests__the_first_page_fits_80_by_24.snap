@@ -25,4 +25,4 @@ expression: "screen(&mut app(), 80, 24)"
 ╰──────────────────────╯╰──────────────────────────────────────────────────────╯
 ! 2 to fix: distro.name: The config doesn't say which distro to install. Set it 
 to "arch", "debian", "ubuntu", "fedora", or "alpine", or start from a preset.   
-↑↓ move  Enter change  Tab next step  ? help  s save  q quit
+↑↓ move  Enter change  Tab next step  ? help  s save  q quit  F3 beginner mode
