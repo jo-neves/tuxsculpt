@@ -1,9 +1,13 @@
 //! Disks: partitions, encryption, filesystems and mounting.
 
-use std::fmt::Write as _;
+mod shared;
+mod table;
 
-use serde::Deserialize;
+use std::{collections::BTreeMap, fmt::Write as _};
 
+use self::shared::Shared;
+pub(in crate::exec) use self::shared::{KEPT, Windows};
+use self::table::Table;
 use crate::{
     config::storage::{Filesystem, ImageFormat, PartitionTable, Subvolume},
     exec::{
@@ -12,7 +16,7 @@ use crate::{
         journal::{Journal, Layout},
         succeeded,
     },
-    plan::{Action, Plan, PlannedPartition},
+    plan::{Action, PartitionChange, Plan, PlannedPartition},
     resolve::Resolved,
 };
 
@@ -22,7 +26,19 @@ pub(in crate::exec) const TARGET: &str = "/run/tuxsculpt/target";
 pub(in crate::exec) const VOLUME_PREFIX: &str = "tuxsculpt-";
 /// GPT partition type for GRUB's core image.
 const BIOS_BOOT: &str = "21686148-6449-6E6F-744E-656564454649";
+/// GPT partition type for a boot partition next to the EFI partition, which bootloaders look for.
+const EXTENDED_BOOT: &str = "BC13C2FF-59E6-4262-A352-B275FD6F7172";
 const SWAP: &str = "swap";
+
+/// A partition of the plan that's on the disk.
+pub(in crate::exec) struct Found<'a> {
+    /// `/dev/disk/by-partuuid` lists it by this.
+    pub(in crate::exec) id: &'a str,
+    /// Such as 1 for `/dev/sda1`.
+    pub(in crate::exec) number: Option<u32>,
+    /// Where it's mounted on the new system.
+    pub(in crate::exec) mount: Option<&'a str>,
+}
 
 /// The new system's storage.
 pub(in crate::exec) struct Storage<'a> {
@@ -36,6 +52,10 @@ pub(in crate::exec) struct Storage<'a> {
     encrypted: Vec<String>,
     passphrase: Option<String>,
     layout: Layout,
+    /// The number of each partition on the disk, by its name in the plan.
+    numbers: BTreeMap<String, u32>,
+    /// The disk of a dual-boot, whose partitions are kept.
+    shared: Option<Shared>,
     /// What has to be undone before leaving, in the order it was done.
     in_use: Vec<InUse>,
 }
@@ -104,6 +124,8 @@ impl<'a> Storage<'a> {
             encrypted: Vec::new(),
             passphrase: passphrase.map(str::to_owned),
             layout: Layout::default(),
+            numbers: BTreeMap::new(),
+            shared: Shared::new(resolved),
             in_use: Vec::new(),
         };
         for step in &plan.steps {
@@ -133,8 +155,7 @@ impl<'a> Storage<'a> {
 
     /// Uses the partitions that are already on the disk.
     pub(in crate::exec) fn find_partitions(&mut self) -> Result<(), Failure> {
-        self.layout = self.read_layout()?;
-        Ok(())
+        self.read_layout()
     }
 
     /// Finds the partitions of a system that was installed earlier. Returns `false` when they aren't
@@ -208,8 +229,13 @@ impl<'a> Storage<'a> {
         self.run("rm", ["--force", "--", raw])
     }
 
-    /// Replaces the partition table, and remembers the new partitions.
+    /// Creates the partitions, and remembers them. Replaces the partition table, unless the disk is
+    /// shared with another system.
     pub(in crate::exec) fn partition(&mut self) -> Result<(), Failure> {
+        if self.shared.is_some() {
+            self.add_partitions()?;
+            return self.read_layout();
+        }
         let write = [
             "--wipe",
             "always",
@@ -221,8 +247,7 @@ impl<'a> Storage<'a> {
         let write = Cmd::new("sfdisk", write).input(self.script()).must_finish();
         self.runner.run(&write)?;
         self.run("udevadm", ["settle"])?;
-        self.layout = self.read_layout()?;
-        Ok(())
+        self.read_layout()
     }
 
     fn script(&self) -> String {
@@ -243,16 +268,8 @@ impl<'a> Storage<'a> {
             if let Some(size) = &partition.size {
                 let _ = write!(script, "size={size}, ");
             }
-            let kind = match partition.name.as_str() {
-                "esp" => "uefi",
-                "bios" => BIOS_BOOT,
-                SWAP => "swap",
-                _ => "linux",
-            };
-            let _ = write!(script, "type={kind}");
-            if !is_mbr {
-                let _ = write!(script, ", name=\"tuxsculpt-{}\"", partition.name);
-            } else if Some(partition.name.as_str()) == start {
+            script.push_str(&self.description(partition));
+            if is_mbr && Some(partition.name.as_str()) == start {
                 script.push_str(", bootable");
             }
             script.push('\n');
@@ -260,38 +277,65 @@ impl<'a> Storage<'a> {
         script
     }
 
-    /// Reads which partitions are on the disk. They're in the same order as in the plan.
-    fn read_layout(&self) -> Result<Layout, Failure> {
-        let output = self
-            .runner
-            .run(&Cmd::new("sfdisk", ["--json", "--", self.device()?]))?;
-        let unexpected = || {
+    /// Returns a partition's type and name, as `sfdisk` reads them. MBR tables have no names.
+    fn description(&self, partition: &PlannedPartition) -> String {
+        let is_mbr = self.table == PartitionTable::Mbr;
+        let kind = match partition.name.as_str() {
+            "esp" => "uefi",
+            "bios" => BIOS_BOOT,
+            SWAP => "swap",
+            "boot" if !is_mbr && partition.filesystem == Some(Filesystem::Vfat) => EXTENDED_BOOT,
+            _ => "linux",
+        };
+        if is_mbr {
+            return format!("type={kind}");
+        }
+        format!("type={kind}, name=\"{}\"", label(&partition.name))
+    }
+
+    /// Reads which partitions are on the disk.
+    fn read_layout(&mut self) -> Result<(), Failure> {
+        let table = Table::read(self.runner, self.device()?)?;
+        let entries = match &self.shared {
+            Some(shared) => self.match_shared(shared, &table),
+            // They're in the same order as in the plan.
+            None if table.entries().len() == self.partitions.len() => {
+                Some(table.entries().iter().collect())
+            }
+            None => None,
+        };
+        let entries = entries.ok_or_else(|| {
             Failure::problem(
                 "unexpected_partitions",
                 "The disk doesn't have the partitions that tuxsculpt created.".to_owned(),
             )
-        };
-        let disk: Sfdisk = serde_json::from_str(&output).map_err(|_| unexpected())?;
-        let table = disk.partitiontable;
-        if table.partitions.len() != self.partitions.len() {
-            return Err(unexpected());
+        })?;
+        let mut layout = Layout::default();
+        let mut numbers = BTreeMap::new();
+        for (planned, entry) in self.partitions.iter().zip(entries) {
+            layout
+                .partitions
+                .insert(planned.name.clone(), table.id(entry));
+            if let Some(number) = entry.number() {
+                numbers.insert(planned.name.clone(), number);
+            }
         }
-        let disk_id = table.id.trim_start_matches("0x").to_lowercase();
-        let partitions = self
+        (self.layout, self.numbers) = (layout, numbers);
+        Ok(())
+    }
+
+    /// Finds a partition of the plan on the disk. `None` before it was created.
+    pub(in crate::exec) fn find(&self, name: &str) -> Option<Found<'_>> {
+        let id = self.layout.partitions.get(name)?;
+        let planned = self
             .partitions
             .iter()
-            .zip(table.partitions)
-            .enumerate()
-            .map(|(index, (planned, found))| {
-                // The kernel makes up an ID from the disk's when the table has none.
-                let id = found.uuid.map_or_else(
-                    || format!("{disk_id}-{:02}", index + 1),
-                    |uuid| uuid.to_lowercase(),
-                );
-                (planned.name.clone(), id)
-            })
-            .collect();
-        Ok(Layout { partitions })
+            .find(|partition| partition.name == name);
+        Some(Found {
+            id,
+            number: self.numbers.get(name).copied(),
+            mount: planned.and_then(|partition| partition.mount.as_deref()),
+        })
     }
 
     /// Encrypts the partitions, and opens them.
@@ -337,6 +381,10 @@ impl<'a> Storage<'a> {
 
     pub(in crate::exec) fn format(&mut self) -> Result<(), Failure> {
         for partition in &self.partitions {
+            // It holds files of the other system.
+            if partition.change == PartitionChange::Keep {
+                continue;
+            }
             if partition.name == SWAP {
                 if !self.is_encrypted(SWAP) {
                     self.run("mkswap", ["--", &self.partition_device(SWAP)?])?;
@@ -393,7 +441,7 @@ impl<'a> Storage<'a> {
         for mount in self.mounts()? {
             self.mount_one(&mount)?;
         }
-        Ok(())
+        self.keep_fallback()
     }
 
     fn mount_one(&mut self, mount: &Mount) -> Result<(), Failure> {
@@ -522,7 +570,11 @@ impl<'a> Storage<'a> {
     /// Unmounts, locks and detaches everything. Continues after a failure, and returns the first
     /// one.
     pub(in crate::exec) fn release(&mut self) -> Result<(), Failure> {
-        let mut result = Ok(());
+        let mut result = if self.in_use.contains(&InUse::Mount) {
+            self.restore_fallback()
+        } else {
+            Ok(())
+        };
         while let Some(used) = self.in_use.pop() {
             let command = match used {
                 InUse::Mount => Cmd::new("umount", ["--recursive", "--", TARGET]),
@@ -561,7 +613,7 @@ impl<'a> Storage<'a> {
     }
 
     fn partition_device(&self, name: &str) -> Result<String, Failure> {
-        let id = self.layout.partitions.get(name).ok_or_else(|| {
+        let id = self.find(name).map(|found| found.id).ok_or_else(|| {
             Failure::problem(
                 "unexpected_partitions",
                 format!("The partition \"{name}\" wasn't created."),
@@ -617,23 +669,9 @@ impl<'a> Storage<'a> {
     }
 }
 
-/// The output of `sfdisk --json`.
-#[derive(Deserialize)]
-struct Sfdisk {
-    partitiontable: Table,
-}
-
-#[derive(Deserialize)]
-struct Table {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    partitions: Vec<Found>,
-}
-
-#[derive(Deserialize)]
-struct Found {
-    uuid: Option<String>,
+/// Returns the name that a partition gets on the disk.
+fn label(name: &str) -> String {
+    format!("tuxsculpt-{name}")
 }
 
 #[cfg(test)]
@@ -641,10 +679,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        exec::testing::{Recorder, plan_for, resolved},
-        plan::PartitionChange,
-    };
+    use crate::exec::testing::{Recorder, plan_for, resolved};
 
     const PASSPHRASE: &str = "correct horse";
 
@@ -712,6 +747,8 @@ mod tests {
             encrypted: Vec::new(),
             passphrase: None,
             layout: Layout::default(),
+            numbers: BTreeMap::new(),
+            shared: None,
             in_use: Vec::new(),
         }
     }

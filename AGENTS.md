@@ -2,13 +2,13 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
 - **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, or `tuxsculpt` without a command, which opens it in a terminal.
-- **Only `apply` needs root access**, and `report` when it reads the logs of an install. The other commands run in an ordinary container.
+- **Only `apply` needs root access**, `preflight` to check everything next to Windows, and `report` when it reads the logs of an install. The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
 | Exit code | Meaning |
@@ -118,7 +118,7 @@ tuxsculpt preflight -c my.json --json
 tuxsculpt apply -c my.json --plan-id <id> --yes --json
 ```
 
-- `preflight` checks the tools, the network, the battery and Secure Boot. With `--auto-install-tools`, both commands install missing programs, but only on a live system.
+- `preflight` checks the tools, the network, the battery and Secure Boot. Next to Windows, it also checks that there's room and that Windows was shut down completely, but only as root, because it has to read the disk. With `--auto-install-tools`, both commands install missing programs, but only on a live system.
 - `--plan-id` stops with exit code 3 if the plan isn't the one the user reviewed.
 - `--yes` agrees to install, not to lose data. **Ask the user before you add any of these flags.**
 - Secrets come from environment variables, or from `--secrets-file <file>`, a JSON object like `{ "my_password": "…" }`.

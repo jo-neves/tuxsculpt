@@ -213,13 +213,19 @@ pub(super) fn configure_locale(chroot: Chroot, init: Init, locale: &Locale) -> R
 }
 
 /// Labels every file for `SELinux`. Packages installed from another system have no labels, and
-/// `SELinux` would block the new system.
-pub(super) fn label_files(chroot: Chroot) -> Result<(), Failure> {
+/// `SELinux` would block the new system. `kernels` is where the kernels' own FAT partition is mounted,
+/// if they have one.
+pub(super) fn label_files(chroot: Chroot, kernels: Option<&str>) -> Result<(), Failure> {
     // These aren't part of the new system, or can't have labels.
     let skipped = ["/proc", "/sys", "/dev", "/run", "/boot/efi"];
     let args = ["-F"]
         .into_iter()
-        .chain(skipped.into_iter().flat_map(|folder| ["-e", folder]))
+        .chain(
+            skipped
+                .into_iter()
+                .chain(kernels)
+                .flat_map(|folder| ["-e", folder]),
+        )
         .chain([SELINUX_CONTEXTS, "/"]);
     chroot.run("setfiles", args).map(|_| ())
 }
@@ -356,12 +362,19 @@ mod tests {
     #[test]
     fn every_file_gets_its_selinux_label() {
         let runner = Recorder::default();
-        label_files(Chroot { runner: &runner }).unwrap();
+        label_files(Chroot { runner: &runner }, None).unwrap();
         let line = runner.find("setfiles").to_string();
         assert!(
             line.contains("/etc/selinux/targeted/contexts/files/file_contexts /"),
             "{line}"
         );
         assert!(line.contains("-e /boot/efi"), "{line}");
+    }
+
+    #[test]
+    fn the_kernels_own_fat_partition_gets_no_labels() {
+        let runner = Recorder::default();
+        label_files(Chroot { runner: &runner }, Some("/boot/kernels")).unwrap();
+        runner.find("-e /boot/efi -e /boot/kernels /etc/selinux");
     }
 }

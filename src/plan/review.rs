@@ -338,24 +338,29 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
             "package_management.third_party_repos",
         );
     }
-    for group in groups.values() {
+    for (phase, group) in &groups {
+        let path = if *phase == Phase::Bootloader {
+            "boot.loader"
+        } else {
+            "apps"
+        };
         let by_manager = |manager| group.packages.get(&manager).into_iter().flatten();
         for package in by_manager(Manager::Aur) {
-            add(CodeKind::AurPackage, package, ROOT, "apps");
+            add(CodeKind::AurPackage, package, ROOT, path);
         }
         for package in by_manager(Manager::Npm) {
-            add(CodeKind::NpmPackage, package, ROOT, "apps");
+            add(CodeKind::NpmPackage, package, ROOT, path);
         }
         for (kind, urls) in [
             (CodeKind::InstallScript, &group.installers),
             (CodeKind::Repository, &group.repositories),
         ] {
             for url in urls {
-                add(kind, url, ROOT, "apps");
+                add(kind, url, ROOT, path);
             }
         }
         for release in &group.releases {
-            add(CodeKind::Download, &release.url, ROOT, "apps");
+            add(CodeKind::Download, &release.url, ROOT, path);
         }
     }
     let custom = config.apps.as_ref().and_then(|apps| apps.custom.as_ref());

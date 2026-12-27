@@ -3,6 +3,7 @@
 mod desktops;
 mod distros;
 mod drift;
+mod dual_boot;
 mod e2e;
 mod vm;
 
@@ -19,6 +20,7 @@ const USAGE: &str = "Usage:
   cargo xtask e2e --check     Only start the systems that the last run installed
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
   cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine
+  cargo xtask dual-boot <iso> <windows-iso> [name...]  The same next to Windows
   cargo xtask drift [name...] Check that what the catalog installs still exists, with Docker or Podman
   cargo xtask drift --list    List the names, as JSON";
 
@@ -34,6 +36,9 @@ fn main() -> ExitCode {
         ["desktops", iso, names @ ..] => desktops::run(Path::new(iso), names),
         ["distros", "--check", names @ ..] => distros::check(names),
         ["distros", iso, names @ ..] => distros::run(Path::new(iso), names),
+        ["dual-boot", iso, windows, names @ ..] => {
+            dual_boot::run(Path::new(iso), Path::new(windows), names)
+        }
         ["drift", "--list"] => Ok(drift::list()),
         ["drift", names @ ..] => drift::run(names),
         _ => Err(USAGE.to_owned()),

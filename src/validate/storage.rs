@@ -10,8 +10,8 @@ use super::{Checker, is_partition};
 use crate::{
     config::{
         storage::{
-            Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid, RaidBackend,
-            RaidDisks, Subvolume, SwapKind, UnlockMethod,
+            Clock, Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid,
+            RaidBackend, RaidDisks, Subvolume, SwapKind, UnlockMethod,
         },
         system::{Firmware, KernelBuild, SnapshotTool},
         text::{DevicePath, DiskTarget, Size},
@@ -441,10 +441,37 @@ impl Checker<'_> {
                 .fix("Shrink the partition in Windows Disk Management, then remove \"linux_size\"."),
             );
         }
+        if dual_boot.system == Some(OtherSystem::Windows) {
+            self.windows_changes(dual_boot, has_bitlocker);
+        }
         if disk.scheme == Some(DiskScheme::DualBoot)
             && let Some(target) = self.target_disk()
         {
             self.shared_disk(dual_boot, target);
+        }
+    }
+
+    /// Warns about what changes for Windows.
+    fn windows_changes(&mut self, dual_boot: &DualBoot, has_bitlocker: bool) {
+        if has_bitlocker && dual_boot.linux_size.is_none() {
+            self.report(
+                Diagnostic::warning(
+                    "bitlocker",
+                    "dual_boot.system",
+                    "Windows is encrypted with BitLocker, and may ask for its recovery key after the bootloader changes.".to_owned(),
+                )
+                .fix("Find the recovery key before you install. It's usually in your Microsoft account."),
+            );
+        }
+        if dual_boot.clock != Some(Clock::Local) {
+            self.report(
+                Diagnostic::warning(
+                    "windows_clock",
+                    "dual_boot.clock",
+                    "Linux sets the computer's clock to UTC, but Windows reads it as local time, so Windows can show the wrong time.".to_owned(),
+                )
+                .fix(r#"Set "clock" to "local", or run this in Windows as an administrator: reg add HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation /v RealTimeIsUniversal /t REG_DWORD /d 1 /f"#),
+            );
         }
     }
 
@@ -466,10 +493,43 @@ impl Checker<'_> {
                 .fix("Use the disk that the other system starts from."),
             );
         }
+        let live = self.resolved.hardware.as_ref();
+        if self.resolved.target.firmware == Firmware::Uefi
+            && live.is_some_and(|live| live.firmware == Firmware::Bios)
+        {
+            self.report(
+                Diagnostic::error(
+                    "other_firmware",
+                    "boot.firmware",
+                    "The live system started with BIOS, so it can't add Linux to the computer's UEFI boot menu.".to_owned(),
+                )
+                .fix("Start the live system in UEFI mode, and try again."),
+            );
+        }
+        let largest = target.largest_partition();
+        let shrinks_mounted =
+            dual_boot.linux_size.is_some() && largest.is_some_and(|partition| partition.mounted);
+        if target.is_in_use() && !shrinks_mounted {
+            self.in_use(&target.path, "disk.target");
+        }
         let Some(wanted) = dual_boot.linux_size.as_ref().map(Size::bytes) else {
             return;
         };
-        let largest = target.largest_partition();
+        // BitLocker has its own error.
+        let other = largest
+            .and_then(|partition| partition.filesystem.as_deref())
+            .filter(|filesystem| !matches!(*filesystem, "ntfs" | "BitLocker"));
+        if let Some(filesystem) = other {
+            self.report(
+                Diagnostic::error(
+                    "cannot_shrink",
+                    PATH,
+                    format!("The disk's largest partition has {filesystem}, and only Windows partitions can be made smaller."),
+                )
+                .fix("Make room on the disk yourself, then remove \"linux_size\"."),
+            );
+            return;
+        }
         let spare = largest.map_or(0, |partition| {
             let used = partition.used_bytes.unwrap_or_default();
             partition.size_bytes.saturating_sub(used)

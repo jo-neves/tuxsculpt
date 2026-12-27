@@ -227,7 +227,7 @@ mod tests {
         *,
     };
 
-    const PARTITIONS: &str = r#"{ "partitiontable": { "id": "A", "partitions": [{ "uuid": "P1" }, { "uuid": "P2" }] } }"#;
+    const PARTITIONS: &str = r#"{ "partitiontable": { "id": "A", "label": "gpt", "partitions": [{ "node": "/dev/sda1", "uuid": "P1" }, { "node": "/dev/sda2", "uuid": "P2" }] } }"#;
 
     fn recorder() -> Recorder {
         Recorder::default()

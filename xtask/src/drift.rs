@@ -204,7 +204,15 @@ fn every_source(entry: &Entry, target: &Target) -> BTreeSet<Source> {
 fn wanted(target: &Target) -> Wanted {
     let mut wanted = Wanted::new();
     for (path, entry) in Catalog::get().entries() {
-        for source in every_source(entry, target) {
+        let mut sources = every_source(entry, target);
+        // The file of a pinned release, where the release is what gets installed.
+        let pinned = Catalog::get().pinned(path);
+        if let Some(pinned) = pinned
+            && sources.contains(&Source::Release(pinned.homepage.clone()))
+        {
+            sources.insert(Source::Release(pinned.url()));
+        }
+        for source in sources {
             wanted.entry(source).or_default().insert(path);
         }
     }
@@ -386,6 +394,16 @@ mod tests {
         }
         let on_alpine = sources(nvidia, &target(DistroName::Alpine, "3.25"));
         assert_eq!(on_alpine, BTreeSet::new());
+    }
+
+    #[test]
+    fn the_file_of_a_pinned_release_is_checked_where_it_is_used() {
+        let has_file = |target: &Target| {
+            let is_file = |source: &Source| matches!(source, Source::Release(url) if url.ends_with("/limine-binary.tar.gz"));
+            wanted(target).keys().any(is_file)
+        };
+        assert!(has_file(&target(DistroName::Debian, "13")));
+        assert!(!has_file(&target(DistroName::Arch, "")));
     }
 
     #[test]

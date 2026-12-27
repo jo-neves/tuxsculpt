@@ -370,12 +370,31 @@ fn needs_config() -> Diagnostic {
     .fix("Add the same config with \"-c\".")
 }
 
+/// Makes a plan only to find the new system with. In a dual-boot, that system already uses the space
+/// it needs, so the checks for room next to the other system would refuse the disk.
+fn job_to_recover(
+    config: &Config,
+    mut hardware: Option<Hardware>,
+    date: Date,
+) -> Result<Job, Stop> {
+    let mut config = config.clone();
+    if let Some(dual_boot) = &mut config.dual_boot {
+        dual_boot.linux_size = None;
+        // The partitions stay, because their numbers and filesystems still matter.
+        let disks = hardware.iter_mut().flat_map(|hardware| &mut hardware.disks);
+        for partition in disks.flat_map(|disk| &mut disk.partitions) {
+            partition.size_bytes = 0;
+        }
+    }
+    Job::new(&config, hardware, date)
+}
+
 /// Reads the journal on the new system's disk, for when this computer restarted.
 fn recover(request: &Request) -> Result<Option<Journal>, Stop> {
     let Some(config) = request.config else {
         return Ok(None);
     };
-    let job = Job::new(config, linux::detect().ok(), Zoned::now().date())?;
+    let job = job_to_recover(config, linux::detect().ok(), Zoned::now().date())?;
     if job.resolved.is_image() {
         return Ok(None);
     }
@@ -535,7 +554,7 @@ mod tests {
         }
     }
 
-    const PARTITIONS: &str = r#"{ "partitiontable": { "id": "A", "partitions": [{ "uuid": "P1" }, { "uuid": "P2" }, { "uuid": "P3" }] } }"#;
+    const PARTITIONS: &str = r#"{ "partitiontable": { "id": "A", "label": "gpt", "partitions": [{ "node": "/dev/sda1", "uuid": "P1" }, { "node": "/dev/sda2", "uuid": "P2" }, { "node": "/dev/sda3", "uuid": "P3" }] } }"#;
 
     /// Looks for an interrupted install on an encrypted disk.
     fn read_encrypted(runner: &Recorder, passphrase: bool) -> Result<Option<Journal>, Stop> {
@@ -590,6 +609,26 @@ mod tests {
                 matches!(read_encrypted(&runner, true), Ok(None)),
                 "{failure}"
             );
+        }
+    }
+
+    #[test]
+    fn a_dual_boot_is_found_again_after_a_restart() {
+        // Windows is smaller now, and the new system takes all the space that was free.
+        let mut hardware = testing::windows_computer(crate::config::system::Firmware::Uefi);
+        let disk = &mut hardware.disks[0];
+        disk.partitions[1].size_bytes = 90 << 30;
+        let mut root = disk.partitions[1].clone();
+        root.path = "/dev/sda3".to_owned();
+        root.ids = Vec::new();
+        root.size_bytes = 109 << 30;
+        root.filesystem = Some("ext4".to_owned());
+        disk.partitions.push(root);
+        for size in [json!("100G"), json!(null)] {
+            let changes = json!({ "dual_boot": { "linux_size": size } });
+            let config = testing::dual_boot_config(&changes);
+            let job = job_to_recover(&config, Some(hardware.clone()), testing::TODAY);
+            assert!(job.is_ok(), "{size}: {:#?}", job.err());
         }
     }
 

@@ -90,11 +90,20 @@ const BTRFS: [Tool; 2] = [
 ];
 const XFS: Tool = tool("mkfs.xfs", ["xfsprogs"; 4]);
 const F2FS: Tool = tool("mkfs.f2fs", ["f2fs-tools"; 4]);
-/// They download and check the keys of repos that the catalog pins.
-const KEYS: [Tool; 2] = [
-    tool("curl", ["curl"; 4]),
-    tool("gpg", ["gnupg", "gpg", "gnupg2", "gnupg"]),
+/// They make a Windows partition smaller, and check that it's safe to.
+const NTFS: [Tool; 2] = [
+    tool(
+        "ntfsresize",
+        ["ntfsprogs", "ntfs-3g", "ntfsprogs", "ntfs-3g-progs"],
+    ),
+    tool(
+        "ntfs-3g.probe",
+        ["ntfs-3g", "ntfs-3g", "ntfs-3g", "ntfs-3g-progs"],
+    ),
 ];
+const CURL: Tool = tool("curl", ["curl"; 4]);
+/// They download and check the keys of repos that the catalog pins.
+const KEYS: [Tool; 2] = [CURL, tool("gpg", ["gnupg", "gpg", "gnupg2", "gnupg"])];
 
 /// Returns the file with the key that checks the packages of a Fedora `release`.
 fn fedora_keys(release: &str) -> Tool {
@@ -132,6 +141,13 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
     }
     if adds_repo_with_own_key(resolved, plan) {
         tools.extend(KEYS);
+    }
+    for step in &plan.steps {
+        match step.action {
+            Action::Shrink { .. } => tools.extend(NTFS),
+            Action::InstallRelease { .. } => tools.push(CURL),
+            _ => {}
+        }
     }
     if resolved.is_image() {
         tools.push(LOOP);
@@ -285,7 +301,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::exec::testing::{Recorder, plan_for, resolved};
+    use crate::{
+        config::system::Firmware,
+        exec::testing::{Recorder, dual_boot, plan_for, resolved, windows_computer},
+    };
 
     fn names(tools: &[Tool]) -> Vec<String> {
         tools.iter().map(|tool| tool.program.to_string()).collect()
@@ -318,6 +337,36 @@ mod tests {
         for program in ["cryptsetup", "qemu-img", "losetup", "mkfs.btrfs"] {
             assert!(more.iter().any(|name| name == program), "{program}");
         }
+    }
+
+    #[test]
+    fn windows_is_only_shrunk_with_its_own_tools() {
+        let hardware = windows_computer(Firmware::Uefi);
+        let needs = |changes: serde_json::Value| {
+            let (resolved, plan) = dual_boot(&changes, &hardware);
+            names(&required(&resolved, &plan))
+        };
+        let shrinks = needs(json!({}));
+        for program in ["ntfsresize", "ntfs-3g.probe"] {
+            assert!(shrinks.iter().any(|name| name == program), "{shrinks:?}");
+        }
+        let no_swap =
+            json!({ "dual_boot": { "linux_size": null }, "disk": { "swap": { "type": "none" } } });
+        let mut hardware = hardware.clone();
+        hardware.disks[0].size_bytes *= 2;
+        let (resolved, plan) = dual_boot(&no_swap, &hardware);
+        let keeps = names(&required(&resolved, &plan));
+        assert!(!keeps.iter().any(|name| name == "ntfsresize"), "{keeps:?}");
+    }
+
+    #[test]
+    fn a_downloaded_bootloader_needs_curl() {
+        let needs = |distro: &str| {
+            let changes = json!({ "distro": { "name": distro }, "boot": { "loader": "limine" } });
+            names(&needed(&changes)).iter().any(|name| name == "curl")
+        };
+        assert!(needs("debian"));
+        assert!(!needs("arch"));
     }
 
     #[test]

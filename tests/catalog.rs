@@ -600,3 +600,25 @@ fn explains_which_values_are_recommended() {
     assert!(!explain("disk.filesystem.zfs").unwrap().recommended);
     assert!(explain("apps.catalog.firefox").unwrap().recommended);
 }
+
+#[test]
+fn a_pinned_release_can_be_checked() {
+    let catalog = Catalog::get();
+    let pinned: Vec<_> = catalog
+        .entries()
+        .filter_map(|(path, _)| Some((path, catalog.pinned(path)?)))
+        .collect();
+    assert!(!pinned.is_empty());
+    for (path, release) in pinned {
+        let is_hash = |character: char| matches!(character, '0'..='9' | 'a'..='f');
+        assert!(
+            release.sha256.len() == 64 && release.sha256.chars().all(is_hash),
+            "{path}: {}",
+            release.sha256
+        );
+        assert!(
+            release.homepage.starts_with("https://github.com/"),
+            "{path}"
+        );
+    }
+}

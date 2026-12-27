@@ -9,16 +9,17 @@ use crate::{
         desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
         security::Firewall,
-        storage::{DiskScheme, Filesystem, SwapKind, UnlockMethod},
-        system::{Bootloader, DistroName, Init},
+        storage::{DiskScheme, Filesystem, OtherSystem, SwapKind, UnlockMethod},
+        system::{Bootloader, DistroName, Firmware, Init},
     },
     diagnostic::Diagnostic,
+    exec::target::boot::limine,
     plan::{Action, Manager, Plan},
     resolve::Resolved,
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 56] = [
+const SUPPORTED: [&str; 57] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -32,6 +33,7 @@ const SUPPORTED: [&str; 56] = [
     "disk.filesystem",
     "disk.subvolumes",
     "disk.swap",
+    "dual_boot",
     "encryption.luks",
     "encryption.unlock",
     "encryption.passphrase",
@@ -213,6 +215,8 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .as_ref()
         .and_then(|graphics| graphics.hybrid);
     let scheme = config.disk.as_ref().and_then(|disk| disk.scheme);
+    let dual_boot = config.dual_boot.as_ref();
+    let keeps = dual_boot.and_then(|dual_boot| dual_boot.system);
     let console_keymap = config
         .locale
         .as_ref()
@@ -225,9 +229,14 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "Alpine can't check this type of password hash, so nobody could sign in with it. Create one with \"openssl passwd -6\".",
         ),
         (
-            matches!(scheme, None | Some(DiskScheme::Auto)),
+            scheme != Some(DiskScheme::Manual),
             "disk.scheme",
-            "Only the \"auto\" layout, which uses the whole disk, can be installed so far.",
+            "Only the \"auto\" and \"dual-boot\" layouts can be installed so far.",
+        ),
+        (
+            keeps != Some(OtherSystem::Macos),
+            "dual_boot.system",
+            "Only Windows can be kept next to Linux so far.",
         ),
         (
             resolved.filesystem != Filesystem::Zfs,
@@ -242,20 +251,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             }),
             "encryption.unlock",
             "Only a passphrase can unlock the disk so far.",
-        ),
-        (
-            matches!(resolved.loader, Bootloader::Grub | Bootloader::SystemdBoot),
-            "boot.loader",
-            "Only GRUB and systemd-boot can be installed so far.",
-        ),
-        (
-            // Their package runs `bootctl install`, which would add the image to the firmware of
-            // the computer that builds it.
-            !(resolved.is_image()
-                && resolved.loader == Bootloader::SystemdBoot
-                && resolved.target.distro.uses_apt()),
-            "boot.loader",
-            "systemd-boot can't be installed on a Debian or Ubuntu disk image yet. Use GRUB.",
         ),
         (
             // Their console takes its layout from "locale.keyboard_layouts", and has no keymaps.
@@ -295,10 +290,50 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
     ];
     distro_values(resolved)
         .into_iter()
+        .chain(loader_values(resolved))
         .chain(checks)
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
+}
+
+/// Checks the bootloader, like [`distro_values`].
+fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 4] {
+    [
+        (
+            matches!(
+                resolved.loader,
+                Bootloader::Grub | Bootloader::SystemdBoot | Bootloader::Limine
+            ),
+            "boot.loader",
+            "Only GRUB, systemd-boot and Limine can be installed so far.",
+        ),
+        (
+            // They don't package Limine, and its release has no program that writes it to a disk.
+            resolved.loader != Bootloader::Limine
+                || resolved.target.firmware == Firmware::Uefi
+                || !resolved.uses_kernel_install(),
+            "boot.loader",
+            "Limine can only be installed on BIOS computers with Arch or Alpine so far. Use GRUB.",
+        ),
+        (
+            // systemd's kernel-install writes its menu.
+            resolved.loader != Bootloader::Limine
+                || resolved.init == Init::Systemd
+                || !resolved.uses_kernel_install(),
+            "boot.loader",
+            "Limine needs systemd on Debian so far. Use GRUB.",
+        ),
+        (
+            // Their package runs `bootctl install`, which would add the image to the firmware of
+            // the computer that builds it.
+            !(resolved.is_image()
+                && resolved.loader == Bootloader::SystemdBoot
+                && resolved.target.distro.uses_apt()),
+            "boot.loader",
+            "systemd-boot can't be installed on a Debian or Ubuntu disk image yet. Use GRUB.",
+        ),
+    ]
 }
 
 /// Checks the init system, and what depends on it or on the distro. Returns whether each value is
@@ -479,6 +514,7 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
                     | "boot"
                     | "desktop"
                     | "disk.swap"
+                    | "dual_boot"
                     | "fonts"
                     | "graphics"
                     | "hardware"
@@ -493,6 +529,7 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         Action::Check
         | Action::CreateImage { .. }
         | Action::FinishImage { .. }
+        | Action::Shrink { .. }
         | Action::Partition { .. }
         | Action::Encrypt { .. }
         | Action::Format { .. }
@@ -508,12 +545,13 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         | Action::ApplyDotfiles { .. }
         | Action::WriteState
         | Action::Unmount => true,
-        Action::Shrink { .. }
-        | Action::Raid { .. }
+        Action::Raid { .. }
         | Action::CreateVolumes { .. }
         | Action::RunInstaller { .. }
-        | Action::InstallRelease { .. }
         | Action::BuildKernel { .. } => false,
+        Action::InstallRelease { url, .. } => {
+            limine::release().is_some_and(|(homepage, _)| homepage == url)
+        }
     }
 }
 
@@ -524,7 +562,8 @@ mod tests {
     use super::*;
     use crate::{
         config::layers::{preset, preset_names},
-        exec::testing::{TODAY, plan_for, resolved},
+        config::system::Firmware,
+        exec::testing::{TODAY, dual_boot, plan_for, resolved, windows_computer},
     };
 
     fn paths(changes: &Value) -> Vec<String> {
@@ -570,7 +609,10 @@ mod tests {
                 json!({ "encryption": { "luks": true, "recovery_key": true } }),
                 "encryption.recovery_key",
             ),
-            (json!({ "boot": { "loader": "limine" } }), "boot.loader"),
+            (
+                json!({ "disk": { "scheme": "dual-boot" }, "dual_boot": { "system": "macos" } }),
+                "dual_boot.system",
+            ),
             (json!({ "boot": { "splash": true } }), "boot.splash"),
             (
                 json!({ "security": { "usbguard": true } }),
@@ -723,8 +765,48 @@ mod tests {
     }
 
     #[test]
+    fn limine_is_supported_where_its_files_are_known() {
+        let with = |distro: &str, firmware: &str| {
+            paths(&json!({
+                "distro": { "name": distro },
+                "boot": { "loader": "limine", "firmware": firmware },
+            }))
+        };
+        for distro in ["arch", "alpine", "debian", "ubuntu", "fedora"] {
+            assert_eq!(with(distro, "uefi"), [""; 0], "{distro}");
+        }
+        for distro in ["arch", "alpine"] {
+            assert_eq!(with(distro, "bios"), [""; 0], "{distro}");
+        }
+        // The release has no program that installs it on a BIOS computer's disk.
+        for distro in ["debian", "ubuntu", "fedora"] {
+            assert_eq!(with(distro, "bios"), ["boot.loader"], "{distro}");
+        }
+        // Its menu is written by kernel-install, which is part of systemd.
+        let openrc = json!({
+            "distro": { "name": "debian" }, "init": "openrc", "boot": { "loader": "limine" },
+        });
+        assert!(paths(&openrc).contains(&"boot.loader".to_owned()));
+    }
+
+    #[test]
+    fn windows_can_be_kept_next_to_every_distro() {
+        for distro in ["arch", "alpine", "debian", "ubuntu", "fedora"] {
+            let hardware = windows_computer(Firmware::Uefi);
+            let changes =
+                json!({ "distro": { "name": distro }, "dual_boot": { "clock": "local" } });
+            let (resolved, plan) = dual_boot(&changes, &hardware);
+            let found = unsupported(&plan, &resolved, TODAY);
+            assert!(found.is_empty(), "{distro}: {found:#?}");
+        }
+    }
+
+    #[test]
     fn an_unsupported_bootloader_is_refused_once() {
-        let changes = json!({ "distro": { "name": "debian" }, "boot": { "loader": "limine" } });
+        let changes = json!({
+            "distro": { "name": "debian" },
+            "boot": { "loader": "limine", "firmware": "bios" },
+        });
         let found = paths(&changes);
         let refusals = found.iter().filter(|path| *path == "boot.loader").count();
         assert_eq!(refusals, 1, "{found:?}");

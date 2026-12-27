@@ -545,6 +545,8 @@ fn start_live(
         iso: Some(iso),
         shared: Some((shared, LABEL)),
         disks,
+        usb_stick: None,
+        has_sata: false,
         has_graphics: false,
         memory: MEMORY,
     };
@@ -599,6 +601,8 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
         same_computer_as: Some(&live_name(name)),
         iso: None,
         shared: None,
+        usb_stick: None,
+        has_sata: false,
         disks: &[disk(root, name)],
         has_graphics: true,
         memory: MEMORY,

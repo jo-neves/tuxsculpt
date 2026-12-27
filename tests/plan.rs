@@ -1067,6 +1067,57 @@ fn only_gpt_disks_get_a_bios_partition() {
     assert_eq!(action(&plan, "disk.partition")["table"], "mbr");
 }
 
+#[test]
+fn kernels_next_to_windows_get_their_own_partition() {
+    let boot = |distro: &str, loader: &str| {
+        let changes = json!({ "dual_boot": { "system": "windows" }, "boot": { "loader": loader } });
+        let plan = plan_on(&config(distro, &changes), Some(&windows_computer("ntfs")));
+        let partitions = action(&plan, "disk.partition")["partitions"].clone();
+        let partitions = partitions.as_array().unwrap().clone();
+        let boot = partitions
+            .into_iter()
+            .find(|partition| partition["name"] == "boot");
+        boot.map(|boot| (boot["mount"].clone(), boot["filesystem"].clone()))
+    };
+    for loader in ["systemd-boot", "limine"] {
+        assert_eq!(
+            boot("arch", loader),
+            Some((json!("/boot"), json!("vfat"))),
+            "{loader}"
+        );
+        // dpkg can't update files on FAT, so /boot stays on the root filesystem.
+        for distro in ["debian", "ubuntu", "fedora"] {
+            let own = Some((json!("/boot/kernels"), json!("vfat")));
+            assert_eq!(boot(distro, loader), own, "{distro} {loader}");
+        }
+    }
+    assert_eq!(
+        boot("alpine", "limine"),
+        Some((json!("/boot"), json!("vfat")))
+    );
+    // GRUB reads them from the root filesystem.
+    assert_eq!(boot("debian", "grub"), None);
+}
+
+#[test]
+fn a_downloaded_bootloader_has_a_known_version() {
+    let plan = plan_on(
+        &config("debian", &json!({ "boot": { "loader": "limine" } })),
+        None,
+    );
+    let release = action(&plan, "boot.release.1");
+    assert_eq!(
+        release["url"],
+        "https://github.com/limine-bootloader/limine"
+    );
+    assert!(release["version"].is_string(), "{release}");
+    let code = plan
+        .runs_code
+        .iter()
+        .find(|code| code.source == "https://github.com/limine-bootloader/limine");
+    assert_eq!(code.unwrap().path, "boot.loader");
+}
+
 /// Returns every package in a plan, with the manager that installs it.
 fn packages(plan: &Plan) -> Vec<(String, String)> {
     plan.steps

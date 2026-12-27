@@ -82,6 +82,12 @@ impl Catalog {
         self.entries.get(path)
     }
 
+    /// Returns the release of an option to download on distros that don't package it.
+    #[must_use]
+    pub fn pinned(&self, path: &str) -> Option<&PinnedRelease> {
+        self.entry(path)?.pinned.as_ref()
+    }
+
     /// Returns every entry with its path.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &Entry)> {
         self.entries
@@ -154,6 +160,8 @@ pub struct Entry {
     /// the highest one the processor runs, or the lowest when the processor is unknown.
     #[serde(default)]
     pub x86_levels: Vec<u8>,
+    /// The release to download on distros that don't package it.
+    pinned: Option<PinnedRelease>,
     #[serde(default)]
     unsupported: PerDistro<String>,
     #[serde(default)]
@@ -184,6 +192,34 @@ pub struct Entry {
     /// For graphics drivers: what CUDA needs from this driver's series.
     #[serde(default)]
     cuda: PerDistro<Vec<String>>,
+}
+
+/// A release of a project on GitHub, checked against its checksum.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedRelease {
+    /// Address of the project.
+    pub homepage: String,
+    /// The version.
+    pub version: String,
+    /// The file's name.
+    pub file: String,
+    /// The file's SHA-256 checksum.
+    pub sha256: String,
+}
+
+impl PinnedRelease {
+    /// Returns the address of the file.
+    #[must_use]
+    pub fn url(&self) -> String {
+        let Self {
+            homepage,
+            version,
+            file,
+            ..
+        } = self;
+        format!("{homepage}/releases/download/v{version}/{file}")
+    }
 }
 
 /// What an entry adds only when another option asks for it.

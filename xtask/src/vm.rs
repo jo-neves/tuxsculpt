@@ -1,6 +1,7 @@
 //! A QEMU virtual machine, controlled through its serial console.
 
 use std::{
+    fmt::Write as _,
     fs::File,
     io::{Read as _, Write as _},
     os::unix::net::UnixStream,
@@ -36,8 +37,12 @@ pub(crate) struct Setup<'a> {
     pub(crate) iso: Option<&'a Path>,
     /// A folder the machine sees as a disk with this label.
     pub(crate) shared: Option<(&'a Path, &'a str)>,
+    /// A folder the machine sees as a USB stick.
+    pub(crate) usb_stick: Option<&'a Path>,
     /// Disk images. The file's name without its extension is the disk's serial number.
     pub(crate) disks: &'a [PathBuf],
+    /// Connect the disks with SATA, which Windows has a driver for.
+    pub(crate) has_sata: bool,
     /// Give it a graphics card that desktops can use.
     pub(crate) has_graphics: bool,
     /// Like `3G`.
@@ -95,7 +100,21 @@ impl Vm {
             command.args(["-drive", &code, "-drive", &variables]);
         }
         if let Some(iso) = setup.iso {
-            command.args(["-cdrom", &iso.display().to_string(), "-boot", "d"]);
+            // It starts before the systems that the firmware knows.
+            let drive = format!(
+                "if=none,id=cd,media=cdrom,readonly=on,file={}",
+                iso.display()
+            );
+            command.args(["-drive", &drive]);
+            command.args(["-device", "ide-cd,drive=cd,bus=ide.5,bootindex=0"]);
+        }
+        if let Some(stick) = setup.usb_stick {
+            let drive = format!(
+                "if=none,id=stick,readonly=on,format=raw,file.driver=vvfat,file.dir={}",
+                stick.display()
+            );
+            command.args(["-drive", &drive, "-device", "qemu-xhci"]);
+            command.args(["-device", "usb-storage,drive=stick,removable=on"]);
         }
         if let Some((shared, label)) = setup.shared {
             let drive = format!(
@@ -104,13 +123,23 @@ impl Vm {
             );
             command.args(["-drive", &drive]);
         }
-        for disk in setup.disks {
+        for (index, disk) in setup.disks.iter().enumerate() {
             let serial = disk.file_stem().unwrap_or_default().to_string_lossy();
             let drive = format!(
                 "if=none,format=raw,discard=unmap,id={serial},file={}",
                 disk.display()
             );
-            let device = format!("virtio-blk-pci,drive={serial},serial={serial}");
+            let kind = if setup.has_sata {
+                // Each of its ports has 1 disk. The last one is for the live system.
+                format!("ide-hd,bus=ide.{index}")
+            } else {
+                "virtio-blk-pci".to_owned()
+            };
+            let mut device = format!("{kind},drive={serial},serial={serial}");
+            if setup.has_sata && setup.iso.is_some() {
+                // The firmware forgets the systems on disks without a place in the order.
+                let _ = write!(device, ",bootindex={}", index + 1);
+            }
             command.args(["-drive", &drive, "-device", &device]);
         }
         let mut process = command
@@ -244,14 +273,48 @@ impl Vm {
         Ok(output)
     }
 
+    /// Runs a command of QEMU itself.
+    fn control(&self, command: &str) -> Result<(), String> {
+        UnixStream::connect(&self.monitor)
+            .and_then(|mut monitor| {
+                monitor.write_all(format!("{command}\n").as_bytes())?;
+                // Closing the connection too soon would lose the command.
+                thread::sleep(Duration::from_millis(200));
+                Ok(())
+            })
+            .map_err(|error| format!("Couldn't control the machine: {error}."))
+    }
+
+    /// Presses a key on the machine's keyboard.
+    pub(crate) fn press(&self, key: &str) -> Result<(), String> {
+        self.control(&format!("sendkey {key}"))
+    }
+
+    /// Waits until the machine turns itself off or restarts. Returns what was on the console.
+    pub(crate) fn stops(&mut self, timeout: Duration) -> Result<String, String> {
+        let end = Instant::now() + timeout;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.output.recv_timeout(left) {
+                Ok(bytes) => {
+                    self.log
+                        .write_all(&bytes)
+                        .map_err(|error| format!("Couldn't write the console's log: {error}."))?;
+                    self.unread.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err("The machine didn't stop in time.".to_owned());
+                }
+                Err(RecvTimeoutError::Disconnected) => return Ok(std::mem::take(&mut self.unread)),
+            }
+        }
+    }
+
     /// Saves what's on the screen as a PNG file.
     pub(crate) fn screenshot(&self, path: &Path) -> Result<(), String> {
-        let fail = |error: std::io::Error| format!("Couldn't take a screenshot: {error}.");
         // Otherwise an old one could be taken for the new one.
         let _ = std::fs::remove_file(path);
-        let mut monitor = UnixStream::connect(&self.monitor).map_err(fail)?;
-        let command = format!("screendump {} -f png\n", path.display());
-        monitor.write_all(command.as_bytes()).map_err(fail)?;
+        self.control(&format!("screendump {} -f png", path.display()))?;
         let end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end {
             thread::sleep(Duration::from_millis(500));

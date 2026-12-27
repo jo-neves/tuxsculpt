@@ -1,18 +1,22 @@
 //! Bootloaders.
 
+pub(in crate::exec) mod limine;
+mod windows;
+
 use std::fmt::Write as _;
 
-use super::{graphics, system::Chroot};
+use super::{graphics, storage::Windows, system::Chroot};
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
     exec::{Failure, succeeded},
     resolve::Resolved,
 };
 
-/// Where the EFI partition is, unless it's `/boot` too.
-const ESP: &str = "/boot/efi";
 /// Where a computer looks for a bootloader when none of its own entries starts one.
 const FALLBACK: &str = "/boot/efi/EFI/BOOT/BOOTX64.EFI";
+
+/// Where bootctl puts systemd-boot on the EFI partition.
+const SYSTEMD_BOOT: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 
 /// What the bootloader has to know about the disk.
 pub(in crate::exec) struct Startup<'a> {
@@ -26,6 +30,21 @@ pub(in crate::exec) struct Startup<'a> {
     /// Whether this computer's firmware can remember the new system. Not for a disk image, which
     /// starts elsewhere.
     pub(in crate::exec) has_firmware_access: bool,
+    /// Where the EFI partition is mounted. Empty on BIOS computers.
+    pub(in crate::exec) esp: &'a str,
+    /// The EFI partition's number on the disk.
+    pub(in crate::exec) esp_number: Option<u32>,
+    /// The EFI partition's ID.
+    pub(in crate::exec) esp_id: Option<&'a str>,
+    /// Where the partition is mounted that systemd-boot and Limine read kernels from. The EFI
+    /// partition, unless the kernels have their own.
+    pub(in crate::exec) kernels: &'a str,
+    /// The ID of the kernels' own partition.
+    pub(in crate::exec) kernels_id: Option<&'a str>,
+    /// The number of the partition that holds a bootloader for BIOS computers, on GPT disks.
+    pub(in crate::exec) bios_partition: Option<u32>,
+    /// The Windows on the same disk.
+    pub(in crate::exec) windows: Option<&'a Windows>,
 }
 
 /// Builds the initramfs, then installs the bootloader.
@@ -34,8 +53,11 @@ pub(in crate::exec) fn install(
     resolved: &Resolved,
     startup: &Startup,
 ) -> Result<(), Failure> {
-    if resolved.copies_kernels_to_esp() {
-        return systemd_boot_with_kernel_install(chroot, resolved, startup);
+    if resolved.uses_kernel_install() {
+        return match resolved.loader {
+            Bootloader::Limine => limine::install(chroot, resolved, startup),
+            _ => systemd_boot_with_kernel_install(chroot, resolved, startup),
+        };
     }
     // The kernel package did this too, but may have ignored failures.
     match resolved.target.distro {
@@ -53,6 +75,7 @@ pub(in crate::exec) fn install(
     }
     match resolved.loader {
         Bootloader::SystemdBoot => systemd_boot(chroot, resolved, startup),
+        Bootloader::Limine => limine::install(chroot, resolved, startup),
         // Others are refused before anything is changed.
         _ => grub(chroot, resolved, startup),
     }
@@ -190,9 +213,9 @@ fn fedora_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
     Ok(versions)
 }
 
-/// Tells kernel-install what to put in systemd-boot's menu for each kernel, including the
-/// kernels of later updates. Their folder on the EFI partition is named after the distro instead
-/// of the machine ID, which each copy of a disk image changes.
+/// Tells kernel-install where to copy each kernel and what to put in the boot menu for it, including
+/// the kernels of later updates. Their folder is named after the distro instead of the machine ID,
+/// which each copy of a disk image changes.
 pub(in crate::exec) fn configure_kernel_install(
     chroot: Chroot,
     resolved: &Resolved,
@@ -205,10 +228,15 @@ pub(in crate::exec) fn configure_kernel_install(
         "0644",
         format!("{}\n", entry_token(resolved)),
     )?;
-    chroot.write("/etc/kernel/install.conf", "0644", "layout=bls\n")
+    chroot.write(
+        "/etc/kernel/install.conf",
+        "0644",
+        format!("layout=bls\nBOOT_ROOT={}\n", startup.kernels),
+    )
 }
 
-/// Returns the name of the distro's folder on the EFI partition: its ID in `/etc/os-release`.
+/// Returns the name of the folder that kernel-install copies kernels to: the distro's ID in
+/// `/etc/os-release`.
 fn entry_token(resolved: &Resolved) -> String {
     resolved.target.distro.to_string().to_lowercase()
 }
@@ -221,7 +249,20 @@ fn systemd_boot_with_kernel_install(
     resolved: &Resolved,
     startup: &Startup,
 ) -> Result<(), Failure> {
-    bootctl_install(chroot, ESP, startup)?;
+    bootctl_install(chroot, resolved, startup)?;
+    add_kernels(chroot, resolved, startup)?;
+    // Without a default, the newest kernel starts.
+    let settings =
+        timeout(resolved).map_or_else(String::new, |seconds| format!("timeout {seconds}\n"));
+    chroot.write(
+        &format!("{}/loader/loader.conf", startup.esp),
+        "0600",
+        settings,
+    )
+}
+
+/// Adds every kernel with kernel-install, with what [`configure_kernel_install`] set.
+fn add_kernels(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
     let uses_apt = resolved.target.distro.uses_apt();
     let versions = if uses_apt {
         // The kernel package built them before, and ignored failures.
@@ -244,24 +285,48 @@ fn systemd_boot_with_kernel_install(
             chroot.run("kernel-install", ["add", version, &kernel])?;
         }
         // It can succeed without an initramfs, and the system wouldn't start.
-        let entry = format!("{ESP}/loader/entries/{token}-{version}.conf");
+        let entry = format!("{}/loader/entries/{token}-{version}.conf", startup.kernels);
         chroot.run("grep", ["--quiet", "--", "^initrd ", &entry])?;
     }
-    // Without a default, the newest kernel starts.
-    let settings =
-        timeout(resolved).map_or_else(String::new, |seconds| format!("timeout {seconds}\n"));
-    chroot.write(&format!("{ESP}/loader/loader.conf"), "0600", settings)
+    Ok(())
 }
 
-/// Copies systemd-boot to the EFI partition at `esp`, and tells the computer about it if it can.
-fn bootctl_install(chroot: Chroot, esp: &str, startup: &Startup) -> Result<(), Failure> {
-    let esp = format!("--esp-path={esp}");
+/// Copies systemd-boot to the EFI partition, and tells the computer about it if it can.
+fn bootctl_install(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
+    let esp = format!("--esp-path={}", startup.esp);
+    let kernels = format!("--boot-path={}", startup.kernels);
     let mut args = vec![esp.as_str()];
-    if !startup.has_firmware_access {
-        args.push("--no-variables");
+    if startup.kernels != startup.esp {
+        args.push(&kernels);
     }
-    args.push("install");
-    chroot.run("bootctl", args).map(|_| ())
+    // Whether it adds the firmware's entry from a chroot depends on its version.
+    args.extend(["--no-variables", "install"]);
+    chroot.run("bootctl", args)?;
+    if !startup.has_firmware_access || has_systemd_boot_entry(chroot, startup)? {
+        return Ok(());
+    }
+    firmware_entry(chroot, resolved, startup, SYSTEMD_BOOT)
+}
+
+/// Whether the firmware already starts systemd-boot from this EFI partition first. Debian's package
+/// can add an entry when it's installed. One of an earlier install can come after Windows' own.
+fn has_systemd_boot_entry(chroot: Chroot, startup: &Startup) -> Result<bool, Failure> {
+    let Some(esp_id) = startup.esp_id.map(str::to_lowercase) else {
+        return Ok(false);
+    };
+    let entries = chroot.run("efibootmgr", ["--verbose"])?.to_lowercase();
+    let loader = SYSTEMD_BOOT.to_lowercase();
+    let order = entries
+        .lines()
+        .find_map(|line| line.strip_prefix("bootorder: "));
+    let Some(first) = order.and_then(|order| order.split(',').next()) else {
+        return Ok(false);
+    };
+    let first = format!("boot{}", first.trim());
+    let mut entries = entries.lines();
+    Ok(entries.any(|entry| {
+        entry.starts_with(&first) && entry.contains(&esp_id) && entry.contains(&loader)
+    }))
 }
 
 /// Fedora's packages put its bootloader on the EFI partition and write the boot entries. What's
@@ -285,23 +350,48 @@ fn fedora_grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result
         // Fedora's menu script looks at it even here, where nothing else creates it.
         chroot.run("mkdir", ["--parents", "--", "/boot/efi"])?;
     }
+    add_windows_to_grub(chroot, startup)?;
     chroot.run("grub2-mkconfig", ["--output=/boot/grub2/grub.cfg"])?;
     if is_bios || !startup.has_firmware_access {
         return Ok(());
     }
+    firmware_entry(chroot, resolved, startup, "\\EFI\\fedora\\shimx64.efi")
+}
+
+/// Tells the computer about the bootloader at `loader` on the EFI partition, and to start it first.
+fn firmware_entry(
+    chroot: Chroot,
+    resolved: &Resolved,
+    startup: &Startup,
+    loader: &str,
+) -> Result<(), Failure> {
+    let number = startup.esp_number.ok_or_else(|| {
+        Failure::problem(
+            "no_efi_partition",
+            "The disk has no EFI partition to start from.".to_owned(),
+        )
+    })?;
     let args = [
         "--create",
         "--disk",
         startup.disk,
-        // tuxsculpt creates the EFI partition first.
         "--part",
-        "1",
+        &number.to_string(),
         "--label",
-        "Fedora",
+        &resolved.target.distro.to_string(),
         "--loader",
-        "\\EFI\\fedora\\shimx64.efi",
+        loader,
     ];
     chroot.run("efibootmgr", args).map(|_| ())
+}
+
+/// Adds Windows to GRUB's menu, also when the menu is written again later. `os-prober` would find
+/// it too, but it looks through every disk each time and may miss it.
+fn add_windows_to_grub(chroot: Chroot, startup: &Startup) -> Result<(), Failure> {
+    startup.windows.map_or(Ok(()), |windows| {
+        let script = windows::grub_script(windows);
+        chroot.write("/etc/grub.d/31_windows", "0755", script)
+    })
 }
 
 fn timeout(resolved: &Resolved) -> Option<u16> {
@@ -320,8 +410,7 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
             chroot.run("grub-install", args)?;
             // The firmware forgets its entry when the disk moves to another computer, when its
             // settings are reset, or when the same distro is installed on another disk. Another
-            // system's copy here is kept, so that it still starts. Only the "auto" layout installs
-            // so far, so the EFI partition is new and any copy here is this system's own.
+            // system's copy here is kept, so that it still starts.
             !succeeded(chroot.run("test", ["-e", FALLBACK]))?
         } else {
             true
@@ -342,6 +431,7 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
         timeout(resolved).unwrap_or(5)
     );
     chroot.write("/etc/default/grub", "0644", settings)?;
+    add_windows_to_grub(chroot, startup)?;
     chroot
         .run("grub-mkconfig", ["--output=/boot/grub/grub.cfg"])
         .map(|_| ())
@@ -357,10 +447,10 @@ fn keep_fallback_updated(chroot: Chroot, distro: DistroName) -> Result<(), Failu
     chroot.run("sh", ["-c", answer]).map(|_| ())
 }
 
-/// Installs systemd-boot on Arch, whose `/boot` is the EFI partition, and writes a menu entry for
-/// each kernel there.
+/// Installs systemd-boot on Arch, whose `/boot` is a partition that systemd-boot reads, and writes a
+/// menu entry for each kernel there.
 fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
-    bootctl_install(chroot, "/boot", startup)?;
+    bootctl_install(chroot, resolved, startup)?;
 
     let kernels = kernels_in_boot(chroot)?;
     let Some(default) = kernels.first() else {
@@ -382,7 +472,11 @@ fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Resul
     if let Some(seconds) = timeout(resolved) {
         let _ = writeln!(settings, "timeout {seconds}");
     }
-    chroot.write("/boot/loader/loader.conf", "0600", settings)
+    chroot.write(
+        &format!("{}/loader/loader.conf", startup.esp),
+        "0600",
+        settings,
+    )
 }
 
 #[cfg(test)]
@@ -399,7 +493,19 @@ mod tests {
             luks_id: Some("3333-4444"),
             subvolume: None,
             has_firmware_access: true,
+            esp: "/boot/efi",
+            esp_number: Some(1),
+            esp_id: Some("aaaa-1"),
+            kernels: "/boot/efi",
+            kernels_id: None,
+            bios_partition: None,
+            windows: None,
         }
+    }
+
+    fn windows() -> Windows {
+        let esp_id = "ABCD-1234".to_owned();
+        Windows::Uefi { esp_id }
     }
 
     #[test]
@@ -489,10 +595,12 @@ mod tests {
         let resolved = resolved(&json!({ "boot": { "loader": "systemd-boot" } }));
         let startup = Startup {
             subvolume: Some("@"),
+            esp: "/boot",
+            kernels: "/boot",
             ..start()
         };
         install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
-        runner.find("bootctl --esp-path=/boot install");
+        runner.find("bootctl --esp-path=/boot --no-variables install");
         let entry = runner.find("/boot/loader/entries/linux-lts.conf");
         assert!(entry.has_input("linux /vmlinuz-linux-lts\ninitrd /initramfs-linux-lts.img\n"));
         assert!(entry.has_input(
@@ -503,6 +611,94 @@ mod tests {
                 .find("/boot/loader/loader.conf")
                 .has_input("default linux.conf\n")
         );
+    }
+
+    #[test]
+    fn the_firmware_starts_systemd_boot_on_every_distro() {
+        let create = "efibootmgr --create --disk /dev/sda --part 1";
+        let install_on = |distro: &str, entries: &str| {
+            let runner = Recorder::default()
+                .answer("find /boot", "vmlinuz-6.12.0-amd64\n")
+                .answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n")
+                .answer("efibootmgr --verbose", entries);
+            let changes =
+                json!({ "distro": { "name": distro }, "boot": { "loader": "systemd-boot" } });
+            install(Chroot { runner: &runner }, &resolved(&changes), &start()).unwrap();
+            runner
+        };
+        for distro in ["arch", "debian", "ubuntu", "fedora"] {
+            // Windows' entry is for the same partition, and an older system's for another one.
+            let runner = install_on(
+                distro,
+                "Boot0001* Windows Boot Manager HD(1,GPT,AAAA-1,0x800)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n\
+                 Boot0002* Linux Boot Manager HD(1,GPT,bbbb-1,0x800)/\\EFI\\systemd\\systemd-bootx64.efi\n",
+            );
+            let entry = runner.find(create).to_string();
+            assert!(entry.contains("systemd-bootx64.efi"), "{distro}: {entry}");
+            // Whether bootctl adds one too depends on its version.
+            runner.find("--no-variables install");
+        }
+        // The package's script already added it.
+        let with_order = |order: &str| {
+            format!(
+                "BootOrder: {order}\n\
+                 Boot0001* Linux Boot Manager HD(1,GPT,AAAA-1,0x800)/\\EFI\\SYSTEMD\\SYSTEMD-BOOTX64.EFI\n\
+                 Boot0002* Windows Boot Manager HD(1,GPT,AAAA-1,0x800)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n"
+            )
+        };
+        let runner = install_on("debian", &with_order("0001,0002"));
+        assert!(!runner.lines().concat().contains(create));
+        // An earlier install left it, but Windows starts first.
+        install_on("debian", &with_order("0002,0001")).find(create);
+    }
+
+    #[test]
+    fn systemd_boot_next_to_windows_keeps_kernels_on_their_own_partition() {
+        let runner = Recorder::default().answer("find /boot", "vmlinuz-linux\n");
+        let resolved = resolved(&json!({ "boot": { "loader": "systemd-boot" } }));
+        let startup = Startup {
+            kernels: "/boot",
+            ..start()
+        };
+        install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
+        runner.find("bootctl --esp-path=/boot/efi --boot-path=/boot --no-variables install");
+        runner.find("/boot/loader/entries/linux.conf");
+        runner.find("/boot/efi/loader/loader.conf");
+    }
+
+    #[test]
+    fn grub_lists_windows_before_the_menu_is_written() {
+        for distro in ["arch", "debian", "fedora"] {
+            let runner = Recorder::default()
+                .answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
+            let resolved = resolved(&json!({ "distro": { "name": distro } }));
+            let windows = windows();
+            let startup = Startup {
+                windows: Some(&windows),
+                ..start()
+            };
+            install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
+            let lines = runner.lines();
+            let at = |text: &str| lines.iter().position(|line| line.contains(text));
+            let script = at("/etc/grub.d/31_windows");
+            assert!(
+                script.is_some() && script < at("mkconfig"),
+                "{distro}: {lines:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_firmware_entry_names_the_shared_efi_partition() {
+        let runner =
+            Recorder::default().answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
+        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
+        let startup = Startup {
+            esp_number: Some(2),
+            ..start()
+        };
+        install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
+        runner.find("efibootmgr --create --disk /dev/sda --part 2 --label Fedora");
     }
 
     #[test]
@@ -522,7 +718,7 @@ mod tests {
         assert!(
             runner
                 .find("/etc/kernel/install.conf")
-                .has_input("layout=bls\n")
+                .has_input("layout=bls\nBOOT_ROOT=/boot/efi\n")
         );
     }
 
@@ -539,7 +735,7 @@ mod tests {
             let found = lines.iter().position(|line| line.contains(text));
             found.unwrap_or_else(|| panic!("{text}: {lines:#?}"))
         };
-        let bootctl = position("bootctl --esp-path=/boot/efi install");
+        let bootctl = position("bootctl --esp-path=/boot/efi --no-variables install");
         let initramfs = position("update-initramfs -u -k all");
         let add = position(
             "kernel-install add 6.12.0-amd64 /boot/vmlinuz-6.12.0-amd64 /boot/initrd.img-6.12.0-amd64",

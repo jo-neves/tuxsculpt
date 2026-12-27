@@ -7,7 +7,7 @@ use crate::{
     config::{
         hardware::{Network, NetworkManager},
         security::{Firewall, Security, SshServer},
-        storage::{Swap, SwapKind},
+        storage::{Clock, Swap, SwapKind},
         system::{DistroName, Init, Locale},
         text::{HttpsUrl, Size},
     },
@@ -277,6 +277,28 @@ pub(in crate::exec) fn configure_locale(
         enable_systemd_only(chroot, init, &["systemd-timesyncd"])?;
     }
     Ok(())
+}
+
+/// Tells the new system whether the hardware clock has local time, as Windows expects, or UTC. Every
+/// distro assumes UTC.
+pub(in crate::exec) fn configure_clock(
+    chroot: Chroot,
+    init: Init,
+    clock: Option<Clock>,
+) -> Result<(), Failure> {
+    if clock != Some(Clock::Local) {
+        return Ok(());
+    }
+    chroot.write("/etc/adjtime", "0644", "0.0 0 0.0\n0\nLOCAL\n")?;
+    if init != Init::Openrc {
+        return Ok(());
+    }
+    // OpenRC's service doesn't read the file above.
+    chroot.write(
+        "/etc/conf.d/hwclock",
+        "0644",
+        "# Written by tuxsculpt.\nclock=\"local\"\n",
+    )
 }
 
 /// Sets the time zone. Fails with `unknown_timezone` when the new system doesn't have it.
@@ -653,6 +675,24 @@ mod tests {
         );
         runner.find("ln --symbolic --force -- /usr/share/zoneinfo/Europe/Lisbon /etc/localtime");
         runner.find("systemctl enable -- systemd-timesyncd");
+    }
+
+    #[test]
+    fn the_clock_matches_windows_only_when_asked() {
+        let runner = Recorder::default();
+        for clock in [None, Some(Clock::Utc)] {
+            configure_clock(chroot(&runner), Init::Systemd, clock).unwrap();
+        }
+        assert_eq!(runner.lines(), [""; 0]);
+        configure_clock(chroot(&runner), Init::Systemd, Some(Clock::Local)).unwrap();
+        assert!(runner.find("/etc/adjtime").has_input("\nLOCAL\n"));
+        assert!(!runner.lines().concat().contains("hwclock"));
+        configure_clock(chroot(&runner), Init::Openrc, Some(Clock::Local)).unwrap();
+        assert!(
+            runner
+                .find("/etc/conf.d/hwclock")
+                .has_input("clock=\"local\"\n")
+        );
     }
 
     #[test]

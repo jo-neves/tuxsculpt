@@ -14,6 +14,9 @@ use crate::{
     resolve::Resolved,
 };
 
+/// Where `kernel-install` copies kernels to when they have their own partition. `/boot` stays on the
+/// root filesystem, because `dpkg` can't update files on FAT.
+const KERNELS: &str = "/boot/kernels";
 /// Enough for several kernels and their initramfs images.
 const BOOT_SIZE: &str = "1G";
 /// Only holds the bootloader when kernels are elsewhere.
@@ -144,7 +147,7 @@ fn automatic(resolved: &Resolved, disk: &Disk, shares_disk: bool) -> Vec<Planned
         // These bootloaders only start kernels from a FAT partition, so it holds both. Where
         // kernel-install copies them there, the distro's packages keep writing to /boot on the
         // root filesystem, as they expect.
-        let mount = if resolved.copies_kernels_to_esp() {
+        let mount = if resolved.uses_kernel_install() {
             "/boot/efi"
         } else {
             "/boot"
@@ -168,11 +171,16 @@ fn automatic(resolved: &Resolved, disk: &Disk, shares_disk: bool) -> Vec<Planned
         } else {
             Filesystem::Vfat
         };
+        let mount = if resolved.uses_kernel_install() {
+            KERNELS
+        } else {
+            "/boot"
+        };
         partitions.push(create(
             "boot",
             Some(BOOT_SIZE),
             Some(filesystem),
-            Some("/boot"),
+            Some(mount),
         ));
     }
 

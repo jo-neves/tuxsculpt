@@ -131,9 +131,11 @@ fn ask(url: &str) -> Result<Outcome, String> {
 /// Decides what a site's answer means.
 fn judge(url: &str, status: u16, reached: &str) -> Result<Outcome, String> {
     let plain = |url: &str| url.trim_end_matches('/').to_lowercase();
+    // GitHub keeps the files of releases on another server.
+    let is_project = url.starts_with("https://github.com/") && !url.contains("/releases/download/");
     match status {
         // Someone else can take a GitHub project's old name, so the new one has to be used.
-        200..=299 if url.starts_with("https://github.com/") && plain(url) != plain(reached) => {
+        200..=299 if is_project && plain(url) != plain(reached) => {
             Ok(Outcome::Gone(format!("moved to {reached}.")))
         }
         200..=299 => Ok(Outcome::Exists),
@@ -208,6 +210,14 @@ mod tests {
             judge(script, 200, "https://cdn.example.com/x"),
             Ok(Outcome::Exists)
         );
+    }
+
+    #[test]
+    fn a_file_of_a_release_may_be_on_another_server() {
+        let file = "https://github.com/some/project/releases/download/v1/file.tar.gz";
+        let reached = "https://release-assets.githubusercontent.com/1/2?name=file.tar.gz";
+        assert_eq!(judge(file, 200, reached), Ok(Outcome::Exists));
+        assert!(matches!(judge(file, 404, file), Ok(Outcome::Gone(_))));
     }
 
     #[test]

@@ -230,10 +230,10 @@ install_bios.alpine = ["grub", "grub-bios"]
 ["boot.loader.systemd-boot"]
 details = "Needs UEFI and systemd. It can't read an encrypted /boot."
 pick_if = "You use UEFI and systemd, and want a simple boot menu."
-install.arch = ["systemd"]
-install.debian = ["systemd-boot"]
-install.ubuntu = ["systemd-boot"]
-install.fedora = ["systemd-boot-unsigned"]
+install.arch = ["systemd", "efibootmgr"]
+install.debian = ["systemd-boot", "efibootmgr"]
+install.ubuntu = ["systemd-boot", "efibootmgr"]
+install.fedora = ["systemd-boot-unsigned", "efibootmgr"]
 unsupported.alpine = "systemd-boot needs systemd, which Alpine doesn't have."
 
 ["boot.loader.limine"]
@@ -244,6 +244,12 @@ install.debian = ["release:https://github.com/limine-bootloader/limine", "efiboo
 install.ubuntu = ["release:https://github.com/limine-bootloader/limine", "efibootmgr"]
 install.fedora = ["release:https://github.com/limine-bootloader/limine", "efibootmgr"]
 install.alpine = ["limine", "efibootmgr"]
+install."alpine@3.22" = ["limine", "limine-sys", "limine-x86_64", "efibootmgr"]
+# When changing this, check the file's signature with the key that Arch's package lists.
+pinned.homepage = "https://github.com/limine-bootloader/limine"
+pinned.version = "12.12.0"
+pinned.file = "limine-binary.tar.gz"
+pinned.sha256 = "c79f417dbda8f431c6907f1306da83205fe4200130d7d5011786d290e860ff40"
 
 ["boot.loader.refind"]
 details = "Needs UEFI. Finds other systems by itself and shows them as icons."

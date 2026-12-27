@@ -104,11 +104,12 @@ impl Resolved {
         defaults::allows_repo(&self.config, id)
     }
 
-    /// Returns whether `kernel-install` copies each kernel to the EFI partition for systemd-boot.
-    /// Arch's kernels are already there, because its `/boot` is the EFI partition.
+    /// Returns whether `kernel-install` copies each kernel to the FAT partition that systemd-boot and
+    /// Limine read. The kernels of Arch and Alpine are already there, because it's their `/boot`.
     #[must_use]
-    pub fn copies_kernels_to_esp(&self) -> bool {
-        self.loader == Bootloader::SystemdBoot && self.target.distro != DistroName::Arch
+    pub fn uses_kernel_install(&self) -> bool {
+        matches!(self.loader, Bootloader::SystemdBoot | Bootloader::Limine)
+            && !matches!(self.target.distro, DistroName::Arch | DistroName::Alpine)
     }
 }
 

@@ -117,6 +117,7 @@ impl<'a> Installer<'a> {
             Action::Partition { .. } => self.storage.partition(),
             Action::Encrypt { .. } => self.storage.encrypt(),
             Action::Format { .. } => self.storage.format(),
+            Action::Shrink { .. } => self.storage.shrink(),
             Action::Mount => self.storage.mount(),
             Action::Unmount => self.storage.release(),
             Action::Bootstrap { .. } => self.bootstrap(),
@@ -142,6 +143,8 @@ impl<'a> Installer<'a> {
                 _ => system::install_packages(chroot, packages),
             },
             Action::Configure { section, .. } => self.configure(section),
+            // Only Limine's is supported, and the others are refused before the first step.
+            Action::InstallRelease { .. } => boot::limine::download(chroot),
             Action::InstallBootloader { .. } => self.install_bootloader(),
             Action::CreateUser { name, .. } => self.create_user(name),
             Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
@@ -201,7 +204,7 @@ impl<'a> Installer<'a> {
                 self.write_state()?;
                 // Last, so that everything written so far gets a label.
                 if self.resolved.target.distro == DistroName::Fedora {
-                    fedora::label_files(chroot)?;
+                    fedora::label_files(chroot, self.fat_kernels_mount())?;
                 }
                 Ok(())
             }
@@ -286,6 +289,9 @@ impl<'a> Installer<'a> {
             "boot" => self.with_startup(|startup| {
                 boot::configure_kernel_install(chroot, self.resolved, startup)
             }),
+            "dual_boot" => config.dual_boot.as_ref().map_or(Ok(()), |dual_boot| {
+                system::configure_clock(chroot, self.resolved.init, dual_boot.clock)
+            }),
             "disk.swap" => {
                 let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
                 let is_btrfs = self.resolved.filesystem == Filesystem::Btrfs;
@@ -362,13 +368,33 @@ impl<'a> Installer<'a> {
             .is_encrypted("root")
             .then(|| storage.luks_id("root"))
             .transpose()?;
+        let esp = storage.find("esp");
+        let esp_mount = esp.as_ref().and_then(|esp| esp.mount).unwrap_or_default();
+        let kernels = storage.find("boot");
+        let kernels_mount = kernels.as_ref().and_then(|kernels| kernels.mount);
+        let windows = storage.windows()?;
         then(&Startup {
             disk: storage.device()?,
             root_id: &storage.root_id()?,
             luks_id: luks_id.as_deref(),
             subvolume: storage.root_subvolume(),
             has_firmware_access: !self.resolved.is_image() && Path::new(EFI_VARIABLES).exists(),
+            esp: esp_mount,
+            esp_number: esp.as_ref().and_then(|esp| esp.number),
+            esp_id: esp.map(|esp| esp.id),
+            kernels: kernels_mount.unwrap_or(esp_mount),
+            kernels_id: kernels.map(|kernels| kernels.id),
+            bios_partition: storage.find("bios").and_then(|bios| bios.number),
+            windows: windows.as_ref(),
         })
+    }
+
+    /// Returns where the kernels' own FAT partition is mounted. GRUB's boot partition isn't FAT.
+    fn fat_kernels_mount(&self) -> Option<&str> {
+        let kernels = self.storage.find("boot")?;
+        kernels
+            .mount
+            .filter(|_| self.resolved.uses_kernel_install())
     }
 
     /// Returns the config's user with this name.

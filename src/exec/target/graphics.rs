@@ -78,7 +78,7 @@ fn configure_fedora(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> 
     // each update, and a copy in the initramfs would be older than the driver's libraries.
     chroot.write(DRACUT_SETTINGS, "0644", "omit_drivers+=\" nouveau \"\n")?;
     check_modules(chroot, &versions, "nvidia")?;
-    if !resolved.copies_kernels_to_esp() {
+    if !resolved.uses_kernel_install() {
         return chroot
             .run("dracut", ["--force", "--regenerate-all"])
             .map(|_| ());

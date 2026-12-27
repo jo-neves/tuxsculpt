@@ -21,6 +21,10 @@ const HOSTNAME: &str = "planted-host";
 const PASSPHRASE: &str = "planted-passphrase-2";
 const DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MEMORY: &str = "4G";
+/// Shows the end of the log, and what still uses the new system's disk.
+pub(crate) const WHAT_WENT_WRONG: &str = "tail -c 6000 /run/tuxsculpt/tuxsculpt.log; dmsetup info; lsblk; \
+     for mounts in $(grep -l tuxsculpt /proc/[0-9]*/mountinfo 2> /dev/null); do \
+     echo \"$mounts $(tr '\\0' ' ' < ${mounts%mountinfo}cmdline)\"; done";
 /// The disk that images are built on.
 const IMAGES: &str = "distro-images";
 
@@ -47,7 +51,22 @@ struct System {
     is_image: bool,
 }
 
-const SYSTEMS: [System; 14] = [
+const SYSTEMS: [System; 15] = [
+    System {
+        name: "fedora-limine",
+        distro: "fedora",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: true,
+        filesystem: "ext4",
+        swap: "zram",
+        network: Some("networkmanager"),
+        loader: "limine",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+    },
     System {
         name: "debian",
         distro: "debian",
@@ -376,6 +395,8 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         same_computer_as: None,
         iso: Some(iso),
         shared: Some((&shared, LABEL)),
+        usb_stick: None,
+        has_sata: false,
         disks: &disks,
         has_graphics: false,
         memory: MEMORY,
@@ -403,7 +424,7 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         // The folder is a read-only copy, so this goes to the console's log instead.
         if result.is_err() {
             // Keeps the install's own error if the log can't be read either.
-            if let Ok(log) = live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log") {
+            if let Ok(log) = live.run(WHAT_WENT_WRONG) {
                 step(&log);
             }
         }
@@ -459,6 +480,8 @@ fn signs_in(
         same_computer_as: computer,
         iso: None,
         shared: None,
+        usb_stick: None,
+        has_sata: false,
         disks: &[disk(root, name)],
         has_graphics: false,
         memory: MEMORY,
@@ -558,6 +581,9 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
             system.distro
         ))?;
         vm.run("sudo bootctl status | grep -i 'product: systemd-boot'")?;
+    }
+    if system.loader == "limine" {
+        vm.run("sudo grep -q \"/$(uname -r)/\" /boot/efi/EFI/limine/limine.conf")?;
     }
     vm.power_off()
 }

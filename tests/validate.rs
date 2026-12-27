@@ -6,6 +6,7 @@ use common::{DISK, GIB, add_disk, computer, config, manual, windows_computer};
 use jiff::civil::{Date, date};
 use serde_json::{Value, json};
 use tuxsculpt::{
+    config::system::Firmware,
     detect::Hardware,
     diagnostic::{Diagnostic, Severity},
     validate::validate,
@@ -797,6 +798,11 @@ fn bitlocker_cannot_be_shrunk_from_linux() {
         "bitlocker",
         "dual_boot.linux_size",
     );
+    // Its partition stays as it is, but Windows notices the new bootloader.
+    let kept = json!({ "dual_boot": { "system": "windows" } });
+    let kept = check_on("arch", &kept, Some(&windows_computer("BitLocker")));
+    assert_has(&kept, Severity::Warning, "bitlocker", "dual_boot.system");
+    assert!(!kept.iter().any(Diagnostic::is_error), "{kept:#?}");
     let open = check_on("arch", &shrink, Some(&windows_computer("ntfs")));
     assert!(!open.iter().any(Diagnostic::is_error), "{open:#?}");
 }
@@ -1506,6 +1512,55 @@ fn dual_boot_can_only_free_space_that_is_there() {
     hardware.disks[0].partitions[1].used_bytes = Some(500 * GIB);
     assert_eq!(errors_on(&shrink("300G"), &hardware), []);
     assert_eq!(errors_on(&shrink("500G"), &hardware), too_much);
+}
+
+#[test]
+fn only_windows_partitions_are_shrunk() {
+    let shrink = json!({ "dual_boot": { "system": "windows", "linux_size": "100G" } });
+    assert_eq!(
+        errors_on(&shrink, &windows_computer("ext4")),
+        one("cannot_shrink", "dual_boot.linux_size")
+    );
+}
+
+#[test]
+fn a_disk_in_use_cannot_get_more_partitions() {
+    let mut hardware = windows_computer("ntfs");
+    hardware.disks[0].partitions[0].mounted = true;
+    assert_eq!(
+        errors_on(&json!({ "dual_boot": { "system": "windows" } }), &hardware),
+        one("disk_in_use", "disk.target")
+    );
+}
+
+#[test]
+fn a_utc_clock_needs_a_change_in_windows() {
+    let clock = |clock: Value| json!({ "dual_boot": { "system": "windows", "clock": clock } });
+    let codes = |changes: &Value| -> Vec<&str> {
+        let found = check_on("arch", changes, Some(&windows_computer("ntfs")));
+        found.iter().map(|problem| problem.code).collect()
+    };
+    assert_eq!(codes(&clock(json!("utc"))), ["windows_clock"]);
+    assert_eq!(codes(&clock(json!(null))), ["windows_clock"]);
+    assert_eq!(codes(&clock(json!("local"))), [""; 0]);
+}
+
+#[test]
+fn a_uefi_install_next_to_windows_needs_a_live_system_that_uses_uefi() {
+    let on = |live: Firmware, installed: &str| {
+        let mut hardware = windows_computer("ntfs");
+        hardware.firmware = live;
+        let changes = json!({
+            "boot": { "firmware": installed, "loader": "grub" },
+            "dual_boot": { "system": "windows" },
+        });
+        let found = check_on("arch", &changes, Some(&hardware));
+        found.iter().any(|problem| problem.code == "other_firmware")
+    };
+    assert!(on(Firmware::Bios, "uefi"));
+    assert!(!on(Firmware::Uefi, "uefi"));
+    // Computers with UEFI can start old systems too.
+    assert!(!on(Firmware::Uefi, "bios"));
 }
 
 #[test]

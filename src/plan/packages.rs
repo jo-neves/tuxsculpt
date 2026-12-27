@@ -118,7 +118,8 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
         for source in sources(resolved, selection) {
             match source {
                 Source::Release(url) => {
-                    group.add_release(url, pinned_version(&resolved.config, &selection.key));
+                    let version = pinned_version(&resolved.config, &selection.key);
+                    group.add_release(url, version.or_else(|| catalog_version(&selection.key)));
                 }
                 source => group.add(source),
             }
@@ -191,6 +192,12 @@ fn pinned_version(config: &Config, key: &str) -> Option<String> {
     let kernel = config.kernel.as_ref()?;
     let is_chosen_kernel = key.starts_with("kernel.") && kernel.build != Some(KernelBuild::Source);
     kernel.version.clone().filter(|_| is_chosen_kernel)
+}
+
+/// Returns the version of a download that the catalog pins.
+fn catalog_version(key: &str) -> Option<String> {
+    let pinned = Catalog::get().pinned(key)?;
+    Some(pinned.version.clone())
 }
 
 /// Returns whether the config lists its own packages for a manager.

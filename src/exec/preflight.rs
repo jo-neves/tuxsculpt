@@ -5,7 +5,7 @@ use std::{fs, path::Path, time::Duration};
 use super::{
     Failure,
     command::{self, Runner},
-    target::storage::{TARGET, VOLUME_PREFIX, partial_image},
+    target::storage::{Storage, TARGET, VOLUME_PREFIX, partial_image},
     target::{alpine, apt},
     tools::{self, HostManager},
 };
@@ -33,10 +33,17 @@ pub(super) fn check(
 ) -> Result<Vec<Diagnostic>, Failure> {
     let mut problems = Vec::new();
     problems.extend(network(runner, resolved)?);
-    problems.extend(missing_tools(runner, plan, resolved, install_tools)?);
+    let missing_tools = missing_tools(runner, plan, resolved, install_tools)?;
+    let target_disk = target_disk(resolved);
+    // Reading the disk takes some of those tools, and root access.
+    if missing_tools.is_none() && target_disk.is_none() && is_root() {
+        let storage = Storage::new(runner, resolved, plan, None);
+        problems.extend(storage.shared_disk_problems()?);
+    }
+    problems.extend(missing_tools);
     problems.extend(battery(Path::new("/")));
     problems.extend(secure_boot(resolved));
-    problems.extend(target_disk(resolved));
+    problems.extend(target_disk);
     problems.extend(files(plan));
     problems.extend(leftovers(Path::new("/"), resolved));
     Ok(problems)
