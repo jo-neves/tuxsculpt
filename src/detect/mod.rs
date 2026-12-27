@@ -162,10 +162,14 @@ impl Disk {
             .max_by_key(|partition| partition.size_bytes)
     }
 
-    /// Returns whether the disk or anything on it is in use right now.
+    /// Returns whether the disk or anything on it is in use right now. Open LUKS, LVM and RAID
+    /// volumes count even when they aren't mounted, because they keep the partition table from being
+    /// replaced.
     #[must_use]
     pub fn is_in_use(&self) -> bool {
-        self.mounted || self.partitions.iter().any(|partition| partition.mounted)
+        self.mounted
+            || !self.volumes.is_empty()
+            || self.partitions.iter().any(|partition| partition.mounted)
     }
 
     fn holds(&self, path: &str) -> Option<&Partition> {

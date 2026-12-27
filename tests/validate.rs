@@ -1465,6 +1465,25 @@ fn partitions_in_use_are_never_changed() {
 }
 
 #[test]
+fn a_disk_with_open_volumes_is_in_use() {
+    // Nothing on it is mounted, but the open volumes keep the disk busy.
+    let hardware = lvm_computer();
+    assert!(
+        !hardware.disks[0]
+            .volumes
+            .iter()
+            .any(|volume| volume.mounted)
+    );
+    assert_eq!(
+        errors_on(
+            &json!({ "disk": { "target": "/dev/nvme0n1" }, "boot": { "firmware": "uefi" } }),
+            &hardware
+        ),
+        one("disk_in_use", "disk.target")
+    );
+}
+
+#[test]
 fn raid_never_erases_a_disk_in_use() {
     let mut hardware = computer(&[]);
     add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");

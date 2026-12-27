@@ -108,7 +108,7 @@ impl<'a> Checker<'a> {
                 path,
                 format!("{name} can't be changed, because it's in use."),
             )
-            .fix("Unmount it. To replace the system that's running, start from a USB stick."),
+            .fix("Unmount it, and close any LUKS, LVM, or RAID volumes on it. To replace the system that's running, start from a USB stick."),
         );
     }
 
