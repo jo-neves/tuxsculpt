@@ -144,8 +144,9 @@ services.ubuntu = ["gdm3"]
 ["desktop.display_manager.lightdm"]
 pick_if = "You use Xfce, Cinnamon, MATE or Budgie."
 install.arch = ["lightdm", "lightdm-gtk-greeter"]
-install.debian = ["lightdm", "lightdm-gtk-greeter"]
-install.ubuntu = ["lightdm", "lightdm-gtk-greeter"]
+# They only recommend an X server, which the sign-in screen needs.
+install.debian = ["lightdm", "lightdm-gtk-greeter", "xserver-xorg"]
+install.ubuntu = ["lightdm", "lightdm-gtk-greeter", "xserver-xorg"]
 install.fedora = ["lightdm", "lightdm-gtk"]
 install.alpine = ["lightdm", "lightdm-gtk-greeter"]
 services.any = ["lightdm"]

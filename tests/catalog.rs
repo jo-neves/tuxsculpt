@@ -539,6 +539,14 @@ fn alpine_s_desktops_have_icons_and_a_file_manager() {
     assert_installs("desktop.environments.kde", DistroName::Alpine, "dolphin");
 }
 
+/// Its packages only recommend an X server there, and recommended packages aren't installed.
+#[test]
+fn lightdm_has_an_x_server_for_its_sign_in_screen() {
+    for distro in [DistroName::Debian, DistroName::Ubuntu] {
+        assert_installs("desktop.display_manager.lightdm", distro, "xserver-xorg");
+    }
+}
+
 #[test]
 fn alpine_has_bash_for_the_scripts_in_dotfiles() {
     for method in ["auto", "chezmoi", "script"] {
