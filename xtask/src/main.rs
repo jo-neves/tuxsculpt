@@ -2,6 +2,7 @@
 
 mod desktops;
 mod distros;
+mod drift;
 mod e2e;
 mod vm;
 
@@ -17,7 +18,9 @@ const USAGE: &str = "Usage:
   cargo xtask e2e <iso>       Install in virtual machines, using the Arch ISO at <iso>
   cargo xtask e2e --check     Only start the systems that the last run installed
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
-  cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine";
+  cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine
+  cargo xtask drift [name...] Check that what the catalog installs still exists, with Docker or Podman
+  cargo xtask drift --list    List the names, as JSON";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +34,8 @@ fn main() -> ExitCode {
         ["desktops", iso, names @ ..] => desktops::run(Path::new(iso), names),
         ["distros", "--check", names @ ..] => distros::check(names),
         ["distros", iso, names @ ..] => distros::run(Path::new(iso), names),
+        ["drift", "--list"] => Ok(drift::list()),
+        ["drift", names @ ..] => drift::run(names),
         _ => Err(USAGE.to_owned()),
     };
     match result {

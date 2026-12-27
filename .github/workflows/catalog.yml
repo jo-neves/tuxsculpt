@@ -1,0 +1,106 @@
+name: Catalog
+
+# Checks that what the catalog installs still exists. A pull request only needs it when it changes
+# the catalog or the check. Each merge runs it, to notice what distros and vendors changed.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [master]
+    paths:
+      - "catalog/**"
+      - "src/catalog/**"
+      # Has the NVIDIA driver series, which is part of package names.
+      - "src/resolve/**"
+      - "xtask/**"
+      - ".github/workflows/catalog.yml"
+  push:
+    branches: [master]
+
+concurrency:
+  # PRs share a group per PR. Each merge to master gets its own, so it's never cancelled.
+  group: catalog-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  names:
+    name: List what to check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: catalog
+      - id: list
+        run: |
+          names=$(cargo xtask drift --list)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  drift:
+    name: Drift (${{ matrix.name }})
+    needs: names
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.names.outputs.names) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: catalog
+          save-if: false
+      - name: Check
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          status=0
+          cargo xtask drift "$NAME" > report.txt 2>&1 || status=$?
+          cat report.txt
+          {
+            echo '```'
+            grep -A1000 "^$NAME:" report.txt || tail -n 20 report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  # Nobody is looking at a merge that already happened, so it opens an issue.
+  issue:
+    name: Open an issue
+    needs: [names, drift]
+    if: failure() && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The catalog doesn't match what distros and vendors have
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="The catalog check failed after a merge. The run's summary lists what's missing or renamed: $RUN"
+          # 1 open issue is enough, however many merges fail.
+          number=$(gh issue list --state open --limit 1000 --json number,title \
+            --jq "map(select(.title == env.TITLE)) | first | .number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi
