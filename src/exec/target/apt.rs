@@ -84,6 +84,22 @@ case \"$1\" in
 start) ssh-keygen -A ;;
 esac
 ";
+/// The same for systemd. The unit in their packages only runs when `/etc/machine-id` is missing, not
+/// when it's empty, and Debian 12 and Ubuntu 24.04 have none.
+const SSH_KEYS_UNIT: &str = "# Written by tuxsculpt.
+[Unit]
+Description=Create missing SSH keys
+After=sshd-keygen.service
+Before=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=ssh.service
+";
 /// A list of languages that Ubuntu's `locale-gen` builds. Debian's only reads `/etc/locale.gen`.
 const UBUNTU_LOCALES: &str = "/var/lib/locales/supported.d/tuxsculpt";
 /// `NetworkManager`'s list of devices to leave to other tools. Ubuntu's leaves out wired ones.
@@ -183,14 +199,24 @@ pub(super) fn bootstrap(
     add_serial_consoles(chroot, resolved)
 }
 
-/// Makes each copy of a Debian image without systemd create its own machine ID and SSH keys when it
-/// first starts.
+/// Makes each copy of a Debian or Ubuntu image create its own machine ID and SSH keys when it first
+/// starts.
 pub(super) fn renew_identity_at_start(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
-    chroot.run("rm", ["--force", "--", DBUS_MACHINE_ID])?;
+    let has_systemd = resolved.init == Init::Systemd;
+    if has_systemd {
+        // systemd fills it in.
+        chroot.write("/etc/machine-id", "0444", "")?;
+    } else {
+        chroot.run("rm", ["--force", "--", DBUS_MACHINE_ID])?;
+    }
     if !resolved.has("security.ssh.enable") {
         return Ok(());
     }
-    // Debian only has a systemd unit for this.
+    if has_systemd {
+        let unit = "/etc/systemd/system/tuxsculpt-ssh-keys.service";
+        chroot.write(unit, "0644", SSH_KEYS_UNIT)?;
+        return enable_systemd_only(chroot, resolved.init, &["tuxsculpt-ssh-keys"]);
+    }
     chroot.write("/etc/init.d/tuxsculpt-ssh-keys", "0755", SSH_KEYS_SCRIPT)?;
     chroot
         .run("update-rc.d", ["tuxsculpt-ssh-keys", "defaults"])
@@ -554,6 +580,32 @@ mod tests {
         assert!(script.has_input("# Default-Start:     S\n"));
         with_ssh.find("update-rc.d tuxsculpt-ssh-keys defaults");
         assert!(!image(false).lines().concat().contains("ssh-keys"));
+    }
+
+    #[test]
+    fn a_copied_image_with_systemd_gets_its_own_identity() {
+        for distro in ["debian", "ubuntu"] {
+            for ssh in [true, false] {
+                let runner = Recorder::default();
+                let changes = json!({
+                    "distro": { "name": distro },
+                    "disk": { "target": "image" },
+                    "security": { "ssh": { "enable": ssh } },
+                });
+                renew_identity_at_start(Chroot { runner: &runner }, &resolved(&changes)).unwrap();
+                runner.find("/etc/machine-id");
+                if !ssh {
+                    assert!(!runner.lines().concat().contains("ssh-keys"), "{distro}");
+                    continue;
+                }
+                let unit = runner.find("/etc/systemd/system/tuxsculpt-ssh-keys.service");
+                assert!(unit.has_input("ExecStart=/usr/bin/ssh-keygen -A\n"));
+                // Also when the socket starts the server.
+                assert!(unit.has_input("Before=ssh.service\n"));
+                assert!(unit.has_input("WantedBy=ssh.service\n"));
+                runner.find("systemctl enable -- tuxsculpt-ssh-keys");
+            }
+        }
     }
 
     #[test]

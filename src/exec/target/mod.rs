@@ -37,7 +37,7 @@ use crate::{
         hardware::Network,
         security::{Account, PrivilegeTool},
         storage::{Filesystem, SwapKind},
-        system::{DistroName, Init, Locale},
+        system::{DistroName, Locale},
     },
     plan::{Action, Manager, Plan, Step},
     resolve::Resolved,
@@ -417,8 +417,7 @@ impl<'a> Installer<'a> {
             return Ok(());
         }
         // Every copy of an image needs its own. They're created at the first start.
-        let has_systemd = self.resolved.init == Init::Systemd;
-        if self.resolved.target.distro == DistroName::Debian && !has_systemd {
+        if self.resolved.target.distro.uses_apt() {
             apt::renew_identity_at_start(self.chroot, self.resolved)?;
         } else {
             self.chroot.write("/etc/machine-id", "0444", "")?;
