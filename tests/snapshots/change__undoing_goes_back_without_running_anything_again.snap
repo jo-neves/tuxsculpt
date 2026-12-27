@@ -1,0 +1,12 @@
+---
+source: tests/change.rs
+expression: steps(&plan)
+---
+preflight.check: Check the computer
+packages.remove: Remove 1 package [vlc]
+system.packages: Install 1 package [sudo]
+users.me: Change the user me
+packages.native: Install 1 package [firefox]
+files.restore: Put back 1 file
+settings.remove: Remove settings that nothing uses anymore
+state.write: Record what was changed

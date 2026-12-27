@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     Failure,
+    command::Files,
     command::{Cmd, Runner},
 };
 
@@ -76,9 +77,13 @@ impl Runner for Recorder {
     fn wait(&self, _delay: Duration) -> Result<(), Failure> {
         Ok(())
     }
+
+    fn files(&self) -> Files {
+        Files::new()
+    }
 }
 
-fn config(changes: &Value) -> Config {
+pub(super) fn config(changes: &Value) -> Config {
     let mut config = json!({
         "distro": { "name": "arch" },
         "disk": { "target": "/dev/disk/by-id/x" },

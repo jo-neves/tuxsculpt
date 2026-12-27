@@ -1,6 +1,6 @@
 //! What a step does, as data. Running the steps is a separate job.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_with::skip_serializing_none;
 
@@ -12,11 +12,13 @@ use crate::config::{
 };
 
 /// The order steps run in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Phase {
     /// Checks that change nothing.
     Preflight,
+    /// Copies of the system, to go back to.
+    BackUp,
     /// Partitions.
     Partition,
     /// Encryption.
@@ -49,7 +51,7 @@ pub enum Phase {
 
 /// What a step does.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Action {
     /// Check the computer, the tools and the network.
@@ -136,6 +138,13 @@ pub enum Action {
     },
     /// Install packages.
     InstallPackages {
+        /// Package manager.
+        manager: Manager,
+        /// Packages.
+        packages: Vec<String>,
+    },
+    /// Remove packages that nothing else needs.
+    RemovePackages {
         /// Package manager.
         manager: Manager,
         /// Packages.
@@ -240,6 +249,22 @@ pub enum Action {
         /// Script.
         path: String,
     },
+    /// Take a snapshot of the system.
+    TakeSnapshot,
+    /// Copy the files that start the system, which snapshots don't have.
+    BackUpBoot,
+    /// Go back to a snapshot.
+    RestoreSnapshot {
+        /// The change it was taken before.
+        change: u32,
+    },
+    /// Put back the files that a change replaced.
+    RestoreFiles {
+        /// Their paths.
+        paths: Vec<String>,
+    },
+    /// Remove settings that `tuxsculpt` wrote and that nothing uses anymore.
+    RemoveOldSettings,
     /// Record what was installed.
     WriteState,
     /// Unmount the new system.
@@ -247,7 +272,7 @@ pub enum Action {
 }
 
 /// What installs packages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Manager {
     /// The distro's own package manager.
@@ -267,9 +292,11 @@ pub enum Manager {
 }
 
 /// Where a user's password comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PasswordSource {
+    /// The one the user already has.
+    Unchanged,
     /// A secret.
     Secret,
     /// A hash in the config.
@@ -280,7 +307,7 @@ pub enum PasswordSource {
 
 /// A partition in the new layout.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlannedPartition {
     /// A short name that other steps use.
     pub name: String,
@@ -301,7 +328,7 @@ pub struct PlannedPartition {
 }
 
 /// What happens to a partition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PartitionChange {
     /// It's new.

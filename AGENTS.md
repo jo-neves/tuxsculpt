@@ -7,8 +7,8 @@ This is the contract for programs that run `tuxsculpt`. It follows semantic vers
 ## Rules
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
-- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, or `tuxsculpt` without a command, which opens it in a terminal.
-- **Only `apply` needs root access**, `preflight` to check everything next to Windows, and `report` when it reads the logs of an install. The other commands run in an ordinary container.
+- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, or `tuxsculpt` without a command, which opens one of them in a terminal.
+- **Only `apply` needs root access**, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
 | Exit code | Meaning |
@@ -20,7 +20,7 @@ This is the contract for programs that run `tuxsculpt`. It follows semantic vers
 | 5 | The user has to agree to something, or a secret is missing. `problems` lists everything that's needed. |
 | 7 | The command doesn't work on this operating system. |
 | 8 | The install was cancelled. Continue it with `--resume`. |
-| 9 | Another `tuxsculpt` is installing. |
+| 9 | Another `tuxsculpt` is installing or changing a system. |
 | 10 | `tuxsculpt` crashed. This is a bug in `tuxsculpt`, not in the config. |
 
 ## Problems
@@ -106,6 +106,7 @@ Building a disk image over an existing file counts as erasing data.
 **5. Get what it needs.** Each item in `needs` has a `kind`, a `reason` and, if there's a way to provide it, `provide_with`:
 
 - `confirmation`: a flag, such as `--i-understand-data-risk`. **Ask the user first.** Never add it on your own.
+  - `--allow-risky-changes` and `--overwrite-edited-files` are only for installed systems.
   - `--allow-scripts` is for `post_install.scripts`, and for dotfiles whose `method` is `auto` (the default), `chezmoi`, `yadm` or `script`. With `stow`, `bare` or `copy`, dotfiles don't need it.
 - `secret`: an environment variable, such as `tuxsculpt_my_password`. Without `provide_with`, the config has to name a secret at `path`.
 
@@ -127,6 +128,38 @@ tuxsculpt apply -c my.json --plan-id <id> --yes --json
 - Ctrl+C or SIGTERM stops after the current step. A second one stops the step too, unless that would leave it half done, like while packages are being installed.
 
 For a disk image, set `disk.target` to `image`. The result has its path in `image`.
+
+## Changing an installed system
+
+On a computer that `tuxsculpt` installed, `validate`, `plan` and `apply` compare the config with that system, and only do what's different. They need root access there, because the records do. `mode` in the plan is `manage` instead of `install`.
+
+```sh
+tuxsculpt status --json                              # "config" is what was applied last
+tuxsculpt plan -c new.json --json
+tuxsculpt apply -c new.json --plan-id <id> --yes --json
+tuxsculpt undo --dry-run --json
+tuxsculpt undo --plan-id <id> --yes --json
+```
+
+- **Send the whole config.** An app, service or setting that's missing from it is removed. Start from `config` in `status`. Fixed options, such as the disk, can be left out.
+- **Mode:** a config whose `disk.target` is another disk or an image installs instead. Choose it yourself with `--mode install` or `--mode manage`. `--mode` can't be used with `--hardware`, which is about another computer.
+- **`changed`** in the result is `false` when there was nothing to do. `change` is the number to undo it with, and `kept` lists edited files that were left alone.
+- **`drift`** in `status` is what changed outside `tuxsculpt`: `packages` and `services` that were `added` or `removed`, and `files` that were edited or removed.
+- **`snapshot`** steps are only in the plan when Snapper is set up. `undo` then goes back to it, and otherwise reverses the steps. Show the user its `warnings`, which say what can't come back.
+- **`undo <number>`** also undoes every later change.
+- **If a change stops,** the exit code is 4 or 8. Continue with the same command and `--resume`, or go back with `undo`. Other changes are refused with `unfinished_change` until then.
+- **`forget --yes`** deletes the records, so the system can't be changed or undone with `tuxsculpt` anymore. Ask the user first.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `fixed_after_install` | 2 | The option at `path` can only change by reinstalling. |
+| `not_managed` | 3 | `tuxsculpt` didn't install this system, or its records were deleted. |
+| `needs_root` | 3 | Run the command as root. |
+| `newer_state` | 3 | A newer `tuxsculpt` changed this system. `message` says which version is needed. |
+| `hardware_unknown` | 3 | Detecting the hardware failed, so a change could remove what it needs. |
+| `unfinished_change` | 3 | Continue or undo the last change first. |
+| `nothing_to_undo`, `unknown_change` | 3 | There's no such change. |
+| `plan_changed` | 3 | The plan isn't the one the user reviewed. |
 
 ## Planning for another computer
 

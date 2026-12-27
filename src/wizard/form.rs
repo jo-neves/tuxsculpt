@@ -260,6 +260,22 @@ pub(super) const PAGES: &[Page] = &[
     },
 ];
 
+/// The first page for an installed system. It says how that system is.
+static OVERVIEW: Page = Page {
+    id: "overview",
+    fields: &[],
+};
+
+/// Returns the pages to install a system, or to change one. That one has no preset to start from,
+/// because it already has a config.
+pub(super) fn pages(is_change: bool) -> Vec<&'static Page> {
+    if !is_change {
+        return PAGES.iter().collect();
+    }
+    let others = PAGES.iter().filter(|page| page.id != "preset");
+    std::iter::once(&OVERVIEW).chain(others).collect()
+}
+
 /// Returns the path that explains a field, without list positions. Problems write a position as
 /// `[0]`, and the form as `.0`.
 pub(super) fn help_path(path: &str) -> String {
@@ -346,6 +362,12 @@ mod tests {
         }
         for field in fields() {
             assert!(text.has(&label(field.path)), "{}", field.path);
+        }
+        for page in pages(true) {
+            assert!(text.has(&format!("page-{}", page.id)), "{}", page.id);
+        }
+        for outside in crate::wizard::Outside::ALL {
+            assert!(text.has(outside.key()), "{outside:?}");
         }
         for name in crate::config::layers::preset_names() {
             assert!(text.has(&format!("preset-{name}")), "{name}");

@@ -3,6 +3,7 @@
 
 mod inputs;
 mod install;
+mod manage;
 mod text;
 mod wizard;
 
@@ -20,7 +21,8 @@ use serde_json::json;
 
 use self::{
     inputs::SystemInputs,
-    install::{ApplyArgs, PreflightArgs},
+    install::{ApplyArgs, ModeArg, PreflightArgs},
+    manage::{ForgetArgs, ManageArgs, UndoArgs},
     wizard::WizardArgs,
 };
 use crate::{
@@ -70,18 +72,26 @@ struct Cli {
 enum Command {
     /// Answer questions to make a config, then save or install it.
     Wizard(WizardArgs),
+    /// Change this system by answering questions. For a system that tuxsculpt installed.
+    Manage(ManageArgs),
     /// Show this computer's hardware.
     Detect,
     /// Print the JSON Schema of the config format.
     Schema,
     /// Check a config. Changes nothing.
     Validate(ConfigArgs),
-    /// Show every step an install would take. Changes nothing.
+    /// Show every step that applying a config would take. Changes nothing.
     Plan(ConfigArgs),
     /// Check that this computer can run an install. Changes nothing on its disks.
     Preflight(PreflightArgs),
-    /// Install a system. Never asks anything.
+    /// Install a system, or change this one. Never asks anything.
     Apply(ApplyArgs),
+    /// Compare this system with what tuxsculpt applied last. Changes nothing.
+    Status,
+    /// Go back to how this system was before a change.
+    Undo(UndoArgs),
+    /// Delete what tuxsculpt remembers about this system. Changes nothing else.
+    Forget(ForgetArgs),
     /// Explain a config option or one of its values.
     Explain {
         /// The option, like "audio.server" or "pipewire".
@@ -109,6 +119,9 @@ struct ConfigArgs {
     /// Check against another computer, using the output of "tuxsculpt detect --json" from it.
     #[arg(long, value_name = "FILE")]
     hardware: Option<PathBuf>,
+    /// Install a system, or change this one. Decided by the config when left out.
+    #[arg(long, value_enum, conflicts_with = "hardware")]
+    mode: Option<ModeArg>,
 }
 
 #[derive(Debug, Args)]
@@ -201,7 +214,7 @@ impl Reply {
 pub fn run(mut args: Vec<OsString>) -> ExitCode {
     // With no command, a person at a terminal gets the wizard, and everyone else the help.
     if args.len() == 1 && wizard::has_terminal() {
-        args.push("wizard".into());
+        args.push(if is_managed() { "manage" } else { "wizard" }.into());
     }
     let wants_json = args.iter().any(|arg| arg == "--json");
     let reply = crash::catch(|| match Cli::try_parse_from(args) {
@@ -216,6 +229,14 @@ pub fn run(mut args: Vec<OsString>) -> ExitCode {
         return ExitCode::from(FAILED);
     }
     ExitCode::from(reply.code)
+}
+
+/// Returns whether `tuxsculpt` installed this computer's system.
+fn is_managed() -> bool {
+    #[cfg(target_os = "linux")]
+    return exec::is_managed();
+    #[cfg(not(target_os = "linux"))]
+    return false;
 }
 
 /// Writes text. A reader that stops early, as in `tuxsculpt schema | head`, isn't a failure.
@@ -293,7 +314,11 @@ fn crashed(crash: &Crash, json: bool) -> Reply {
 
 fn execute(cli: Cli) -> Reply {
     // The full-screen wizard has no room for log lines. They still go to the log file.
-    let draws = matches!(&cli.command, Command::Wizard(args) if args.draws());
+    let draws = match &cli.command {
+        Command::Wizard(args) => args.draws(),
+        Command::Manage(args) => !args.plain,
+        _ => false,
+    };
     log::start(cli.verbose && !draws);
     // For the tests, because there's no known way to make tuxsculpt crash.
     #[cfg(debug_assertions)]
@@ -303,19 +328,19 @@ fn execute(cli: Cli) -> Reply {
     let json = cli.json;
     match cli.command {
         Command::Wizard(args) => wizard::run(args, json),
+        Command::Manage(args) => manage::manage(&args, json),
         Command::Detect => detect(json),
         Command::Schema => Reply::success(to_json(&crate::config::schema())),
         Command::Validate(args) => validate_config(&args, json),
         Command::Plan(args) => {
             let (result, note) = plan_config(&args);
-            let reply = match result {
-                Ok(plan) => Reply::result(json, &plan, text::plan),
-                Err(problems) => Reply::failure(json, &problems, INVALID),
-            };
-            with_note(reply, &note)
+            with_note(planned(result, json), &note)
         }
         Command::Preflight(args) => install::preflight(&args, json),
         Command::Apply(args) => install::apply(args, json),
+        Command::Status => manage::status(json),
+        Command::Undo(args) => manage::undo(&args, json),
+        Command::Forget(args) => manage::forget(&args, json),
         Command::Explain { option } => match explain(&option) {
             Ok(explanation) => Reply::result(json, &explanation, text::explanation),
             Err(error) => Reply::failure(json, &[unknown_option(&option, error)], INVALID),
@@ -503,7 +528,10 @@ fn validate_config(args: &ConfigArgs, json: bool) -> Reply {
     let is_valid = result.is_ok();
     let (problems, runs_code) = match result {
         Ok(plan) => (plan.warnings, plan.runs_code),
-        Err(problems) => (problems, Vec::new()),
+        Err(unplanned) if unplanned.code != INVALID => {
+            return Reply::failure(json, &unplanned.problems, unplanned.code);
+        }
+        Err(unplanned) => (unplanned.problems, Vec::new()),
     };
     let stdout = if json {
         to_json(&json!({ "valid": is_valid, "problems": problems, "runs_code": runs_code }))
@@ -518,18 +546,72 @@ fn validate_config(args: &ConfigArgs, json: bool) -> Reply {
     with_note(reply, &note)
 }
 
+/// Why there's no plan, with the exit code for it.
+struct Unplanned {
+    problems: Vec<Diagnostic>,
+    code: u8,
+}
+
+impl Unplanned {
+    fn invalid(problems: Vec<Diagnostic>) -> Self {
+        Self {
+            problems,
+            code: INVALID,
+        }
+    }
+}
+
+/// Prints a plan, or why there's none.
+fn planned(result: Result<Plan, Unplanned>, json: bool) -> Reply {
+    match result {
+        Ok(plan) => Reply::result(json, &plan, text::plan),
+        Err(unplanned) => Reply::failure(json, &unplanned.problems, unplanned.code),
+    }
+}
+
 /// Loads and plans a config. Also returns a note to print, or an empty one.
-fn plan_config(args: &ConfigArgs) -> (Result<Plan, Vec<Diagnostic>>, String) {
+fn plan_config(args: &ConfigArgs) -> (Result<Plan, Unplanned>, String) {
+    let fail = |problem| (Err(Unplanned::invalid(vec![problem])), String::new());
     let config: Config = match layers::load(&args.config, &args.set, &SystemInputs) {
         Ok(config) => config,
-        Err(problem) => return (Err(vec![problem]), String::new()),
+        Err(problem) => return fail(problem),
     };
+    // A hardware report is about another computer.
+    if args.hardware.is_none() {
+        match plan_change(&config, args.mode) {
+            Ok(None) => {}
+            Ok(Some(plan)) => return (Ok(plan), String::new()),
+            Err(unplanned) => return (Err(unplanned), String::new()),
+        }
+    }
     let (hardware, note) = match hardware(args.hardware.as_deref()) {
         Ok(found) => found,
-        Err(problem) => return (Err(vec![problem]), String::new()),
+        Err(problem) => return fail(problem),
     };
     let today = Zoned::now().date();
-    (plan(&config, hardware.as_ref(), today), note)
+    let plan = plan(&config, hardware.as_ref(), today);
+    (plan.map_err(Unplanned::invalid), note)
+}
+
+/// Plans the change to this computer's system. Returns `None` when the config is for a new one.
+#[cfg(target_os = "linux")]
+fn plan_change(config: &Config, mode: Option<ModeArg>) -> Result<Option<Plan>, Unplanned> {
+    exec::plan_change(config, mode.map(Into::into)).map_err(|stop| Unplanned {
+        code: install::exit_code(stop.reason),
+        problems: stop.problems,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn plan_change(_config: &Config, mode: Option<ModeArg>) -> Result<Option<Plan>, Unplanned> {
+    if !matches!(mode, Some(ModeArg::Manage)) {
+        return Ok(None);
+    }
+    let message = "Only Linux systems can be changed.".to_owned();
+    Err(Unplanned {
+        problems: vec![Diagnostic::general("unsupported_host", message)],
+        code: UNSUPPORTED_HOST,
+    })
 }
 
 /// Returns the hardware in `report`, or this computer's when there's no report. A config can be

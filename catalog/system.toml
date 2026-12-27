@@ -283,11 +283,12 @@ install.fedora = ["shim-x64"]
 install.any = ["plymouth"]
 
 ["snapshots.tool.snapper"]
-details = "Takes btrfs snapshots automatically, including before and after updates."
+details = "Takes btrfs snapshots every hour, and before each change with \"tuxsculpt apply\"."
 install.arch = ["snapper"]
 install.debian = ["snapper"]
 install.ubuntu = ["snapper"]
 install.fedora = ["snapper"]
+services.any = ["snapper-timeline.timer", "snapper-cleanup.timer"]
 
 ["snapshots.tool.timeshift"]
 details = "Works with btrfs snapshots, or with file copies on other filesystems."

@@ -6,53 +6,56 @@ pub(super) mod boot;
 mod desktop;
 mod dotfiles;
 pub(super) mod fedora;
-mod graphics;
+pub(super) mod graphics;
 mod home;
 pub(super) mod init;
+pub(super) mod inventory;
 mod packages;
 mod palette;
 mod repos;
 mod shell;
+pub(super) mod snapshots;
 pub(super) mod storage;
 pub(super) mod system;
-mod theme;
+pub(super) mod theme;
 pub(super) mod users;
 
-use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, path::Path};
-
-use jiff::Timestamp;
-use serde_json::json;
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+};
 
 use self::{boot::Startup, dotfiles::Dotfiles, storage::Storage, system::Chroot};
 use super::{
-    Failure,
+    Failure, TARGET,
     command::Runner,
-    journal::{Journal, without_hashes},
+    journal::Journal,
     secrets::Secrets,
+    session::Work,
+    state::{STATE_FILE, State, with_digests},
     succeeded,
 };
 use crate::{
-    catalog::{CATALOG_VERSION, Catalog},
+    catalog::Catalog,
     config::{
         hardware::Network,
         security::{Account, PrivilegeTool},
         storage::{Filesystem, SwapKind},
         system::{DistroName, Locale},
     },
-    plan::{Action, Manager, Plan, Step},
+    plan::{Action, Manager, PasswordSource, Plan, Step},
     resolve::Resolved,
 };
 
 const EFI_VARIABLES: &str = "/sys/firmware/efi/efivars";
-const STATE_FILE: &str = "/var/lib/tuxsculpt/state.json";
-/// The version of the state file's format.
-const STATE_FORMAT: u32 = 1;
 const SCRIPT: &str = "/var/lib/tuxsculpt/script";
 
 /// Runs the steps of a plan.
 pub(in crate::exec) struct Installer<'a> {
     resolved: &'a Resolved,
-    plan_id: &'a str,
+    plan: &'a Plan,
     /// The names of the packages in the plan.
     packages: BTreeSet<&'a str>,
     secrets: &'a Secrets,
@@ -72,7 +75,7 @@ impl<'a> Installer<'a> {
             encryption.and_then(|encryption| secrets.get(encryption.passphrase.as_ref()?));
         Self {
             resolved,
-            plan_id: &plan.plan_id,
+            plan,
             packages: package_names(plan),
             secrets,
             chroot: Chroot { runner },
@@ -80,19 +83,45 @@ impl<'a> Installer<'a> {
         }
     }
 
-    /// Writes down which partitions were created.
-    pub(in crate::exec) fn remember_partitions(&self, journal: &mut Journal) {
-        self.storage.remember_partitions(journal);
+    /// Uses the disk that the running system started from.
+    pub(in crate::exec) fn use_running(&mut self) -> Result<(), Failure> {
+        self.storage.use_running()
     }
 
-    /// Returns whether the partitions are the ones in the journal.
-    pub(in crate::exec) fn has_partitions_of(&self, journal: &Journal) -> bool {
-        self.storage.has_partitions_of(journal)
+    /// Removes the bootloader that starts when the firmware forgets its entries, so that another one
+    /// takes its place. In a dual-boot, it's the other system's.
+    pub(in crate::exec) fn clear_fallback(&self) -> Result<(), Failure> {
+        let esp = self.storage.find("esp").and_then(|esp| esp.mount);
+        let is_shared = self.resolved.config.dual_boot.is_some();
+        esp.filter(|_| !is_shared).map_or(Ok(()), |esp| {
+            let program = format!("{esp}/EFI/BOOT/BOOTX64.EFI");
+            self.chroot
+                .run("rm", ["--force", "--", &program])
+                .map(|_| ())
+        })
     }
 
-    /// Unmounts and locks everything.
-    pub(in crate::exec) fn release(&mut self) -> Result<(), Failure> {
-        self.storage.release()
+    /// Keeps a copy of the other system's fallback bootloader while this one's changes.
+    pub(in crate::exec) fn keep_fallback(&self) -> Result<(), Failure> {
+        self.storage.keep_fallback()
+    }
+
+    /// Puts back what [`Self::keep_fallback`] kept.
+    pub(in crate::exec) fn restore_fallback(&self) -> Result<(), Failure> {
+        self.storage.restore_fallback()
+    }
+
+    /// Returns the names of the packages that have to stay: the ones in the plan, and the ones that
+    /// every system gets first.
+    pub(in crate::exec) fn wanted_packages(&self) -> BTreeSet<&'a str> {
+        let base = match self.resolved.target.distro {
+            // Its base system is a package that needs the others.
+            DistroName::Arch => vec!["base"],
+            DistroName::Debian | DistroName::Ubuntu => apt::base_packages(self.resolved.init),
+            DistroName::Fedora => [&fedora::BASE_PACKAGES[..], &["shadow-utils"]].concat(),
+            DistroName::Alpine => alpine::BASE_PACKAGES.to_vec(),
+        };
+        self.packages.iter().copied().chain(base).collect()
     }
 
     /// Mounts a system that was installed earlier. Returns `false` when there isn't one, and fails
@@ -103,129 +132,6 @@ impl<'a> Installer<'a> {
         }
         self.storage.open()?;
         succeeded(self.storage.mount())
-    }
-
-    /// Does what a step says.
-    pub(in crate::exec) fn perform(&mut self, step: &Step) -> Result<(), Failure> {
-        let chroot = self.chroot;
-        let config = &self.resolved.config;
-        match &step.action {
-            // Done before the first step, when nothing can be left half finished.
-            Action::Check => Ok(()),
-            Action::CreateImage { size, .. } => self.storage.create_image(size),
-            Action::FinishImage { path, format } => self.storage.finish_image(path, *format),
-            Action::Partition { .. } => self.storage.partition(),
-            Action::Encrypt { .. } => self.storage.encrypt(),
-            Action::Format { .. } => self.storage.format(),
-            Action::Shrink { .. } => self.storage.shrink(),
-            Action::Mount => self.storage.mount(),
-            Action::Unmount => self.storage.release(),
-            Action::Bootstrap { .. } => self.bootstrap(),
-            Action::AddRepo { repo, .. } => self.add_repo(repo),
-            Action::InstallPackages { manager, packages } => match manager {
-                Manager::Aur => {
-                    let options = config.package_management.as_ref();
-                    let helper = options.and_then(|options| options.aur_helper);
-                    packages::install_from_aur(chroot, packages, helper)
-                }
-                Manager::Flatpak => packages::install_flatpaks(chroot, packages),
-                // The other managers are refused before the first step.
-                _ if self.resolved.target.distro.uses_apt() => {
-                    apt::install_packages(chroot, packages)?;
-                    repos::leave_to_packages(chroot, self.resolved)
-                }
-                _ if self.resolved.target.distro == DistroName::Fedora => {
-                    fedora::install_packages(chroot, packages)
-                }
-                _ if self.resolved.target.distro == DistroName::Alpine => {
-                    alpine::install_packages(chroot, packages)
-                }
-                _ => system::install_packages(chroot, packages),
-            },
-            Action::Configure { section, .. } => self.configure(section),
-            // Only Limine's is supported, and the others are refused before the first step.
-            Action::InstallRelease { .. } => boot::limine::download(chroot),
-            Action::InstallBootloader { .. } => self.install_bootloader(),
-            Action::CreateUser { name, .. } => self.create_user(name),
-            Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
-            Action::EnableServices { services } => {
-                init::backend(self.resolved.target.distro, self.resolved.init)?
-                    .enable(chroot, &names(services))
-            }
-            Action::DisableServices { services } => {
-                init::backend(self.resolved.target.distro, self.resolved.init)?
-                    .disable(chroot, &names(services))
-            }
-            Action::CopyFile {
-                source,
-                destination,
-                owner,
-                mode,
-            } => {
-                let (contents, original_mode) = read(source)?;
-                let mode = mode.clone().unwrap_or(original_mode);
-                let owner = owner.as_deref().unwrap_or("root");
-                users::create_home_folders(chroot, owner, destination)?;
-                if self.account(owner).is_some() {
-                    return chroot.write_for_user(owner, destination, &mode, contents);
-                }
-                // A system account may have no group of the same name.
-                chroot.write_as(owner, destination, &mode, contents)
-            }
-            Action::RunScript { path } => {
-                let (contents, _) = read(path)?;
-                chroot.write(SCRIPT, "0700", contents)?;
-                let result = chroot.run(SCRIPT, []);
-                // Also when the install is cancelled, because the script may hold secrets.
-                let remove = Chroot::command("rm", ["--force", "--", SCRIPT]);
-                chroot.runner.run(&remove.must_finish())?;
-                result.map(|_| ())
-            }
-            Action::CloneRepository { url } => {
-                dotfiles::install_neovim_setup(chroot, self.resolved, url)
-            }
-            Action::ApplyDotfiles {
-                repo,
-                reference,
-                method,
-                packages,
-                user,
-            } => dotfiles::apply(
-                chroot,
-                &Dotfiles {
-                    user,
-                    repo,
-                    reference: reference.as_deref(),
-                    method: *method,
-                    packages,
-                },
-            ),
-            Action::WriteState => {
-                self.write_state()?;
-                // Last, so that everything written so far gets a label.
-                if self.resolved.target.distro == DistroName::Fedora {
-                    fedora::label_files(chroot, self.fat_kernels_mount())?;
-                }
-                Ok(())
-            }
-            // Refused before the first step.
-            _ => Err(Failure::problem(
-                "not_supported_yet",
-                format!("This step can't run yet: {}.", step.description),
-            )),
-        }
-    }
-
-    /// Makes the new system available again after an interruption, for a step that's done.
-    pub(in crate::exec) fn restore(&mut self, step: &Step) -> Result<(), Failure> {
-        match &step.action {
-            Action::CreateImage { .. } => self.storage.attach_image(),
-            Action::Partition { .. } => self.storage.find_partitions(),
-            Action::Encrypt { .. } => self.storage.open(),
-            Action::Mount => self.storage.mount(),
-            Action::Unmount => self.storage.release(),
-            _ => Ok(()),
-        }
     }
 
     /// Installs the base system, the way its distro does it.
@@ -277,6 +183,8 @@ impl<'a> Installer<'a> {
             "audio" => desktop::configure_audio(chroot, self.resolved),
             "desktop" => desktop::configure(chroot, self.resolved),
             "shell" => shell::configure(chroot, self.resolved),
+            // Refused before the first step on systems without btrfs.
+            "snapshots" => snapshots::configure(chroot),
             "fonts" => {
                 let fonts = config.fonts.as_ref();
                 fonts
@@ -406,7 +314,7 @@ impl<'a> Installer<'a> {
             .find(|account| account.name.as_str() == name)
     }
 
-    fn create_user(&self, name: &str) -> Result<(), Failure> {
+    fn create_user(&self, name: &str, source: PasswordSource) -> Result<(), Failure> {
         let options = self.resolved.config.users.as_ref();
         let tool = options
             .and_then(|users| users.privilege_tool)
@@ -414,31 +322,31 @@ impl<'a> Installer<'a> {
         let Some(account) = self.account(name) else {
             return Ok(());
         };
+        let distro = self.resolved.target.distro;
+        users::create(self.chroot, account, tool, distro)?;
+        if source == PasswordSource::Unchanged {
+            return Ok(());
+        }
         let password = account
             .password
             .as_ref()
             .and_then(|password| self.secrets.get(password));
-        users::create(
-            self.chroot,
-            account,
-            tool,
-            password,
-            self.resolved.target.distro,
-        )
+        users::set_password(self.chroot, account, password, distro)
     }
 
     /// Records what was installed, so that `tuxsculpt` can change it later.
     fn write_state(&self) -> Result<(), Failure> {
-        let state = json!({
-            "format": STATE_FORMAT,
-            "version": env!("CARGO_PKG_VERSION"),
-            "catalog_version": CATALOG_VERSION,
-            "plan_id": self.plan_id,
-            "installed": Timestamp::now(),
-            "config": without_hashes(&self.resolved.config),
+        let (chroot, resolved) = (self.chroot, self.resolved);
+        let files = with_digests(chroot.runner.files(), |path| {
+            PathBuf::from(format!("{TARGET}{path}"))
         });
-        self.chroot
-            .write(STATE_FILE, "0600", format!("{state:#}\n"))?;
+        let software = inventory::software(chroot, resolved)?;
+        let state = State::new(self.plan, resolved, files, software);
+        let text = serde_json::to_string_pretty(&state).map_err(|error| {
+            let message = format!("Couldn't save what was installed: {error}.");
+            Failure::problem("state_not_saved", message)
+        })?;
+        chroot.write(STATE_FILE, "0600", text)?;
         if !self.resolved.is_image() {
             return Ok(());
         }
@@ -453,6 +361,147 @@ impl<'a> Installer<'a> {
             self.chroot.run("find", keys)?;
         }
         Ok(())
+    }
+}
+
+impl Work for Installer<'_> {
+    fn perform(&mut self, step: &Step) -> Result<(), Failure> {
+        let chroot = self.chroot;
+        let config = &self.resolved.config;
+        match &step.action {
+            // Done before the first step, when nothing can be left half finished.
+            Action::Check => Ok(()),
+            Action::CreateImage { size, .. } => self.storage.create_image(size),
+            Action::FinishImage { path, format } => self.storage.finish_image(path, *format),
+            Action::Partition { .. } => self.storage.partition(),
+            Action::Encrypt { .. } => self.storage.encrypt(),
+            Action::Format { .. } => self.storage.format(),
+            Action::Shrink { .. } => self.storage.shrink(),
+            Action::Mount => self.storage.mount(),
+            Action::Unmount => self.storage.release(),
+            Action::Bootstrap { .. } => self.bootstrap(),
+            Action::AddRepo { repo, .. } => self.add_repo(repo),
+            Action::InstallPackages { manager, packages } => match manager {
+                Manager::Aur => {
+                    let options = config.package_management.as_ref();
+                    let helper = options.and_then(|options| options.aur_helper);
+                    packages::install_from_aur(chroot, packages, helper)
+                }
+                Manager::Flatpak => packages::install_flatpaks(chroot, packages),
+                // The other managers are refused before the first step.
+                _ if self.resolved.target.distro.uses_apt() => {
+                    apt::install_packages(chroot, packages)?;
+                    repos::leave_to_packages(chroot, self.resolved)
+                }
+                _ if self.resolved.target.distro == DistroName::Fedora => {
+                    fedora::install_packages(chroot, packages)
+                }
+                _ if self.resolved.target.distro == DistroName::Alpine => {
+                    alpine::install_packages(chroot, packages)
+                }
+                _ => system::install_packages(chroot, packages),
+            },
+            Action::Configure { section, .. } => self.configure(section),
+            // Only Limine's is supported, and the others are refused before the first step.
+            Action::InstallRelease { .. } => boot::limine::download(chroot),
+            Action::InstallBootloader { .. } => self.install_bootloader(),
+            Action::CreateUser { name, password, .. } => self.create_user(name, *password),
+            Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
+            Action::EnableServices { services } => {
+                init::backend(self.resolved.target.distro, self.resolved.init)?
+                    .enable(chroot, &names(services))
+            }
+            Action::DisableServices { services } => {
+                init::backend(self.resolved.target.distro, self.resolved.init)?
+                    .disable(chroot, &names(services))
+            }
+            Action::CopyFile {
+                source,
+                destination,
+                owner,
+                mode,
+            } => {
+                let (contents, original_mode) = read(source)?;
+                let mode = mode.clone().unwrap_or(original_mode);
+                let owner = owner.as_deref().unwrap_or("root");
+                users::create_home_folders(chroot, owner, destination)?;
+                if self.account(owner).is_some() {
+                    return chroot.write_for_user(owner, destination, &mode, contents);
+                }
+                // A system account may have no group of the same name.
+                chroot.write_as(owner, destination, &mode, contents)
+            }
+            Action::RunScript { path } => {
+                let (contents, _) = read(path)?;
+                chroot.write(SCRIPT, "0700", contents)?;
+                let result = chroot.run(SCRIPT, []);
+                // Also when the install is cancelled, because the script may hold secrets.
+                let remove = Chroot::command("rm", ["--force", "--", SCRIPT]);
+                chroot.runner.run(&remove.must_finish())?;
+                result.map(|_| ())
+            }
+            Action::CloneRepository { url } => {
+                dotfiles::install_neovim_setup(chroot, self.resolved, url)
+            }
+            Action::ApplyDotfiles {
+                repo,
+                reference,
+                method,
+                packages,
+                user,
+            } => dotfiles::apply(
+                chroot,
+                &Dotfiles {
+                    user,
+                    repo,
+                    reference: reference.as_deref(),
+                    method: *method,
+                    packages,
+                },
+            ),
+            Action::WriteState => {
+                self.write_state()?;
+                // Last, so that everything written so far gets a label.
+                if self.resolved.target.distro == DistroName::Fedora {
+                    fedora::label_files(chroot, self.fat_kernels_mount())?;
+                }
+                Ok(())
+            }
+            // Refused before the first step.
+            _ => Err(Failure::problem(
+                "not_supported_yet",
+                format!("This step can't run yet: {}.", step.description),
+            )),
+        }
+    }
+
+    fn restore(&mut self, step: &Step) -> Result<(), Failure> {
+        match &step.action {
+            Action::CreateImage { .. } => self.storage.attach_image(),
+            Action::Partition { .. } => self.storage.find_partitions(),
+            Action::Encrypt { .. } => self.storage.open(),
+            Action::Mount => {
+                self.storage.mount()?;
+                match self.resolved.target.distro {
+                    DistroName::Arch => system::unlock_packages(self.chroot),
+                    _ => Ok(()),
+                }
+            }
+            Action::Unmount => self.storage.release(),
+            _ => Ok(()),
+        }
+    }
+
+    fn remember_partitions(&self, journal: &mut Journal) {
+        self.storage.remember_partitions(journal);
+    }
+
+    fn has_partitions_of(&self, journal: &Journal) -> bool {
+        self.storage.has_partitions_of(journal)
+    }
+
+    fn release(&mut self) -> Result<(), Failure> {
+        self.storage.release()
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::{
     io::{self, IsTerminal as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use clap::Args;
@@ -46,32 +46,66 @@ pub(super) fn has_terminal() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-/// Runs the wizard, then saves or installs what it made, as the user chose.
-pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
-    let refuse = |code: &'static str, message: &str, fix: &str| {
-        let problem = Diagnostic::general(code, message.to_owned()).fix(fix);
-        Reply::failure(json, &[problem], INVALID)
-    };
+fn refuse(json: bool, code: &'static str, message: &str, fix: &str) -> Reply {
+    let problem = Diagnostic::general(code, message.to_owned()).fix(fix);
+    Reply::failure(json, &[problem], INVALID)
+}
+
+/// Returns why the wizard can't open here, if it can't.
+pub(super) fn refusal(plain: bool, json: bool) -> Option<Reply> {
     if json {
-        return refuse(
+        return Some(refuse(
+            json,
             "usage",
             "The wizard asks questions, so it has no JSON output.",
             "Run it without \"--json\", or use \"tuxsculpt plan --json\" with a config.",
-        );
+        ));
+    }
+    (!plain && !has_terminal()).then(|| {
+        refuse(
+            json,
+            "needs_terminal",
+            "The wizard needs a terminal.",
+            "Run it in a terminal, or add \"--plain\" to answer from standard input.",
+        )
+    })
+}
+
+/// Opens the wizard. Returns the draft to apply, or `None` when the user quit.
+pub(super) fn open(
+    draft: Draft,
+    save_to: &Path,
+    plain: bool,
+    beginner: bool,
+) -> Result<Option<Draft>, Reply> {
+    let result = if plain {
+        wizard::line_by_line(draft, save_to, beginner)
+    } else {
+        wizard::full_screen(draft, save_to.to_owned(), beginner)
+    };
+    match result {
+        Ok((End::Quit, _)) => Ok(None),
+        Ok((End::Install, draft)) => Ok(Some(draft)),
+        Err(error) => {
+            let message = format!("Couldn't use the terminal: {error}.");
+            let problem = Diagnostic::general("terminal", message).fix("Try it with \"--plain\".");
+            Err(Reply::failure(false, &[problem], FAILED))
+        }
+    }
+}
+
+/// Runs the wizard, then saves or installs what it made, as the user chose.
+pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
+    if let Some(refusal) = refusal(args.plain, json) {
+        return refusal;
     }
     // The wizard reads its answers there, so a config can't come from it too.
     if args.from.as_deref() == Some("-") {
         return refuse(
+            json,
             "usage",
             "The wizard can't read a config from standard input.",
             "Save the config to a file, then use \"--from <file>\".",
-        );
-    }
-    if !args.plain && !has_terminal() {
-        return refuse(
-            "needs_terminal",
-            "The wizard needs a terminal.",
-            "Run it in a terminal, or add \"--plain\" to answer from standard input.",
         );
     }
     let document = match &args.from {
@@ -94,16 +128,13 @@ pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
     if let Some(file) = opened {
         draft.opened(file);
     }
-    let result = if args.plain {
-        wizard::line_by_line(draft, &save_to, args.beginner)
-    } else {
-        wizard::full_screen(draft, save_to.clone(), args.beginner)
-    };
-    let reply = match result {
-        Ok((End::Quit, _)) => Reply::success(String::new()),
-        Ok((End::Install, draft)) if is_this_computer => install(draft, &save_to),
-        Ok((End::Install, mut draft)) => match draft.keep(&save_to) {
+    let reply = match open(draft, &save_to, args.plain, args.beginner) {
+        Err(reply) => reply,
+        Ok(None) => Reply::success(String::new()),
+        Ok(Some(draft)) if is_this_computer => install(draft, &save_to),
+        Ok(Some(mut draft)) => match draft.keep(&save_to) {
             Ok(file) => refuse(
+                json,
                 "another_computer",
                 "These answers are for another computer, so nothing was installed.",
                 &format!(
@@ -113,18 +144,12 @@ pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
             ),
             Err(error) => Reply::failure(json, &[not_saved(&error)], FAILED),
         },
-        Err(error) => {
-            let message = format!("Couldn't use the terminal: {error}.");
-            let problem =
-                Diagnostic::general("terminal", message).fix("Try \"tuxsculpt wizard --plain\".");
-            Reply::failure(json, &[problem], FAILED)
-        }
     };
     with_note(reply, &note)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn install(mut draft: Draft, save_to: &std::path::Path) -> Reply {
+fn install(mut draft: Draft, save_to: &Path) -> Reply {
     let file = match draft.keep(save_to) {
         Ok(file) => file,
         Err(error) => return Reply::failure(false, &[not_saved(&error)], FAILED),

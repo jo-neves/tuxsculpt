@@ -302,31 +302,10 @@ fn bootctl_install(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Re
     // Whether it adds the firmware's entry from a chroot depends on its version.
     args.extend(["--no-variables", "install"]);
     chroot.run("bootctl", args)?;
-    if !startup.has_firmware_access || has_systemd_boot_entry(chroot, startup)? {
+    if !startup.has_firmware_access {
         return Ok(());
     }
     firmware_entry(chroot, resolved, startup, SYSTEMD_BOOT)
-}
-
-/// Whether the firmware already starts systemd-boot from this EFI partition first. Debian's package
-/// can add an entry when it's installed. One of an earlier install can come after Windows' own.
-fn has_systemd_boot_entry(chroot: Chroot, startup: &Startup) -> Result<bool, Failure> {
-    let Some(esp_id) = startup.esp_id.map(str::to_lowercase) else {
-        return Ok(false);
-    };
-    let entries = chroot.run("efibootmgr", ["--verbose"])?.to_lowercase();
-    let loader = SYSTEMD_BOOT.to_lowercase();
-    let order = entries
-        .lines()
-        .find_map(|line| line.strip_prefix("bootorder: "));
-    let Some(first) = order.and_then(|order| order.split(',').next()) else {
-        return Ok(false);
-    };
-    let first = format!("boot{}", first.trim());
-    let mut entries = entries.lines();
-    Ok(entries.any(|entry| {
-        entry.starts_with(&first) && entry.contains(&esp_id) && entry.contains(&loader)
-    }))
 }
 
 /// Fedora's packages put its bootloader on the EFI partition and write the boot entries. What's
@@ -358,6 +337,28 @@ fn fedora_grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result
     firmware_entry(chroot, resolved, startup, "\\EFI\\fedora\\shimx64.efi")
 }
 
+/// Whether the firmware already starts the bootloader at `loader` on this EFI partition first. Debian's
+/// systemd-boot package can add an entry when it's installed, and setting up a bootloader again finds
+/// its own. One of an earlier install can come after Windows' own.
+fn starts_first(chroot: Chroot, startup: &Startup, loader: &str) -> Result<bool, Failure> {
+    let Some(esp_id) = startup.esp_id.map(str::to_lowercase) else {
+        return Ok(false);
+    };
+    let entries = chroot.run("efibootmgr", ["--verbose"])?.to_lowercase();
+    let loader = loader.to_lowercase();
+    let order = entries
+        .lines()
+        .find_map(|line| line.strip_prefix("bootorder: "));
+    let Some(first) = order.and_then(|order| order.split(',').next()) else {
+        return Ok(false);
+    };
+    let first = format!("boot{}", first.trim());
+    let mut entries = entries.lines();
+    Ok(entries.any(|entry| {
+        entry.starts_with(&first) && entry.contains(&esp_id) && entry.contains(&loader)
+    }))
+}
+
 /// Tells the computer about the bootloader at `loader` on the EFI partition, and to start it first.
 fn firmware_entry(
     chroot: Chroot,
@@ -365,6 +366,9 @@ fn firmware_entry(
     startup: &Startup,
     loader: &str,
 ) -> Result<(), Failure> {
+    if starts_first(chroot, startup, loader)? {
+        return Ok(());
+    }
     let number = startup.esp_number.ok_or_else(|| {
         Failure::problem(
             "no_efi_partition",
@@ -447,6 +451,19 @@ fn keep_fallback_updated(chroot: Chroot, distro: DistroName) -> Result<(), Failu
     chroot.run("sh", ["-c", answer]).map(|_| ())
 }
 
+/// Removes the menu entries of kernels that aren't there anymore. Only the ones that this run wrote,
+/// because others belong to someone else.
+fn remove_old_entries(chroot: Chroot, kernels: &[String]) -> Result<(), Failure> {
+    for path in chroot.runner.files().keys() {
+        let file = path.strip_prefix("/boot/loader/entries/");
+        let kernel = file.and_then(|file| file.strip_suffix(".conf"));
+        if kernel.is_some_and(|kernel| !kernels.iter().any(|other| other == kernel)) {
+            chroot.run("rm", ["--force", "--", path])?;
+        }
+    }
+    Ok(())
+}
+
 /// Installs systemd-boot on Arch, whose `/boot` is a partition that systemd-boot reads, and writes a
 /// menu entry for each kernel there.
 fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
@@ -468,6 +485,7 @@ fn systemd_boot(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Resul
             entry,
         )?;
     }
+    remove_old_entries(chroot, &kernels)?;
     let mut settings = format!("default {default}.conf\n");
     if let Some(seconds) = timeout(resolved) {
         let _ = writeln!(settings, "timeout {seconds}");
@@ -484,7 +502,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::exec::testing::{Recorder, resolved};
+    use crate::exec::{
+        command::{Files, Written},
+        testing::{Recorder, resolved},
+        tracked::Tracked,
+    };
 
     fn start<'a>() -> Startup<'a> {
         Startup {
@@ -610,6 +632,29 @@ mod tests {
             runner
                 .find("/boot/loader/loader.conf")
                 .has_input("default linux.conf\n")
+        );
+    }
+
+    #[test]
+    fn the_entry_of_a_removed_kernel_goes_too() {
+        let runner = Recorder::default().answer("find /boot", "vmlinuz-linux-lts\n");
+        let written = ["linux", "linux-lts"]
+            .map(|kernel| format!("/boot/loader/entries/{kernel}.conf"))
+            .map(|path| (path, Written::default()));
+        let tracked = Tracked::new_system(&runner, Files::from(written));
+        let resolved = resolved(&json!({ "boot": { "loader": "systemd-boot" } }));
+        let startup = Startup {
+            esp: "/boot",
+            kernels: "/boot",
+            ..start()
+        };
+        install(Chroot { runner: &tracked }, &resolved, &startup).unwrap();
+        runner.find("rm --force -- /boot/loader/entries/linux.conf");
+        assert!(
+            !runner
+                .lines()
+                .concat()
+                .contains("rm --force -- /boot/loader/entries/linux-lts")
         );
     }
 

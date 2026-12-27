@@ -12,7 +12,7 @@ use crate::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::exec::Installed;
+use crate::exec::{Changed, Differences, Outcome, Status};
 
 // Writing to a string can't fail, so the results of `write!` are ignored below.
 
@@ -95,9 +95,15 @@ pub(super) fn interrupted(has_failed: bool, can_resume: bool, log: &str) -> Stri
     if !has_failed {
         return resume;
     }
+    // The log of an install is in memory, and the one of a change is on the disk.
+    let is_lost = if log.starts_with("/run/") {
+        " It's lost when this computer restarts."
+    } else {
+        ""
+    };
     format!(
         "{resume}\n\
-         The log is {log}. It's lost when this computer restarts.\n\
+         The log is {log}.{is_lost}\n\
          If this looks like a bug, create a report, which leaves out secrets and personal details. \
          Use \"--output\" to save it on another disk, such as a USB stick:\n  \
          tuxsculpt report --output <file>\n\
@@ -107,13 +113,114 @@ pub(super) fn interrupted(has_failed: bool, can_resume: bool, log: &str) -> Stri
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn installed(installed: &Installed) -> String {
+pub(super) fn outcome(outcome: &Outcome) -> String {
+    let installed = match outcome {
+        Outcome::Installed(installed) => installed,
+        Outcome::Changed(changed) if changed.did_change => {
+            return format!("Changed the system. {RESTART}\n{}", after(changed));
+        }
+        Outcome::Changed(_) => {
+            return "The system already is what the config asks for. Nothing was changed.\n"
+                .to_owned();
+        }
+    };
     match &installed.image {
         Some(path) => format!("Built the disk image {path}.\n"),
         None => {
             "Installed the system. Restart this computer to use it, and remove the installation \
                  medium.\n"
                 .to_owned()
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+const RESTART: &str = "Restart this computer to use everything that's new.";
+
+#[cfg(target_os = "linux")]
+pub(super) fn undone(changed: &Changed) -> String {
+    if !changed.did_change {
+        return "There was nothing to change back.\n".to_owned();
+    }
+    let kept = kept_files(changed);
+    format!("Went back to how the system was before. {RESTART}\n{kept}")
+}
+
+/// Says what to know after a change.
+#[cfg(target_os = "linux")]
+fn after(changed: &Changed) -> String {
+    let undo = changed
+        .change
+        .map_or_default(|number| format!("To go back, run \"sudo tuxsculpt undo {number}\".\n"));
+    undo + &kept_files(changed)
+}
+
+#[cfg(target_os = "linux")]
+fn kept_files(changed: &Changed) -> String {
+    if changed.kept.is_empty() {
+        return String::new();
+    }
+    let files = changed.kept.join("\n  ");
+    format!(
+        "These files aren't used anymore. They're still there because someone edited them:\n  {files}\n"
+    )
+}
+
+/// Writes a time the way this computer's clock shows it.
+#[cfg(target_os = "linux")]
+pub(super) fn time(time: jiff::Timestamp) -> String {
+    let time = time.to_zoned(jiff::tz::TimeZone::system());
+    time.strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn status(status: &Status) -> String {
+    let mut text = format!("Installed: {}\n", time(status.installed));
+    if let Some(changed) = status.changed {
+        let _ = writeln!(text, "Last change: {}", time(changed));
+    }
+    let numbers: Vec<_> = status.changes.iter().map(u32::to_string).collect();
+    let numbers = if numbers.is_empty() {
+        "none".to_owned()
+    } else {
+        numbers.join(", ")
+    };
+    let _ = writeln!(text, "Changes you can undo: {numbers}");
+    if let Some(number) = status.unfinished {
+        let _ = writeln!(
+            text,
+            "\nChange {number} didn't finish. Run \"tuxsculpt apply --resume\" to continue, or \"tuxsculpt undo\" to go back."
+        );
+    }
+    if status.drift.is_empty() {
+        text.push_str("\nNothing changed outside tuxsculpt.\n");
+        return text;
+    }
+    text.push_str("\nChanged outside tuxsculpt:\n");
+    differences(
+        &mut text,
+        "Packages",
+        &status.drift.packages,
+        ["installed", "removed"],
+    );
+    differences(
+        &mut text,
+        "Services",
+        &status.drift.services,
+        ["turned on", "turned off"],
+    );
+    if !status.drift.files.is_empty() {
+        let files = status.drift.files.join("\n    ");
+        let _ = writeln!(text, "  Files edited or removed:\n    {files}");
+    }
+    text
+}
+
+#[cfg(target_os = "linux")]
+fn differences(text: &mut String, kind: &str, found: &Differences, verbs: [&str; 2]) {
+    for (names, verb) in [&found.added, &found.removed].into_iter().zip(verbs) {
+        if !names.is_empty() {
+            let _ = writeln!(text, "  {kind} {verb}: {}", names.join(" "));
         }
     }
 }
@@ -153,7 +260,11 @@ pub(super) fn plan(plan: &Plan) -> String {
         }
         text.push('\n');
     }
-    text.push_str("Steps:\n");
+    if plan.steps.is_empty() {
+        text.push_str("The system already is what the config asks for.\n\n");
+    } else {
+        text.push_str("Steps:\n");
+    }
     for (index, step) in plan.steps.iter().enumerate() {
         let mark = if step.destroys_data {
             " (changes existing data)"
@@ -161,7 +272,9 @@ pub(super) fn plan(plan: &Plan) -> String {
             ""
         };
         let _ = writeln!(text, "{:>4}. {}{mark}", index + 1, step.description);
-        if let Action::InstallPackages { packages, .. } = &step.action {
+        if let Action::InstallPackages { packages, .. } | Action::RemovePackages { packages, .. } =
+            &step.action
+        {
             let _ = writeln!(text, "      {}", packages.join(" "));
         }
     }
@@ -398,6 +511,39 @@ mod tests {
         );
         let general = Diagnostic::general("x", "It's wrong.".to_owned());
         assert_eq!(problems(&[general]), "Error: It's wrong.\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_status_only_lists_what_differs() {
+        use crate::exec::Drift;
+
+        let mut found = Status {
+            version: "1.0.0".to_owned(),
+            installed: jiff::Timestamp::UNIX_EPOCH,
+            changed: None,
+            config: serde_json::from_str("{}").unwrap(),
+            changes: vec![1, 3],
+            unfinished: None,
+            drift: Drift::default(),
+        };
+        let text = status(&found);
+        assert!(text.contains("Changes you can undo: 1, 3\n"), "{text}");
+        assert!(
+            text.ends_with("Nothing changed outside tuxsculpt.\n"),
+            "{text}"
+        );
+        found.drift.packages.added.push("htop".to_owned());
+        found.drift.files.push("/etc/hostname".to_owned());
+        found.unfinished = Some(4);
+        let text = status(&found);
+        assert!(text.contains("Change 4 didn't finish."), "{text}");
+        assert!(text.contains("  Packages installed: htop\n"), "{text}");
+        assert!(text.contains("    /etc/hostname\n"), "{text}");
+        assert!(
+            !text.contains("Packages removed") && !text.contains("Services"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_with::skip_serializing_none;
 
@@ -118,7 +118,7 @@ pub enum CodeKind {
 
 /// Something to provide before a plan can be applied.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Need {
     /// What it is.
     pub kind: NeedKind,
@@ -131,7 +131,7 @@ pub struct Need {
 }
 
 /// A kind of [`Need`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NeedKind {
     /// Agreement to something risky.
@@ -507,7 +507,7 @@ fn named_secrets(value: &Value, path: &str, needs: &mut Vec<Need>) {
     }
 }
 
-fn confirmation(path: &str, reason: &str, flag: &str) -> Need {
+pub(super) fn confirmation(path: &str, reason: &str, flag: &str) -> Need {
     Need {
         kind: NeedKind::Confirmation,
         path: Some(path.to_owned()),

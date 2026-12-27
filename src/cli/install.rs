@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 
-use super::{ConfigArgs, INVALID, Reply, plan_config, text, with_note};
-use crate::diagnostic::Diagnostic;
+use super::{ConfigArgs, Reply, plan_config, planned, with_note};
+#[cfg(target_os = "linux")]
+use crate::exec::Format;
+use crate::{diagnostic::Diagnostic, plan::Mode};
 
 /// The user stopped it.
 #[cfg(target_os = "linux")]
@@ -28,10 +30,13 @@ pub(super) struct ApplyArgs {
     /// Change 1 value, as in "tuxsculpt plan".
     #[arg(long, value_name = "FIELD=VALUE", requires = "config")]
     set: Vec<String>,
+    /// Install a system, or change this one. Decided by the config when left out.
+    #[arg(long, value_enum)]
+    mode: Option<ModeArg>,
     /// Only show the plan. Changes nothing.
     #[arg(long, conflicts_with = "resume")]
     dry_run: bool,
-    /// Agree to install.
+    /// Agree to install, or to change the system.
     #[arg(long)]
     yes: bool,
     /// Agree to lose the data that the plan erases.
@@ -40,10 +45,16 @@ pub(super) struct ApplyArgs {
     /// Agree to run the scripts in the config.
     #[arg(long)]
     allow_scripts: bool,
+    /// Agree to change how the system starts, or something else that can break it.
+    #[arg(long)]
+    allow_risky_changes: bool,
+    /// Agree to replace files that were edited since tuxsculpt wrote them.
+    #[arg(long)]
+    overwrite_edited_files: bool,
     /// Stop if the plan isn't this one anymore.
     #[arg(long, value_name = "ID")]
     plan_id: Option<String>,
-    /// Continue an interrupted install.
+    /// Continue an interrupted install or change.
     #[arg(long)]
     resume: bool,
     /// A JSON file with the value of each secret, by name.
@@ -70,12 +81,40 @@ pub(super) struct PreflightArgs {
     auto_install_tools: bool,
 }
 
+/// Whether a config is for a new system or for this one.
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum LogFormat {
+pub(super) enum ModeArg {
+    /// Install a system.
+    Install,
+    /// Change the system you're using.
+    Manage,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(mode: ModeArg) -> Self {
+        match mode {
+            ModeArg::Install => Self::Install,
+            ModeArg::Manage => Self::Manage,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum LogFormat {
     /// For people.
     Text,
     /// One JSON object on each line.
     Json,
+}
+
+#[cfg(target_os = "linux")]
+impl From<LogFormat> for Format {
+    fn from(format: LogFormat) -> Self {
+        match format {
+            LogFormat::Text => Self::Text,
+            LogFormat::Json => Self::Json,
+        }
+    }
 }
 
 pub(super) fn apply(args: ApplyArgs, json: bool) -> Reply {
@@ -84,12 +123,9 @@ pub(super) fn apply(args: ApplyArgs, json: bool) -> Reply {
             config: args.config,
             set: args.set,
             hardware: None,
+            mode: args.mode,
         });
-        let reply = match result {
-            Ok(plan) => Reply::result(json, &plan, text::plan),
-            Err(problems) => Reply::failure(json, &problems, INVALID),
-        };
-        return with_note(reply, &note);
+        return with_note(planned(result, json), &note);
     }
     run(&args, json)
 }
@@ -105,7 +141,7 @@ pub(super) fn preflight(_args: &PreflightArgs, json: bool) -> Reply {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn unsupported_host(json: bool) -> Reply {
+pub(super) fn unsupported_host(json: bool) -> Reply {
     let problem = Diagnostic::general(
         "unsupported_host",
         "Systems can only be installed from Linux so far.".to_owned(),
@@ -117,7 +153,7 @@ fn unsupported_host(json: bool) -> Reply {
 #[cfg(target_os = "linux")]
 use linux::run;
 #[cfg(target_os = "linux")]
-pub(super) use linux::{from_wizard, preflight};
+pub(super) use linux::{agree_and_apply, exit_code, from_wizard, preflight, stopped};
 
 /// Returns the problem for a config the wizard couldn't save.
 pub(super) fn not_saved(error: &std::io::Error) -> Diagnostic {
@@ -135,20 +171,26 @@ mod linux {
 
     use serde_json::json;
 
-    use super::{
-        ApplyArgs, CANCELLED, INVALID, LOCKED, LogFormat, PreflightArgs, Reply, not_saved, text,
-    };
+    use super::{ApplyArgs, CANCELLED, LOCKED, PreflightArgs, Reply, not_saved};
     use crate::{
-        cli::{FAILED, NEEDS_CONFIRMATION, NOT_READY, inputs::SystemInputs, to_json},
+        cli::{
+            FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, inputs::SystemInputs, text, to_json,
+        },
         config::{Config, layers, text::SecretRef},
         diagnostic::Diagnostic,
         exec::{self, Format, Reason, Request, Secrets, Stop},
-        plan::{CodeKind, NeedKind, Plan},
+        plan::{CodeKind, Mode, NeedKind, Plan},
         wizard::Draft,
     };
 
     /// The flags the wizard can ask for.
-    const FLAGS: [&str; 3] = ["--yes", "--i-understand-data-risk", "--allow-scripts"];
+    const FLAGS: [&str; 5] = [
+        "--yes",
+        "--i-understand-data-risk",
+        "--allow-scripts",
+        "--allow-risky-changes",
+        "--overwrite-edited-files",
+    ];
 
     /// Installs the config in `args`, or continues an install.
     pub(super) fn run(args: &ApplyArgs, json: bool) -> Reply {
@@ -164,9 +206,12 @@ mod linux {
             (args.yes, "--yes"),
             (args.i_understand_data_risk, "--i-understand-data-risk"),
             (args.allow_scripts, "--allow-scripts"),
+            (args.allow_risky_changes, "--allow-risky-changes"),
+            (args.overwrite_edited_files, "--overwrite-edited-files"),
         ];
         let result = exec::apply(&Request {
             config: config.as_ref(),
+            mode: args.mode.map(Mode::from),
             resume: args.resume,
             plan_id: args.plan_id.as_deref(),
             agreed: agreed
@@ -175,13 +220,10 @@ mod linux {
                 .collect(),
             secrets: &secrets,
             install_tools: args.auto_install_tools,
-            format: match args.log_format {
-                LogFormat::Text => Format::Text,
-                LogFormat::Json => Format::Json,
-            },
+            format: args.log_format.into(),
         });
         match result {
-            Ok(installed) => Reply::result(json, &installed, text::installed),
+            Ok(outcome) => Reply::result(json, &outcome, text::outcome),
             Err(stop) => stopped(&stop, json),
         }
     }
@@ -201,24 +243,35 @@ mod linux {
             Ok(config) => config,
             Err(problem) => return Reply::failure(false, &[problem], INVALID),
         };
+        // Printed at once, because the questions below are about it.
+        println!("The config is in {file}.");
+        let other_way = format!("Install with \"tuxsculpt apply -c {file}\".");
+        agree_and_apply(&plan, config.as_ref(), other_way)
+    }
+
+    /// Asks for each consent and secret the plan needs, then does what "apply" does. `other_way`
+    /// says how to do it when the questions can't be answered.
+    pub(in crate::cli) fn agree_and_apply(
+        plan: &Plan,
+        config: Option<&Config>,
+        other_way: String,
+    ) -> Reply {
         let mut secrets = match Secrets::load(None) {
             Ok(secrets) => secrets,
             Err(problem) => return Reply::failure(false, &[*problem], INVALID),
         };
-        // Printed at once, because the questions below are about it.
-        println!("The config is in {file}.");
-        let agreed = match consent(&plan, &mut secrets, ask, ask_secret) {
+        let agreed = match consent(plan, &mut secrets, ask, ask_secret) {
             Ok(Some(agreed)) => agreed,
-            Ok(None) => return Reply::success("Nothing was installed.\n".to_owned()),
+            Ok(None) => return Reply::success("Nothing was changed.\n".to_owned()),
             Err(error) => {
                 let message = format!("Couldn't read your answer: {error}.");
-                let problem = Diagnostic::general("terminal", message)
-                    .fix(format!("Install with \"tuxsculpt apply -c {file}\"."));
+                let problem = Diagnostic::general("terminal", message).fix(other_way);
                 return Reply::failure(false, &[problem], FAILED);
             }
         };
         let result = exec::apply(&Request {
-            config: config.as_ref(),
+            config,
+            mode: Some(plan.mode),
             resume: false,
             plan_id: Some(&plan.plan_id),
             agreed,
@@ -227,7 +280,7 @@ mod linux {
             format: Format::Text,
         });
         match result {
-            Ok(installed) => Reply::result(false, &installed, text::installed),
+            Ok(outcome) => Reply::result(false, &outcome, text::outcome),
             Err(stop) => stopped(&stop, false),
         }
     }
@@ -280,7 +333,11 @@ mod linux {
             }
         }
         // "apply" requires it besides what the plan needs.
-        if ask("\nType yes to install: ")? != "yes" {
+        let question = match plan.mode {
+            Mode::Install => "\nType yes to install: ",
+            Mode::Manage => "\nType yes to change the system: ",
+        };
+        if ask(question)? != "yes" {
             return Ok(None);
         }
         agreed.push("--yes");
@@ -354,15 +411,20 @@ mod linux {
         layers::load(config, set, &SystemInputs).map(Some)
     }
 
-    fn stopped(stop: &Stop, json: bool) -> Reply {
-        let code = match stop.reason {
+    pub(in crate::cli) fn exit_code(reason: Reason) -> u8 {
+        match reason {
             Reason::InvalidConfig => INVALID,
             Reason::NotReady => NOT_READY,
             Reason::Failed => FAILED,
             Reason::NeedsConfirmation => NEEDS_CONFIRMATION,
             Reason::Cancelled => CANCELLED,
             Reason::Locked => LOCKED,
-        };
+        }
+    }
+
+    /// Explains why an install or a change stopped, or why it didn't start.
+    pub(in crate::cli) fn stopped(stop: &Stop, json: bool) -> Reply {
+        let code = exit_code(stop.reason);
         let Some(log) = &stop.log else {
             return Reply::failure(json, &stop.problems, code);
         };

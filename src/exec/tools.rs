@@ -38,14 +38,16 @@ const fn tool(program: &'static str, [arch, debian, fedora, alpine]: [&'static s
     }
 }
 
+const SFDISK: Tool = tool("sfdisk", ["util-linux", "fdisk", "util-linux", "sfdisk"]);
+const BLKID: Tool = tool("blkid", ["util-linux", "util-linux", "util-linux", "blkid"]);
 const ALWAYS: [Tool; 9] = [
     // Every command starts through it.
     tool(
         "setsid",
         ["util-linux", "util-linux", "util-linux", "util-linux-misc"],
     ),
-    tool("sfdisk", ["util-linux", "fdisk", "util-linux", "sfdisk"]),
-    tool("blkid", ["util-linux", "util-linux", "util-linux", "blkid"]),
+    SFDISK,
+    BLKID,
     tool("mount", ["util-linux", "mount", "util-linux", "mount"]),
     tool("umount", ["util-linux", "mount", "util-linux", "umount"]),
     tool("udevadm", ["systemd", "udev", "systemd-udev", "eudev"]),
@@ -164,6 +166,23 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
     tools
 }
 
+/// Returns the programs that a change with `plan` runs and that aren't in any folder of `path`. The
+/// system already has everything else.
+pub(super) fn missing_for_change(resolved: &Resolved, plan: &Plan, path: &OsStr) -> Vec<Tool> {
+    let mut tools = Vec::new();
+    if adds_repo_with_own_key(resolved, plan) {
+        tools.extend(KEYS);
+    }
+    for step in &plan.steps {
+        match step.action {
+            Action::InstallRelease { .. } => tools.push(CURL),
+            Action::InstallBootloader { .. } => tools.extend([SFDISK, BLKID]),
+            _ => {}
+        }
+    }
+    not_in(tools, path)
+}
+
 /// Returns whether a step adds a repo that's signed with its own key instead of the distro's.
 fn adds_repo_with_own_key(resolved: &Resolved, plan: &Plan) -> bool {
     plan.steps.iter().any(|step| {
@@ -179,16 +198,18 @@ fn adds_repo_with_own_key(resolved: &Resolved, plan: &Plan) -> bool {
 
 /// Returns the required programs that aren't in any folder of `path`.
 pub(super) fn missing(resolved: &Resolved, plan: &Plan, path: &OsStr) -> Vec<Tool> {
+    not_in(required(resolved, plan), path)
+}
+
+/// Returns the ones of `tools` that aren't in any folder of `path`.
+fn not_in(tools: Vec<Tool>, path: &OsStr) -> Vec<Tool> {
     let folders: Vec<_> = env::split_paths(path).collect();
     let is_missing = |tool: &Tool| {
         !folders
             .iter()
             .any(|folder| folder.join(tool.program.as_ref()).is_file())
     };
-    required(resolved, plan)
-        .into_iter()
-        .filter(is_missing)
-        .collect()
+    tools.into_iter().filter(is_missing).collect()
 }
 
 /// The package manager of the system `tuxsculpt` runs on.

@@ -1,7 +1,7 @@
 //! Checks that everything in the catalog still exists where it's installed from. Distros rename
 //! and drop packages, vendors change their keys, and projects move.
 
-mod listing;
+pub(crate) mod listing;
 mod web;
 
 use std::{

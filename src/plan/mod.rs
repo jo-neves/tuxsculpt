@@ -2,13 +2,14 @@
 //! root access.
 
 mod action;
+mod change;
 mod layout;
 mod packages;
 mod review;
 mod steps;
 
 use jiff::civil::Date;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -18,13 +19,27 @@ use crate::{
 };
 
 pub use self::action::{Action, Manager, PartitionChange, PasswordSource, Phase, PlannedPartition};
+pub use self::change::{Applied, Change, Recorded, change, restore, undo};
 pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };
+pub(crate) use change::{changed_options, is_fixed, takes_snapshots};
 
-/// Everything an install would do.
+/// What a plan is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Installing a system.
+    Install,
+    /// Changing the system that's running.
+    Manage,
+}
+
+/// Everything an install or a change would do.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Plan {
+    /// Whether it installs a system or changes this one.
+    pub mode: Mode,
     /// Identifies exactly this plan. It changes when the config, the catalog, the disks or the
     /// steps do.
     pub plan_id: String,
@@ -34,7 +49,7 @@ pub struct Plan {
     pub erases_data: bool,
     /// The disks it changes, with what's on them now. Empty when they aren't in this computer.
     pub disks: Vec<AffectedDisk>,
-    /// What to do, in order.
+    /// What to do, in order. Empty when a system already is what the config asks for.
     pub steps: Vec<Step>,
     /// Code from outside the distro that it runs or installs.
     pub runs_code: Vec<RunsCode>,
@@ -45,7 +60,7 @@ pub struct Plan {
 }
 
 /// One thing to do.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     /// A stable name, such as `disk.partition`.
     pub id: String,
@@ -88,6 +103,7 @@ pub fn plan(
         "Planned the install"
     );
     Ok(Plan {
+        mode: Mode::Install,
         plan_id,
         catalog_version: CATALOG_VERSION,
         erases_data,

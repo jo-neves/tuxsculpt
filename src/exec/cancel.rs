@@ -25,11 +25,17 @@ pub(super) struct Cancel {
 }
 
 impl Cancel {
-    /// Starts listening for signals.
+    /// Returns one that already listens for signals.
     pub(super) fn on_signals() -> io::Result<Self> {
         let cancel = Self::default();
+        cancel.listen()?;
+        Ok(cancel)
+    }
+
+    /// Starts listening for signals.
+    pub(super) fn listen(&self) -> io::Result<()> {
         let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
-        let listener = cancel.clone();
+        let listener = self.clone();
         thread::spawn(move || {
             for _ in signals.forever() {
                 listener.request();
@@ -38,7 +44,7 @@ impl Cancel {
                 }
             }
         });
-        Ok(cancel)
+        Ok(())
     }
 
     pub(super) fn request(&self) {

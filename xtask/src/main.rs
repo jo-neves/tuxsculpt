@@ -5,6 +5,7 @@ mod distros;
 mod drift;
 mod dual_boot;
 mod e2e;
+mod manage;
 mod vm;
 
 use std::{path::Path, process::ExitCode};
@@ -21,6 +22,8 @@ const USAGE: &str = "Usage:
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
   cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine
   cargo xtask dual-boot <iso> <windows-iso> [name...]  The same next to Windows
+  cargo xtask manage <iso> [name...]    Install, change the desktop and apps, and undo it
+  cargo xtask manage --check [name...]  Only change and undo what the last run installed
   cargo xtask drift [name...] Check that what the catalog installs still exists, with Docker or Podman
   cargo xtask drift --list    List the names, as JSON";
 
@@ -39,6 +42,8 @@ fn main() -> ExitCode {
         ["dual-boot", iso, windows, names @ ..] => {
             dual_boot::run(Path::new(iso), Path::new(windows), names)
         }
+        ["manage", "--check", names @ ..] => manage::check(names),
+        ["manage", iso, names @ ..] => manage::run(Path::new(iso), names),
         ["drift", "--list"] => Ok(drift::list()),
         ["drift", names @ ..] => drift::run(names),
         _ => Err(USAGE.to_owned()),

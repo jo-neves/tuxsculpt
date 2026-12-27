@@ -13,13 +13,15 @@ use super::{
     cancel::Cancel,
     command::{Cmd, Runner, System},
     journal::Journal,
-    preflight,
+    needs_root, preflight,
 };
 use crate::record::{crash, log, report::Records};
 
 /// Where an installed system is mounted to read its logs.
 const MOUNT: &str = "/run/tuxsculpt/report";
 const VOLUME: &str = "tuxsculpt-report";
+/// The folder with a folder for each change.
+pub(super) const CHANGES: &str = "var/lib/tuxsculpt/changes";
 
 fn read_records(folder: &Path) -> Records {
     let log = read_file(&folder.join(log::FILE_NAME))
@@ -78,23 +80,41 @@ fn last_crash(folder: &Path) -> Option<String> {
 
 /// Returns what the last install on this computer left, or else the one that installed it.
 pub(crate) fn from_this_computer() -> Records {
-    let folders = [FOLDER, INSTALLED_FOLDER].map(Path::new);
-    if !preflight::is_root() && folders.iter().any(|folder| folder.exists()) {
+    let has_records = [FOLDER, INSTALLED_FOLDER]
+        .iter()
+        .any(|folder| Path::new(folder).exists());
+    if !preflight::is_root() && has_records {
         return Records::missing("Run this command with sudo to include it.");
     }
-    let used = folders
-        .iter()
-        .find(|folder| folder.join(log::FILE_NAME).exists());
+    records_of(Path::new("/"))
+}
+
+/// Returns what the last install or change left in `root`. `from_this_computer` explains more.
+fn records_of(root: &Path) -> Records {
+    let folders =
+        [FOLDER, INSTALLED_FOLDER].map(|folder| root.join(folder.trim_start_matches('/')));
+    let changes = fs::read_dir(root.join(CHANGES))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let changes = changes.map(|change| change.path());
+    let written = |folder: &PathBuf| fs::metadata(folder.join(log::FILE_NAME))?.modified();
+    // The log on the installed system is a copy, which got its last lines at the same time.
+    let logged = folders.into_iter().rev().chain(changes);
+    let logged = logged.filter_map(|folder| Some((written(&folder).ok()?, folder)));
+    let used = logged.max_by_key(|(time, _)| *time);
     used.map_or_else(
         || Records::missing("Nothing was installed from this computer since it started."),
-        |folder| read_records(folder),
+        |(_, folder)| read_records(&folder),
     )
 }
 
 /// Returns what's on a disk with an installed system. Changes nothing on it.
 pub(crate) fn from_disk(disk: &str, passphrase: Option<&str>) -> Result<Records, Failure> {
     if !preflight::is_root() {
-        return Err(Failure::Problem(Box::new(preflight::needs_root())));
+        return Err(Failure::Problem(Box::new(needs_root(
+            "Reading the logs of another system needs root access.",
+        ))));
     }
     let system = System {
         cancel: Cancel::default(),
@@ -365,5 +385,22 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path().join("tuxsculpt/tuxsculpt.log"), &link)
             .unwrap();
         assert!(read_file(&link).is_err());
+    }
+
+    #[test]
+    fn the_newest_change_comes_before_the_install() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |folder: &str, text: &str, minute: u64| {
+            let folder = root.path().join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(log::FILE_NAME);
+            fs::write(&path, text).unwrap();
+            let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_mins(minute);
+            fs::File::open(path).unwrap().set_modified(time).unwrap();
+        };
+        write(INSTALLED_FOLDER.trim_start_matches('/'), "install", 1);
+        write(&format!("{CHANGES}/9"), "change 9", 2);
+        write(&format!("{CHANGES}/10"), "change 10", 3);
+        assert_eq!(records_of(root.path()).log.unwrap(), "change 10");
     }
 }

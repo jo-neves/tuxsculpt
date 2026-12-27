@@ -1,0 +1,509 @@
+//! Changing an installed system: only the difference to what was applied last is planned.
+
+mod common;
+
+use std::{collections::BTreeMap, fmt::Write as _};
+
+use common::{computer, config};
+use jiff::civil::{Date, date};
+use serde_json::{Value, json};
+use tuxsculpt::{
+    config::Config,
+    detect::Hardware,
+    diagnostic::Diagnostic,
+    plan::{Applied, Change, Mode, Plan, Recorded, change, plan, restore, undo},
+    resolve::resolve,
+};
+
+const TODAY: Date = date(2026, 12, 27);
+
+/// The computer while it runs the installed system, so its disk is in use.
+fn running() -> Hardware {
+    let mut hardware = computer(&[]);
+    hardware.disks[0].partitions = serde_json::from_value(json!([
+        { "path": "/dev/nvme0n1p1", "ids": [], "size_bytes": 1 << 30, "mounted": true },
+    ]))
+    .unwrap();
+    hardware
+}
+
+fn installed_with(config: &Config) -> Applied {
+    let hardware = computer(&[]);
+    let plan = plan(config, Some(&hardware), TODAY).unwrap_or_else(|found| panic!("{found:#?}"));
+    let resolved = resolve(config, Some(&hardware)).unwrap();
+    Applied::new(&plan, &resolved.config)
+}
+
+fn installed(distro: &str, changes: &Value) -> Applied {
+    installed_with(&config(distro, changes))
+}
+
+fn change_to(from: &Applied, to: &Config) -> Result<Change, Vec<Diagnostic>> {
+    change(from, to, Some(&running()), &BTreeMap::new(), TODAY)
+}
+
+#[track_caller]
+fn changed(distro: &str, before: &Value, after: &Value) -> Plan {
+    let to = config(distro, after);
+    let change = change_to(&installed(distro, before), &to);
+    change.unwrap_or_else(|found| panic!("{found:#?}")).plan
+}
+
+fn ids(plan: &Plan) -> Vec<&str> {
+    plan.steps.iter().map(|step| step.id.as_str()).collect()
+}
+
+/// Writes a plan as 1 line per step, with the names each step is about.
+fn steps(plan: &Plan) -> String {
+    plan.steps.iter().fold(String::new(), |mut text, step| {
+        let action = serde_json::to_value(&step.action).unwrap();
+        let names = action.get("packages").or_else(|| action.get("services"));
+        let names = names.and_then(Value::as_array).map_or_default(|names| {
+            let names: Vec<_> = names.iter().filter_map(Value::as_str).collect();
+            format!(" [{}]", names.join(" "))
+        });
+        writeln!(text, "{}: {}{names}", step.id, step.description).unwrap();
+        text
+    })
+}
+
+#[track_caller]
+fn position(plan: &Plan, id: &str) -> usize {
+    let ids = ids(plan);
+    let found = ids.iter().position(|step| *step == id);
+    found.unwrap_or_else(|| panic!("no step {id} in {ids:#?}"))
+}
+
+#[test]
+fn the_same_config_changes_nothing() {
+    for distro in ["arch", "debian", "ubuntu", "fedora", "alpine"] {
+        let setup = json!({
+            "desktop": { "environments": ["kde"] },
+            "apps": { "catalog": ["firefox"] },
+            "themes": { "theme": "nord" },
+        });
+        let plan = changed(distro, &setup, &setup);
+        assert_eq!(ids(&plan), [""; 0], "{distro}");
+        assert_eq!(plan.mode, Mode::Manage);
+        assert!(!plan.erases_data && plan.disks.is_empty() && plan.needs.is_empty());
+    }
+}
+
+#[test]
+fn a_new_app_is_all_that_is_installed() {
+    let plan = changed(
+        "arch",
+        &json!({ "apps": { "catalog": ["firefox"] } }),
+        &json!({ "apps": { "catalog": ["firefox", "vlc"] } }),
+    );
+    insta::assert_snapshot!(steps(&plan));
+}
+
+#[test]
+fn another_desktop_replaces_the_old_one() {
+    let desktop = |name: &str| json!({ "desktop": { "environments": [name] }, "themes": { "theme": "nord" } });
+    let plan = changed("arch", &desktop("kde"), &desktop("gnome"));
+    insta::assert_snapshot!(steps(&plan));
+}
+
+/// Its own package goes too, and nothing else can remove apps from Flathub.
+#[test]
+fn the_last_flatpak_app_goes_before_flatpak() {
+    let setup = |app: &str| json!({ "apps": { "catalog": [app] } });
+    let plan = changed("arch", &setup("onlyoffice"), &setup("vlc"));
+    assert!(steps(&plan).contains("[flatpak]"), "{}", steps(&plan));
+    assert!(position(&plan, "packages.remove.flatpak") < position(&plan, "packages.remove"));
+}
+
+#[test]
+fn a_new_kernel_can_start_before_the_old_one_is_removed() {
+    let kernel = |variant: &str| json!({ "kernel": { "variant": variant } });
+    let plan = changed("arch", &kernel("default"), &kernel("lts"));
+    let order = [
+        "system.packages",
+        "boot.install",
+        "system.remove",
+        "boot.refresh",
+    ];
+    let positions = order.map(|id| position(&plan, id));
+    assert!(positions.is_sorted(), "{:#?}", ids(&plan));
+    let text = steps(&plan);
+    assert!(
+        text.contains("[linux]") && text.contains("linux-lts"),
+        "{text}"
+    );
+}
+
+#[test]
+fn what_needs_a_reinstall_is_refused() {
+    let from = installed("arch", &json!({}));
+    for (changes, path) in [
+        (
+            json!({ "disk": { "filesystem": "btrfs" } }),
+            "disk.filesystem",
+        ),
+        (
+            json!({ "encryption": { "luks": true, "passphrase": { "secret": "x" } } }),
+            "encryption.luks",
+        ),
+        (
+            json!({ "disk": { "swap": { "type": "zram" } } }),
+            "disk.swap.type",
+        ),
+        (json!({ "boot": { "firmware": "bios" } }), "boot.firmware"),
+    ] {
+        let found = change_to(&from, &config("arch", &changes)).unwrap_err();
+        let problem = found
+            .iter()
+            .find(|problem| problem.path.as_deref() == Some(path));
+        let problem = problem.unwrap_or_else(|| panic!("no {path} in {found:#?}"));
+        assert_eq!(problem.code, "fixed_after_install");
+    }
+    let found = change_to(&from, &config("debian", &json!({}))).unwrap_err();
+    assert_eq!(found[0].path.as_deref(), Some("distro.name"));
+}
+
+#[test]
+fn a_config_can_leave_out_what_cannot_change() {
+    let setup = json!({ "disk": { "filesystem": "btrfs" }, "apps": { "catalog": ["firefox"] } });
+    let from = installed("arch", &setup);
+    let users = json!([{ "name": "me", "admin": true, "password": { "secret": "me" } }]);
+    let to = json!({ "apps": { "catalog": ["firefox"] }, "users": { "accounts": users } });
+    let to: Config = serde_json::from_value(to).unwrap();
+    let plan = change_to(&from, &to).unwrap().plan;
+    assert_eq!(ids(&plan), [""; 0]);
+}
+
+#[test]
+fn risky_changes_need_their_own_agreement() {
+    let flags = |plan: &Plan| -> Vec<String> {
+        plan.needs
+            .iter()
+            .filter_map(|need| need.provide_with.clone())
+            .collect()
+    };
+    let loader = |name: &str| json!({ "boot": { "loader": name } });
+    let risky = changed("arch", &loader("systemd-boot"), &loader("limine"));
+    assert_eq!(flags(&risky), ["--allow-risky-changes"]);
+    let safe = changed(
+        "arch",
+        &json!({}),
+        &json!({ "apps": { "catalog": ["vlc"] } }),
+    );
+    assert_eq!(flags(&safe), [""; 0]);
+}
+
+#[test]
+fn another_bootloader_needs_the_partitions_it_starts_from() {
+    let loader = |name: &str| config("arch", &json!({ "boot": { "loader": name } }));
+    let found = change_to(&installed_with(&loader("grub")), &loader("systemd-boot")).unwrap_err();
+    assert_eq!(found[0].path.as_deref(), Some("boot.loader"));
+}
+
+#[test]
+fn only_new_users_need_a_password() {
+    let accounts = |names: &[&str]| {
+        let accounts: Vec<_> = names
+            .iter()
+            .map(|name| json!({ "name": name, "admin": true, "password": { "secret": name } }))
+            .collect();
+        json!({ "users": { "accounts": accounts } })
+    };
+    let added = changed("arch", &accounts(&["me"]), &accounts(&["me", "ana"]));
+    let secrets: Vec<_> = added
+        .needs
+        .iter()
+        .filter_map(|need| need.provide_with.as_deref())
+        .collect();
+    assert_eq!(secrets, ["tuxsculpt_ana"]);
+    assert!(!ids(&added).contains(&"users.me"));
+
+    let removed = changed("arch", &accounts(&["me", "ana"]), &accounts(&["me"]));
+    assert_eq!(removed.warnings[0].code, "user_kept");
+    assert_eq!(ids(&removed), ["state.write"]);
+}
+
+#[test]
+fn a_new_password_hash_is_noticed_without_saving_the_old_one() {
+    let with = |hash: &str| {
+        let accounts = json!([{ "name": "me", "password_hash": hash }]);
+        config("arch", &json!({ "users": { "accounts": accounts } }))
+    };
+    let old = "$6$abcdefgh$0123456789012345678901234567890";
+    let from = installed_with(&with(old));
+    assert!(!serde_json::to_string(&from).unwrap().contains(old));
+    assert_eq!(ids(&change_to(&from, &with(old)).unwrap().plan), [""; 0]);
+    let new = with("$6$abcdefgh$9999999999012345678901234567890");
+    assert!(ids(&change_to(&from, &new).unwrap().plan).contains(&"users.me"));
+}
+
+#[test]
+fn services_follow_the_config() {
+    let plan = changed(
+        "arch",
+        &json!({ "security": { "ssh": { "enable": true } }, "services": { "enable": ["fstrim.timer"] } }),
+        &json!({ "services": { "disable": ["systemd-homed"] } }),
+    );
+    let text = steps(&plan);
+    assert!(
+        text.contains("services.stop: Turn off 2 services: sshd, fstrim.timer"),
+        "{text}"
+    );
+    assert!(
+        text.contains("services.disable: Turn off 1 service: systemd-homed"),
+        "{text}"
+    );
+    let order = ["services.stop", "packages.remove", "services.disable"];
+    assert!(order.map(|id| position(&plan, id)).is_sorted());
+}
+
+#[test]
+fn scripts_run_only_once() {
+    let scripts = |paths: &[&str]| json!({ "post_install": { "scripts": paths } });
+    let plan = changed("arch", &scripts(&["/a"]), &scripts(&["/b", "/a"]));
+    let run: Vec<_> = plan
+        .steps
+        .iter()
+        .filter(|step| step.description.starts_with("Run "))
+        .collect();
+    assert_eq!(run.len(), 1);
+    assert_eq!(run[0].description, "Run /b as root");
+    assert_eq!(
+        plan.needs[0].provide_with.as_deref(),
+        Some("--allow-scripts")
+    );
+    let again = changed(
+        "arch",
+        &scripts(&["/a"]),
+        &json!({ "apps": { "catalog": ["vlc"] }, "post_install": { "scripts": ["/a"] } }),
+    );
+    assert!(again.needs.is_empty() && again.runs_code.is_empty());
+}
+
+#[test]
+fn settings_that_are_left_out_are_removed() {
+    let rendering = json!({ "fonts": { "rendering": { "hinting": "slight" } } });
+    let file = json!({ "post_install": { "files": [
+        { "source": "/tmp/a", "destination": "/etc/a" },
+    ] } });
+    for before in [rendering, file] {
+        let plan = changed("arch", &before, &json!({}));
+        let expected = ["preflight.check", "settings.remove", "state.write"];
+        assert_eq!(ids(&plan), expected, "{before}");
+    }
+}
+
+#[test]
+fn edited_files_are_only_replaced_with_agreement() {
+    let theme = |name: &str| {
+        config(
+            "arch",
+            &json!({ "desktop": { "environments": ["sway"] }, "themes": { "theme": name } }),
+        )
+    };
+    let from = installed_with(&theme("nord"));
+    let edited = BTreeMap::from([
+        (
+            "/home/me/.config/gtk-4.0/gtk.css".to_owned(),
+            vec!["configure.themes".to_owned()],
+        ),
+        (
+            "/etc/locale.gen".to_owned(),
+            vec!["configure.locale".to_owned()],
+        ),
+    ]);
+    let plan = change(&from, &theme("dracula"), Some(&running()), &edited, TODAY)
+        .unwrap()
+        .plan;
+    let need = &plan.needs[0];
+    assert_eq!(
+        need.provide_with.as_deref(),
+        Some("--overwrite-edited-files")
+    );
+    assert!(
+        need.reason.contains("gtk.css") && !need.reason.contains("locale.gen"),
+        "{}",
+        need.reason
+    );
+}
+
+#[test]
+fn a_snapshot_comes_first_where_they_were_set_up() {
+    let setup = |app: &str| {
+        json!({
+            "disk": { "filesystem": "btrfs" }, "snapshots": { "tool": "snapper" }, "apps": { "catalog": [app] },
+        })
+    };
+    let plan = changed("arch", &setup("firefox"), &setup("vlc"));
+    assert_eq!(
+        ids(&plan)[..3],
+        ["preflight.check", "change.snapshot", "change.back_up"]
+    );
+    let first = changed(
+        "arch",
+        &json!({ "disk": { "filesystem": "btrfs" } }),
+        &setup("vlc"),
+    );
+    assert!(!ids(&first).contains(&"change.snapshot"));
+}
+
+#[test]
+fn undoing_goes_back_without_running_anything_again() {
+    let before =
+        json!({ "apps": { "catalog": ["firefox"] }, "post_install": { "scripts": ["/a"] } });
+    let after = json!({ "apps": { "catalog": ["vlc"] }, "users": { "accounts": [{ "name": "me", "password": { "secret": "me" } }] } });
+    let (before, after) = (installed("arch", &before), installed("arch", &after));
+    let recorded = Recorded {
+        files: vec!["/etc/locale.gen".to_owned()],
+        services: Vec::new(),
+    };
+    let plan = undo(
+        &after,
+        &before,
+        Some(&running()),
+        &recorded,
+        &BTreeMap::new(),
+        TODAY,
+    );
+    let plan = plan.unwrap_or_else(|found| panic!("{found:#?}")).plan;
+    insta::assert_snapshot!(steps(&plan));
+    assert!(plan.needs.is_empty(), "{:#?}", plan.needs);
+}
+
+#[test]
+fn a_snapshot_replaces_every_other_step() {
+    let setup = |app: &str| {
+        json!({
+            "disk": { "filesystem": "btrfs" }, "snapshots": { "tool": "snapper" }, "apps": { "catalog": [app] },
+        })
+    };
+    let (before, after) = (
+        installed("arch", &setup("firefox")),
+        installed("arch", &setup("vlc")),
+    );
+    let recorded = Recorded {
+        files: vec!["/etc/a".to_owned()],
+        services: Vec::new(),
+    };
+    let edited = BTreeMap::from([("/etc/a".to_owned(), vec!["configure.locale".to_owned()])]);
+    let change = restore(
+        &after,
+        &before,
+        3,
+        Some(&running()),
+        &recorded,
+        &edited,
+        TODAY,
+    )
+    .unwrap();
+    let expected = [
+        "preflight.check",
+        "change.snapshot",
+        "change.back_up",
+        "snapshot.restore",
+        "state.write",
+    ];
+    assert_eq!(ids(&change.plan), expected);
+    assert_eq!(change.applied.steps, before.steps);
+    assert_eq!(
+        change.plan.needs[0].provide_with.as_deref(),
+        Some("--overwrite-edited-files")
+    );
+}
+
+#[test]
+fn going_back_says_what_stays_different() {
+    let setup = |app: &str| {
+        json!({
+            "disk": { "filesystem": "btrfs" }, "snapshots": { "tool": "snapper" }, "apps": { "catalog": [app] },
+        })
+    };
+    let (before, after) = (
+        installed("arch", &setup("firefox")),
+        installed("arch", &setup("vlc")),
+    );
+    let (recorded, edited) = (Recorded::default(), BTreeMap::new());
+    let codes = |change: Change| -> Vec<_> {
+        change
+            .plan
+            .warnings
+            .into_iter()
+            .map(|found| found.code)
+            .collect()
+    };
+    let without = undo(&after, &before, Some(&running()), &recorded, &edited, TODAY).unwrap();
+    assert!(codes(without).contains(&"undo_without_snapshot"));
+    let with = restore(
+        &after,
+        &before,
+        1,
+        Some(&running()),
+        &recorded,
+        &edited,
+        TODAY,
+    )
+    .unwrap();
+    let with = codes(with);
+    assert!(with.contains(&"undo_from_snapshot") && !with.contains(&"undo_without_snapshot"));
+
+    // Settings come back exactly, so there's nothing to say.
+    let hostname = json!({ "network": { "hostname": "new" } });
+    let (before, after) = (installed("arch", &json!({})), installed("arch", &hostname));
+    let settings = undo(&after, &before, Some(&running()), &recorded, &edited, TODAY).unwrap();
+    assert!(!codes(settings).contains(&"undo_without_snapshot"));
+}
+
+#[test]
+fn undoing_turns_on_what_was_turned_off() {
+    let before = installed("arch", &json!({}));
+    let after = installed(
+        "arch",
+        &json!({ "services": { "disable": ["systemd-homed", "cups"] } }),
+    );
+    let recorded = Recorded {
+        files: Vec::new(),
+        services: vec!["systemd-homed".to_owned()],
+    };
+    let plan = undo(
+        &after,
+        &before,
+        Some(&running()),
+        &recorded,
+        &BTreeMap::new(),
+        TODAY,
+    )
+    .unwrap()
+    .plan;
+    assert!(
+        steps(&plan).contains("Turn on 1 service: systemd-homed"),
+        "{}",
+        steps(&plan)
+    );
+}
+
+#[test]
+fn a_disk_with_another_name_is_not_guessed() {
+    let from = installed("arch", &json!({}));
+    let mut hardware = running();
+    hardware.disks[0].ids.clear();
+    let to = config("arch", &json!({ "apps": { "catalog": ["vlc"] } }));
+    let found = change(&from, &to, Some(&hardware), &BTreeMap::new(), TODAY).unwrap_err();
+    assert_eq!(
+        (found[0].code, found[0].path.as_deref()),
+        ("disk_not_found", Some("disk.target"))
+    );
+}
+
+#[test]
+fn a_changed_plan_gets_another_id() {
+    let app = |name: &str| json!({ "apps": { "catalog": [name] } });
+    let one = changed("arch", &json!({}), &app("vlc"));
+    assert_eq!(
+        one.plan_id,
+        changed("arch", &json!({}), &app("vlc")).plan_id
+    );
+    assert_ne!(
+        one.plan_id,
+        changed("arch", &app("firefox"), &app("vlc")).plan_id
+    );
+}

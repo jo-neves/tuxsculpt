@@ -1,0 +1,13 @@
+---
+source: tests/change.rs
+expression: steps(&plan)
+---
+preflight.check: Check the computer
+services.stop: Turn off 1 service: sddm [sddm]
+packages.remove: Remove 3 packages [konsole plasma-meta sddm]
+desktop.packages: Install 2 packages [gdm gnome]
+configure.desktop: Set up the desktop
+configure.themes: Apply the theme
+services.enable: Turn on 1 service: gdm [gdm]
+settings.remove: Remove settings that nothing uses anymore
+state.write: Record what was changed

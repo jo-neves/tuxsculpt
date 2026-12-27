@@ -7,7 +7,7 @@ use super::{Catalog, options::schema_options};
 use crate::config::system::DistroName;
 
 /// Options that need a reinstall to change. Includes everything below them.
-const FIXED_AFTER_INSTALL: [&str; 5] = [
+pub(crate) const FIXED_AFTER_INSTALL: [&str; 5] = [
     "disk",
     "encryption",
     "distro.name",
@@ -15,7 +15,7 @@ const FIXED_AFTER_INSTALL: [&str; 5] = [
     "system_libs.libc",
 ];
 /// Options that can change later, but could stop the system from starting.
-const RISKY_TO_CHANGE: [&str; 4] = [
+pub(crate) const RISKY_TO_CHANGE: [&str; 4] = [
     "boot.loader",
     "graphics.policy",
     "graphics.gpus",
@@ -151,7 +151,8 @@ fn catalog_values(path: &str) -> impl Iterator<Item = ValueHelp> {
         })
 }
 
-fn is_below(path: &str, parents: &[&str]) -> bool {
+/// Returns whether an option is one of `parents`, or below one.
+pub(crate) fn is_below(path: &str, parents: &[&str]) -> bool {
     parents.iter().any(|parent| {
         path.strip_prefix(parent)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))

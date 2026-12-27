@@ -18,17 +18,19 @@ fn admin_group(distro: DistroName) -> &'static str {
 /// The IDs that `useradd` gives to people. Lower ones are for the system.
 const USER_IDS: RangeInclusive<u32> = 1000..=60_000;
 
-/// Creates a user. Does nothing twice, so an interrupted install can continue.
+/// Creates a user, or gives an existing one these settings. Does nothing twice, so an interrupted
+/// install can continue. [`set_password`] does the rest.
 pub(in crate::exec) fn create(
     chroot: Chroot,
     account: &Account,
     tool: PrivilegeTool,
-    password: Option<&str>,
     distro: DistroName,
 ) -> Result<(), Failure> {
     let name = account.name.as_str();
     let is_admin = account.admin == Some(true);
-    if !exists(chroot, name)? {
+    if exists(chroot, name)? {
+        update(chroot, account, distro)?;
+    } else {
         let mut args = vec!["--create-home"];
         if is_admin {
             args.extend(["--groups", admin_group(distro)]);
@@ -46,6 +48,48 @@ pub(in crate::exec) fn create(
         args.extend(["--", name]);
         chroot.run("useradd", args)?;
     }
+    if is_admin {
+        allow_admins(chroot, tool, admin_group(distro))?;
+    }
+    allow_keys(chroot, account)
+}
+
+/// Changes the settings of a user who's there already.
+fn update(chroot: Chroot, account: &Account, distro: DistroName) -> Result<(), Failure> {
+    let name = account.name.as_str();
+    let mut args = Vec::new();
+    if let Some(shell) = account.login_shell {
+        args.extend(["--shell", shell_path(shell, distro)]);
+    }
+    if let Some(full_name) = &account.full_name {
+        args.extend(["--comment", full_name.as_str()]);
+    }
+    if !args.is_empty() {
+        chroot.run("usermod", args.into_iter().chain(["--", name]))?;
+    }
+    let group = admin_group(distro);
+    let groups = chroot.run("id", ["--name", "--groups", "--", name])?;
+    let is_member = groups.split_whitespace().any(|member| member == group);
+    // The config can also name the group itself, and then another step adds the user to it.
+    let mut chosen = account.groups.iter().flatten();
+    let is_chosen = chosen.any(|chosen| chosen.as_str() == group);
+    match (account.admin == Some(true), is_member && !is_chosen) {
+        (true, false) => chroot
+            .run("usermod", ["--append", "--groups", group, "--", name])
+            .map(|_| ()),
+        (false, true) => chroot.run("gpasswd", ["--delete", name, group]).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// Sets a user's password, from the secret `password` or else from the hash in the config.
+pub(in crate::exec) fn set_password(
+    chroot: Chroot,
+    account: &Account,
+    password: Option<&str>,
+    distro: DistroName,
+) -> Result<(), Failure> {
+    let name = account.name.as_str();
     let (options, password): (&[&str], _) = match (password, &account.password_hash) {
         (Some(password), _) => (&[], Some(password)),
         (None, Some(hash)) => (&["--encrypted"], Some(hash.as_str())),
@@ -61,9 +105,12 @@ pub(in crate::exec) fn create(
         // even with a key. No password matches "*", and it doesn't lock the account.
         chroot.run("usermod", ["--password", "*", "--", name])?;
     }
-    if is_admin {
-        allow_admins(chroot, tool, admin_group(distro))?;
-    }
+    Ok(())
+}
+
+/// Lets a user sign in with the SSH keys in the config.
+fn allow_keys(chroot: Chroot, account: &Account) -> Result<(), Failure> {
+    let name = account.name.as_str();
     let mut keys = String::new();
     for key in account.ssh_keys.iter().flatten() {
         keys.push_str(key.as_str());
@@ -171,6 +218,32 @@ pub(super) fn shell_path(shell: LoginShell, distro: DistroName) -> &'static str 
     }
 }
 
+/// Gives people whose shell isn't installed anymore the distro's own, because nobody can sign in with
+/// a shell that isn't there.
+pub(in crate::exec) fn replace_missing_shells(
+    chroot: Chroot,
+    distro: DistroName,
+) -> Result<(), Failure> {
+    let default = match distro {
+        DistroName::Alpine => "/bin/sh",
+        _ => shell_path(LoginShell::Bash, distro),
+    };
+    let accounts = chroot.run("cat", ["--", "/etc/passwd"])?;
+    for account in accounts.lines() {
+        let fields: Vec<_> = account.split(':').collect();
+        let [name, _, id, _, _, _, shell] = fields[..] else {
+            continue;
+        };
+        let is_person = id.parse().is_ok_and(|id| USER_IDS.contains(&id));
+        // An empty one stands for /bin/sh.
+        if !is_person || shell.is_empty() || succeeded(chroot.run("test", ["-x", shell]))? {
+            continue;
+        }
+        chroot.run("usermod", ["--shell", default, "--", name])?;
+    }
+    Ok(())
+}
+
 /// Adds a user to groups, and creates the ones that no package did.
 pub(in crate::exec) fn join_groups(
     chroot: Chroot,
@@ -197,6 +270,18 @@ mod tests {
         let mut account = json!({ "name": "ana" });
         json_patch::merge(&mut account, changes);
         serde_json::from_value(account).unwrap()
+    }
+
+    /// Creates a user the way an install does.
+    fn create(
+        chroot: Chroot,
+        account: &Account,
+        tool: PrivilegeTool,
+        password: Option<&str>,
+        distro: DistroName,
+    ) -> Result<(), Failure> {
+        super::create(chroot, account, tool, distro)?;
+        set_password(chroot, account, password, distro)
     }
 
     fn new_user(account: &Account, tool: PrivilegeTool, password: Option<&str>) -> Recorder {
@@ -318,6 +403,66 @@ mod tests {
         .unwrap();
         assert!(!runner.lines().concat().contains("useradd"));
         runner.find("chpasswd");
+    }
+
+    #[test]
+    fn an_existing_user_gets_new_settings_and_keeps_the_password() {
+        let update = |groups: &str, changes: Value| {
+            let runner = Recorder::default()
+                .answer("id --user", "1000\n")
+                .answer("id --name", groups);
+            let chroot = Chroot { runner: &runner };
+            super::create(
+                chroot,
+                &account(&changes),
+                PrivilegeTool::Sudo,
+                DistroName::Arch,
+            )
+            .unwrap();
+            runner.lines().join("\n")
+        };
+        let promoted = update("ana\n", json!({ "admin": true, "login_shell": "fish" }));
+        assert!(
+            promoted.contains("usermod --shell /usr/bin/fish -- ana"),
+            "{promoted}"
+        );
+        assert!(
+            promoted.contains("usermod --append --groups wheel -- ana"),
+            "{promoted}"
+        );
+        let demoted = update("ana wheel\n", json!({}));
+        assert!(demoted.contains("gpasswd --delete ana wheel"), "{demoted}");
+        for lines in [promoted, demoted] {
+            assert!(
+                !lines.contains("chpasswd") && !lines.contains("useradd"),
+                "{lines}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_admin_group_that_the_config_names_is_kept() {
+        let runner = Recorder::default()
+            .answer("id --user", "1000\n")
+            .answer("id --name", "ana wheel\n");
+        let chroot = Chroot { runner: &runner };
+        let account = account(&json!({ "groups": ["wheel"] }));
+        super::create(chroot, &account, PrivilegeTool::Sudo, DistroName::Arch).unwrap();
+        assert!(!runner.lines().concat().contains("gpasswd"));
+    }
+
+    #[test]
+    fn only_people_with_a_missing_shell_get_another_one() {
+        let accounts = "root:x:0:0::/root:/usr/bin/fish\n\
+             ana:x:1000:1000::/home/ana:/usr/bin/fish\n\
+             rui:x:1001:1001::/home/rui:/usr/bin/zsh\n";
+        let runner = Recorder::default()
+            .answer("cat -- /etc/passwd", accounts)
+            .fail("test -x /usr/bin/fish");
+        replace_missing_shells(Chroot { runner: &runner }, DistroName::Arch).unwrap();
+        let lines = runner.lines().join("\n");
+        assert_eq!(lines.matches("usermod").count(), 1, "{lines}");
+        runner.find("usermod --shell /usr/bin/bash -- ana");
     }
 
     #[test]

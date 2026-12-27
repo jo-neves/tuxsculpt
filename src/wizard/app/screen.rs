@@ -7,7 +7,7 @@ use crate::{
     catalog::explain,
     detect::GpuVendor,
     wizard::{
-        form::{self, PAGES, Page},
+        form::{self, Page},
         question::{self, describe},
     },
 };
@@ -84,12 +84,16 @@ impl App {
             "page-position",
             &[
                 ("page", &(self.page + 1).to_string()),
-                ("pages", &PAGES.len().to_string()),
+                ("pages", &self.pages.len().to_string()),
             ],
         );
         let (notes, partitions) = self.notes();
         let (title, body) = if self.is_review() {
             let lines = question::summary(&self.draft, &self.text);
+            let scroll = self.scroll;
+            (name, Body::Review { lines, scroll })
+        } else if self.is_text() {
+            let lines = self.draft.overview(&self.text);
             let scroll = self.scroll;
             (name, Body::Review { lines, scroll })
         } else {
@@ -126,7 +130,7 @@ impl App {
 
     /// Returns every page with a mark for how far it is. A symbol, so nothing depends on color.
     fn pages(&self) -> Vec<Said> {
-        PAGES
+        self.pages
             .iter()
             .enumerate()
             .map(|(position, page)| {
@@ -160,7 +164,10 @@ impl App {
             .iter()
             .zip(labels)
             .map(|(field, label)| {
-                let value = question::show(&self.draft, &self.text, field);
+                let mut value = question::show(&self.draft, &self.text, field);
+                if self.draft.is_read_only(field) {
+                    value = self.text.with("value-fixed", &[("value", &value)]);
+                }
                 format!("{label:width$}  {value}")
             })
             .collect()
@@ -248,6 +255,10 @@ impl App {
                 let words = self.text.get("help-fixed");
                 lines.push((Tone::Warning, format!("⚠ {words}")));
             }
+            if found.risky_to_change {
+                let words = self.text.get("help-risky");
+                lines.push((Tone::Warning, format!("⚠ {words}")));
+            }
         }
         if lines.is_empty() {
             lines.push((Tone::Plain, self.text.get("help-none")));
@@ -268,7 +279,14 @@ impl App {
             .filter(|problem| problem.is_error() != is_ready)
             .collect();
         let Some(first) = found.first().copied().map(describe) else {
-            return (Tone::Plain, format!("✓ {}", self.text.get("status-ready")));
+            let words = self
+                .text
+                .get(match (self.draft.is_change(), self.draft.is_ready()) {
+                    (false, _) => "status-ready",
+                    (true, true) => "status-ready-change",
+                    (true, false) => "status-no-change",
+                });
+            return (Tone::Plain, format!("✓ {words}"));
         };
         let count = found.len().to_string();
         let values = [("count", count.as_str()), ("first", &first)];
@@ -283,7 +301,9 @@ impl App {
     /// Returns what the keys do at the moment.
     fn keys(&self) -> String {
         let words = self.text.get(match &self.mode {
+            Mode::Browse if self.is_review() && self.draft.is_change() => "keys-review-change",
             Mode::Browse if self.is_review() => "keys-review",
+            Mode::Browse if self.is_text() => "keys-text",
             Mode::Browse if self.beginner => "keys-browse-beginner",
             Mode::Browse => "keys-browse",
             Mode::Pick(picker) if picker.selected.is_some() => "keys-pick-many",

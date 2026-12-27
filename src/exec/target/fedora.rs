@@ -2,13 +2,12 @@
 
 use super::{
     init::enable_systemd_only,
-    storage::TARGET,
     system::{self, Chroot},
 };
 use crate::{
     config::system::{Init, Locale},
     exec::{
-        Failure,
+        Failure, TARGET,
         command::{Cmd, run_with_retries},
     },
     resolve::Resolved,
@@ -19,7 +18,7 @@ const REPOS_FOLDER: &str = "/run/tuxsculpt/dnf";
 const KEYS_FOLDER: &str = "/usr/share/distribution-gpg-keys/rpmfusion";
 const SELINUX_CONTEXTS: &str = "/etc/selinux/targeted/contexts/files/file_contexts";
 /// What the next steps need. Fedora labels its files for `SELinux`, so it comes with its policy.
-const BASE_PACKAGES: [&str; 13] = [
+pub(super) const BASE_PACKAGES: [&str; 13] = [
     "bash",
     "chrony",
     "coreutils",

@@ -167,6 +167,16 @@ pub(super) fn summary(draft: &Draft, text: &Text) -> Vec<String> {
     let Some(plan) = draft.plan() else {
         return lines;
     };
+    let changed = draft.differences(text);
+    if !changed.is_empty() {
+        lines.push(title("review-changes"));
+        lines.extend(changed);
+        lines.push(String::new());
+    }
+    if draft.is_change() && plan.steps.is_empty() {
+        lines.push(title("status-no-change"));
+        return lines;
+    }
     if !plan.disks.is_empty() {
         lines.push(title("review-disks"));
         for disk in &plan.disks {
@@ -264,6 +274,8 @@ pub(super) fn show(draft: &Draft, text: &Text, field: &Field) -> String {
         return text.get("value-unset");
     };
     let shown = match (field.kind, value) {
+        // Without a new one, the installed system keeps its password.
+        (Kind::Secret(_), _) if draft.is_applied(field.path) => text.get("value-secret-kept"),
         (Kind::Secret(_), _) => text.get("value-secret"),
         (_, Value::Bool(true)) => text.get("value-yes"),
         (_, Value::Bool(false)) => text.get("value-no"),

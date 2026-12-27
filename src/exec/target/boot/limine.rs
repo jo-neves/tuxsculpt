@@ -10,13 +10,10 @@ use crate::{
     catalog::{Catalog, PinnedRelease},
     config::system::{DistroName, Firmware},
     exec::{
-        Failure,
+        Failure, TARGET,
         command::{Cmd, run_with_retries},
         succeeded,
-        target::{
-            storage::{KEPT, TARGET},
-            system::Chroot,
-        },
+        target::{storage::KEPT, system::Chroot},
     },
     resolve::Resolved,
 };

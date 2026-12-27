@@ -1,0 +1,28 @@
+---
+source: src/wizard/view.rs
+expression: "screen(&mut app, 80, 24)"
+---
+╭tuxsculpt─────────────╮╭Review────────────────────────────────────────────────╮
+│✓ Encryption          ││What you changed                                      │
+│✓ Dual-boot           ││  network.hostname: pc → pc2                          │
+│✓ Kernel and init     ││                                                      │
+│✓ Boot                ││4 steps                                               │
+│✓ Language            ││  Check the computer                                  │
+│✓ Graphics            ││  Set up the network                                  │
+│✓ Hardware            ││  Remove settings that nothing uses anymore           │
+│✓ Network and sound   ││  Record what was changed                             │
+│✓ Desktop             ││                                                      │
+│✓ Shell               ││                                                      │
+│✓ Fonts and themes    ││                                                      │
+│✓ Dotfiles            ││                                                      │
+│✓ Apps                ││                                                      │
+│✓ Programming         ││                                                      │
+│✓ Security            ││                                                      │
+│✓ Gaming              ││                                                      │
+│✓ Management          ││                                                      │
+│✓ Users               ││                                                      │
+│● Review              ││                                                      │
+╰──────────────────────╯╰──────────────────────────────────────────────────────╯
+✓ Ready to change                                                               
+                                                                                
+↑↓ scroll  Enter apply  s save  Tab next step  q quit

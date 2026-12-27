@@ -1,0 +1,535 @@
+//! Does the steps of a change on the running system.
+
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use jiff::Timestamp;
+use sha2::{Digest, Sha256};
+
+use super::record::{Originals, Record};
+use crate::{
+    config::{Config, system::DistroName},
+    exec::{
+        Failure,
+        command::{Cmd, Runner as _},
+        command::{Files, Written},
+        journal::Journal,
+        session::Work,
+        state::{State, with_digests},
+        target::{
+            Installer,
+            graphics::NVIDIA_FILES,
+            init::{self, is_enabled},
+            inventory, snapshots,
+            system::Chroot,
+            theme, users,
+        },
+        tracked::{Tracked, copy, digest, exists},
+    },
+    plan::{Action, Change, Manager, Step, takes_snapshots},
+    resolve::GraphicsDriver,
+    text::hex,
+};
+
+/// The menu that Limine reads when it's started from the fallback slot.
+const LIMINE_FALLBACK_MENU: &str = "/boot/efi/EFI/BOOT/limine.conf";
+
+pub(super) struct Changer<'a> {
+    pub(super) installer: Installer<'a>,
+    pub(super) tracked: &'a Tracked<'a>,
+    pub(super) change: &'a Change,
+    /// The system's root folder.
+    pub(super) root: &'a Path,
+    pub(super) record: Record,
+    /// For undoing: the state to go back to, and the files as they were.
+    pub(super) goal: Option<(State, Originals)>,
+}
+
+impl Changer<'_> {
+    fn chroot(&self) -> Chroot<'_> {
+        Chroot {
+            runner: self.tracked,
+        }
+    }
+
+    fn distro(&self) -> DistroName {
+        self.change.resolved.target.distro
+    }
+
+    fn save(&self) -> Result<(), Failure> {
+        self.record
+            .save(self.root)
+            .map_err(|error| not_saved(&error))
+    }
+
+    /// Remembers what's there before the change, unless an interrupted run already did.
+    fn look_around(&mut self) -> Result<(), Failure> {
+        if self.record.software.is_none() {
+            let software = inventory::software(self.chroot(), &self.change.resolved)?;
+            self.record.software = Some(software);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn take_snapshot(&mut self) -> Result<(), Failure> {
+        let description = format!("Before tuxsculpt change {}", self.record.number);
+        self.record.snapshot = Some(snapshots::take(self.chroot(), &description, None)?);
+        self.save()
+    }
+
+    /// Copies `/boot`, with the EFI partition in it. It can be on partitions without snapshots.
+    fn back_up_boot(&self) -> Result<(), Failure> {
+        let copy = self.boot_copy(self.record.number);
+        let run = |program, args: &[&str]| self.chroot().run(program, args.iter().copied());
+        run("rm", &["--recursive", "--force", "--", &copy])?;
+        run("cp", &["--archive", "--", "/boot", &copy]).map(|_| ())
+    }
+
+    fn boot_copy(&self, number: u32) -> String {
+        Record::folder(self.root, number)
+            .join("boot")
+            .display()
+            .to_string()
+    }
+
+    fn turn_off(&mut self, services: &[String]) -> Result<(), Failure> {
+        let backend = init::backend(self.distro(), self.change.resolved.init)?;
+        let enabled = backend.enabled(self.chroot())?;
+        let on: Vec<_> = services
+            .iter()
+            .filter(|service| is_enabled(&enabled, service))
+            .cloned()
+            .collect();
+        // First, so that undoing also works when this fails.
+        for service in &on {
+            if !self.record.turned_off.contains(service) {
+                self.record.turned_off.push(service.clone());
+            }
+        }
+        self.save()?;
+        if on.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<_> = on.iter().map(String::as_str).collect();
+        backend.disable(self.chroot(), &names)
+    }
+
+    /// Turns off what sets the clock, when the config says so and it was on before. It's turned on by
+    /// the step for the language and the time, so no step for services has it.
+    fn stop_clock_sync(&mut self) -> Result<(), Failure> {
+        let ntp = |config: &Config| config.locale.as_ref().and_then(|locale| locale.ntp);
+        let was_on = ntp(&self.record.before.applied.config) == Some(true);
+        if !was_on || ntp(&self.change.resolved.config) != Some(false) {
+            return Ok(());
+        }
+        // Each distro has 1 of them.
+        let services = ["systemd-timesyncd", "chronyd", "chrony"].map(str::to_owned);
+        self.turn_off(&services)
+    }
+
+    /// Removes the settings of NVIDIA's driver once it's gone. The initramfs is built next, which
+    /// would fail for the modules that aren't there, or keep blocking the open driver.
+    fn remove_driver_settings(&mut self) -> Result<(), Failure> {
+        let mut drivers = self.change.resolved.graphics.iter();
+        if drivers.any(GraphicsDriver::is_nvidia) {
+            return Ok(());
+        }
+        let files = &self.record.before.files;
+        let unused = NVIDIA_FILES
+            .into_iter()
+            .filter(|path| files.contains_key(*path) && !self.is_in_goal(path))
+            .map(str::to_owned)
+            .collect();
+        self.remove_settings(unused)
+    }
+
+    /// Protects the bootloader that another system has in the fallback slot. Limine's menu next to it
+    /// shows that it's this system's own.
+    fn keep_fallback(&self) -> Result<(), Failure> {
+        if self.record.before.files.contains_key(LIMINE_FALLBACK_MENU) {
+            return Ok(());
+        }
+        self.installer.keep_fallback()
+    }
+
+    fn install_bootloader(&mut self, step: &Step) -> Result<(), Failure> {
+        let boot = self.record.before.applied.config.boot.as_ref();
+        if boot.and_then(|boot| boot.loader) != Some(self.change.resolved.loader) {
+            self.installer.clear_fallback()?;
+        }
+        // Writing the menu again belongs to the same step.
+        self.tracked.start("boot.install");
+        self.installer.perform(step)
+    }
+
+    fn restore_files(&self, paths: &[String]) -> Result<(), Failure> {
+        let originals = self.goal.as_ref().map(|(_, originals)| originals);
+        for path in paths {
+            let original = originals.and_then(|originals| originals.get(path));
+            let current = self.tracked.path(path);
+            let result = self.tracked.keep(path).and_then(|()| match original {
+                Some(Some(original)) => copy(original, &current),
+                Some(None) if exists(&current) => fs::remove_file(&current),
+                _ => Ok(()),
+            });
+            result.map_err(|error| {
+                let message = format!("Couldn't put back {path}: {error}.");
+                Failure::problem("file_not_restored", message)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn restore_snapshot(&self, number: u32) -> Result<(), Failure> {
+        let record = Record::read(self.root, number).map_err(|error| unreadable(number, &error))?;
+        let Some(before) = record.snapshot else {
+            let message = format!("Change {number} has no snapshot.");
+            return Err(Failure::problem("no_snapshot", message));
+        };
+        snapshots::go_back(self.chroot(), before, record.snapshot_after)?;
+        let copied = PathBuf::from(self.boot_copy(number));
+        let restored = restore_folder(&copied, &self.root.join("boot"));
+        restored.map_err(|error| {
+            let message = format!("Couldn't put back the files that start the system: {error}.");
+            Failure::problem("boot_not_restored", message)
+        })?;
+        // The accounts stay as they are, but a shell that came later is gone.
+        users::replace_missing_shells(self.chroot(), self.distro())
+    }
+
+    /// Returns the files that no step of the new setup writes, by their paths.
+    fn unused_files(&self) -> Vec<String> {
+        let files = self.record.before.files.keys();
+        let unused = files.filter(|path| {
+            self.writers(path).is_empty() && !self.is_in_goal(path) && !self.is_of_kept_user(path)
+        });
+        unused.cloned().collect()
+    }
+
+    fn is_in_goal(&self, path: &str) -> bool {
+        let goal = self.goal.as_ref();
+        goal.is_some_and(|(state, _)| state.files.contains_key(path))
+    }
+
+    /// Returns the steps that still write a file that was there before the change, including ones
+    /// that took it over.
+    fn writers(&self, path: &str) -> BTreeSet<String> {
+        let written = self.tracked.files();
+        let has = |steps: &[Step], id: &str| steps.iter().any(|step| step.id == id);
+        let old = self.record.before.files.get(path);
+        let old = old.into_iter().flat_map(|file| &file.steps);
+        let still = old.filter(|id| {
+            let wrote = written
+                .get(path)
+                .is_some_and(|file| file.steps.contains(*id));
+            if has(&self.change.plan.steps, id) {
+                return wrote;
+            }
+            // Repos and users stay when the config leaves them out.
+            has(&self.change.complete.steps, id)
+                || id.starts_with("repo.")
+                || id.starts_with("users.")
+        });
+        let writers = written.get(path).into_iter().flat_map(|file| &file.steps);
+        let new = writers.filter(|id| has(&self.change.complete.steps, id));
+        still.chain(new).cloned().collect()
+    }
+
+    /// Returns whether a file is in the home of a user who isn't in the config anymore.
+    fn is_of_kept_user(&self, path: &str) -> bool {
+        let home = path.strip_prefix("/home/");
+        let Some(name) = home.and_then(|home| home.split('/').next()) else {
+            return false;
+        };
+        let users = self.change.resolved.config.users.as_ref();
+        let accounts = users.and_then(|users| users.accounts.as_ref());
+        !accounts
+            .into_iter()
+            .flatten()
+            .any(|account| account.name.as_str() == name)
+    }
+
+    fn remove_old_settings(&mut self) -> Result<(), Failure> {
+        let unused = self.unused_files();
+        let has_dconf = unused
+            .iter()
+            .any(|path| path.starts_with(theme::DCONF_FOLDER));
+        self.remove_settings(unused)?;
+        if has_dconf {
+            theme::update_dconf(self.chroot())?;
+        }
+        Ok(())
+    }
+
+    /// Removes files that were written before, unless someone edited them.
+    fn remove_settings(&mut self, unused: Vec<String>) -> Result<(), Failure> {
+        for path in unused {
+            let file = &self.record.before.files[&path];
+            let current = self.tracked.path(&path);
+            if path == theme::ENVIRONMENT && !file.is_new && exists(&current) {
+                theme::remove_qt_theme(self.chroot())?;
+                continue;
+            }
+            // Something else's file, which was there before tuxsculpt wrote it.
+            if !file.is_new || !exists(&current) {
+                continue;
+            }
+            if digest(&current).as_deref() != Some(file.digest.as_str()) {
+                tracing::warn!(path, "Kept a file that was edited");
+                if !self.record.kept.contains(&path) {
+                    self.record.kept.push(path);
+                }
+                continue;
+            }
+            let removed = self
+                .tracked
+                .keep(&path)
+                .and_then(|()| fs::remove_file(&current));
+            removed.map_err(|error| {
+                let message = format!("Couldn't remove {path}: {error}.");
+                Failure::problem("file_not_removed", message)
+            })?;
+        }
+        self.save()
+    }
+
+    /// Returns every file that `tuxsculpt` wrote, as it is after the change.
+    fn files(&self) -> Files {
+        let written = with_digests(self.tracked.files(), |path| self.tracked.path(path));
+        if let Some((goal, originals)) = &self.goal {
+            let mut files = goal.files.clone();
+            // The rest is what it was, with the digest it had.
+            let again = written
+                .into_iter()
+                .filter(|(path, _)| !originals.contains_key(path));
+            for (path, file) in again {
+                let is_new = files.get(&path).map_or(file.is_new, |old| old.is_new);
+                files.insert(path, Written { is_new, ..file });
+            }
+            return files;
+        }
+        let mut files = self.record.before.files.clone();
+        let unused = self.unused_files();
+        for path in &unused {
+            files.remove(path);
+        }
+        // One of those can have other people's lines, and was only written to take ours out.
+        let written = written
+            .into_iter()
+            .filter(|(path, _)| !unused.contains(path));
+        for (path, mut file) in written {
+            if let Some(old) = files.get(&path) {
+                file.steps.extend(self.writers(&path));
+                file.is_new = old.is_new;
+            }
+            files.insert(path, file);
+        }
+        // Some are gone on purpose, such as the menu entry of a kernel that was removed.
+        for path in self.tracked.files().keys() {
+            if !exists(&self.tracked.path(path)) {
+                files.remove(path);
+            }
+        }
+        files
+    }
+
+    /// Records what the system is now. The change is finished once that's saved.
+    fn finish(&mut self) -> Result<(), Failure> {
+        self.installer.restore_fallback()?;
+        if self.distro() == DistroName::Fedora {
+            self.label_files()?;
+        }
+        let versions = inventory::versions(self.chroot(), self.distro())?;
+        self.record.versions = Some(hex(&Sha256::digest(versions)));
+        // The change may have removed Snapper.
+        let can_take = takes_snapshots(&self.change.applied.config);
+        if can_take && self.record.snapshot.is_some() && self.record.snapshot_after.is_none() {
+            let description = format!("After tuxsculpt change {}", self.record.number);
+            let taken = snapshots::take(self.chroot(), &description, self.record.snapshot)?;
+            self.record.snapshot_after = Some(taken);
+        }
+        self.save()?;
+
+        let number = self.record.number;
+        let mut state = self.record.before.clone();
+        state.files = self.files();
+        let now = inventory::software(self.chroot(), &self.change.resolved)?;
+        if let Some(before) = &self.record.software {
+            state.software = state.software.after_change(before, &now);
+        }
+        state.applied = self.change.applied.clone();
+        state.changed = Some(Timestamp::now());
+        state.last_change = number;
+        match self.record.undoes {
+            Some(first) => state.changes.retain(|other| *other < first),
+            None => state.changes.push(number),
+        }
+        state.save(self.root).map_err(|error| not_saved(&error))?;
+        // Only the last change can use its copy.
+        for other in 1..number {
+            let copy = Record::folder(self.root, other).join("boot");
+            if let Err(error) = remove_folder(&copy) {
+                tracing::warn!(%error, copy = %copy.display(), "Couldn't remove an old copy");
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the files that were written the labels that `SELinux` expects.
+    fn label_files(&self) -> Result<(), Failure> {
+        let files = self.tracked.files();
+        let written = files.keys().filter(|path| exists(&self.tracked.path(path)));
+        let paths: Vec<_> = written.map(String::as_str).collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let label = Cmd::new("restorecon", ["--"].into_iter().chain(paths));
+        self.tracked.run(&label).map(|_| ())
+    }
+}
+
+impl Work for Changer<'_> {
+    fn perform(&mut self, step: &Step) -> Result<(), Failure> {
+        match &step.action {
+            Action::Check => {
+                self.look_around()?;
+                self.keep_fallback()
+            }
+            Action::TakeSnapshot => self.take_snapshot(),
+            Action::BackUpBoot => self.back_up_boot(),
+            Action::DisableServices { services } => self.turn_off(services),
+            Action::RemovePackages { manager, packages } => {
+                if *manager == Manager::Flatpak {
+                    return inventory::remove_flatpaks(self.chroot(), packages);
+                }
+                let wanted = self.installer.wanted_packages();
+                inventory::remove(self.chroot(), self.distro(), packages, &wanted)?;
+                users::replace_missing_shells(self.chroot(), self.distro())
+            }
+            Action::Configure { section, .. } if section == "locale" => {
+                self.stop_clock_sync()?;
+                self.installer.perform(step)
+            }
+            Action::InstallBootloader { .. } => {
+                self.remove_driver_settings()?;
+                self.installer.use_running()?;
+                self.install_bootloader(step)
+            }
+            Action::Configure { section, .. } if section == "boot" => {
+                self.installer.use_running()?;
+                self.installer.perform(step)
+            }
+            Action::RestoreFiles { paths } => self.restore_files(paths),
+            Action::RestoreSnapshot { change } => self.restore_snapshot(*change),
+            Action::RemoveOldSettings => self.remove_old_settings(),
+            Action::WriteState => self.finish(),
+            _ => self.installer.perform(step),
+        }
+    }
+
+    fn restore(&mut self, _step: &Step) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn remember_partitions(&self, _journal: &mut Journal) {}
+
+    fn has_partitions_of(&self, _journal: &Journal) -> bool {
+        true
+    }
+}
+
+pub(super) fn unreadable(number: u32, error: &io::Error) -> Failure {
+    let message = format!("Couldn't read what change {number} did: {error}.");
+    Failure::problem("invalid_change", message)
+}
+
+fn not_saved(error: &io::Error) -> Failure {
+    let message = format!("Couldn't save what was changed: {error}.");
+    Failure::problem("state_not_saved", message)
+}
+
+/// Removes a folder, if it's there.
+fn remove_folder(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Makes `to` the same as the copy in `from`. Removes first, because boot partitions are small.
+fn restore_folder(from: &Path, to: &Path) -> io::Result<()> {
+    // Before anything is removed, because without a copy nothing could be put back.
+    let originals = fs::read_dir(from)?;
+    for entry in fs::read_dir(to)? {
+        let entry = entry?;
+        let original = from.join(entry.file_name());
+        // Mount points can't be removed, and are always in the copy.
+        if exists(&original) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    for entry in originals {
+        let (entry, target) = entry.map(|entry| {
+            let target = to.join(entry.file_name());
+            (entry, target)
+        })?;
+        if entry.file_type()?.is_dir() {
+            fs::create_dir_all(&target)?;
+            restore_folder(&entry.path(), &target)?;
+        } else if fs::read(&target).ok() != Some(fs::read(entry.path())?) {
+            copy(&entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use super::*;
+
+    #[test]
+    fn a_restored_folder_is_like_its_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("copy"), root.path().join("boot"));
+        let write = |folder: &Path, name: &str, text: &str| {
+            let path = folder.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        for (name, text) in [("vmlinuz", "old"), ("efi/loader.conf", "old"), ("gone", "")] {
+            write(&from, name, text);
+        }
+        write(&to, "vmlinuz", "new");
+        write(&to, "efi/loader.conf", "new");
+        write(&to, "efi/limine/limine.conf", "new");
+        write(&to, "initramfs", "new");
+        // It can be a mount point, which can't be removed.
+        let efi = fs::metadata(to.join("efi")).unwrap().ino();
+
+        restore_folder(&from, &to).unwrap();
+        let read = |name: &str| fs::read_to_string(to.join(name)).ok();
+        assert_eq!(read("vmlinuz").unwrap(), "old");
+        assert_eq!(read("efi/loader.conf").unwrap(), "old");
+        assert_eq!(read("gone").unwrap(), "");
+        assert!(!to.join("efi/limine").exists() && !to.join("initramfs").exists());
+        assert_eq!(fs::metadata(to.join("efi")).unwrap().ino(), efi);
+
+        restore_folder(&root.path().join("missing"), &to).unwrap_err();
+        assert_eq!(read("vmlinuz").unwrap(), "old");
+    }
+}

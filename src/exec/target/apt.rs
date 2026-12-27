@@ -2,7 +2,6 @@
 
 use super::{
     init::{self, Runit, enable_systemd_only},
-    storage::TARGET,
     system::{self, Chroot},
 };
 use crate::{
@@ -13,7 +12,7 @@ use crate::{
         text::HttpsUrl,
     },
     exec::{
-        Failure,
+        Failure, TARGET,
         command::{Cmd, run_with_retries},
     },
     resolve::Resolved,
@@ -221,6 +220,16 @@ pub(super) fn renew_identity_at_start(chroot: Chroot, resolved: &Resolved) -> Re
     chroot
         .run("update-rc.d", ["tuxsculpt-ssh-keys", "defaults"])
         .map(|_| ())
+}
+
+/// Returns the names of the packages that every system gets first.
+pub(super) fn base_packages(init: Init) -> Vec<&'static str> {
+    let others = if init == Init::Systemd {
+        &SYSTEMD_PACKAGES[..]
+    } else {
+        &OTHER_INIT_PACKAGES
+    };
+    [&BASE_PACKAGES, others].concat()
 }
 
 /// Returns the packages of the chosen init system.

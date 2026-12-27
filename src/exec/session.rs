@@ -1,4 +1,4 @@
-//! One run of an install: does the steps that are left, and always leaves the disk unmounted.
+//! One run of an install or a change: does the steps that are left, and always cleans up after it.
 
 use std::{
     fs::{self, Permissions},
@@ -13,17 +13,37 @@ use std::{
 use super::{
     Failure,
     cancel::Cancel,
+    command::Runner as _,
     journal::{self, Journal},
     progress::{Format, Progress},
-    target::Installer,
+    tracked::Tracked,
 };
 use crate::{
     plan::{Action, Plan, Step},
     record::{crash, log},
 };
 
-pub(super) struct Session<'a> {
-    pub(super) installer: Installer<'a>,
+/// What the steps of a plan are done with.
+pub(super) trait Work {
+    /// Does what a step says.
+    fn perform(&mut self, step: &Step) -> Result<(), Failure>;
+
+    /// Makes the result of a step that's done available again, after an interruption.
+    fn restore(&mut self, step: &Step) -> Result<(), Failure>;
+
+    /// Lets go of everything that's in use.
+    fn release(&mut self) -> Result<(), Failure>;
+
+    /// Writes down which partitions were created.
+    fn remember_partitions(&self, journal: &mut Journal);
+
+    /// Returns whether the partitions are the ones in the journal.
+    fn has_partitions_of(&self, journal: &Journal) -> bool;
+}
+
+pub(super) struct Session<'a, W> {
+    pub(super) work: W,
+    pub(super) tracked: &'a Tracked<'a>,
     pub(super) journal: Journal,
     pub(super) cancel: Cancel,
     pub(super) format: Format,
@@ -31,14 +51,14 @@ pub(super) struct Session<'a> {
     pub(super) installed_folder: Option<PathBuf>,
 }
 
-impl Session<'_> {
-    /// Does every step that isn't done yet. Unmounts the new system afterwards, even after a crash.
-    pub(super) fn run(mut self, plan: &Plan) -> Result<(), Failure> {
+impl<W: Work> Session<'_, W> {
+    /// Does every step that isn't done yet. Lets go of the disk afterwards, even after a crash.
+    pub(super) fn run(mut self, plan: &Plan) -> Result<W, Failure> {
         let work = panic::catch_unwind(AssertUnwindSafe(|| self.steps(plan)));
         self.leave_installed_folder();
-        let released = self.installer.release();
+        let released = self.work.release();
         match work {
-            Ok(Ok(())) => released,
+            Ok(Ok(())) => released.map(|()| self.work),
             Ok(Err(failure)) => {
                 if let Err(Failure::Problem(problem)) = released {
                     tracing::error!(reason = problem.message, "Couldn't unmount the new system");
@@ -87,9 +107,18 @@ impl Session<'_> {
         if matches!(step.action, Action::Unmount) {
             self.leave_installed_folder();
         }
-        self.installer.perform(step)?;
+        self.tracked.start(&step.id);
+        let result = self.work.perform(step);
+        // Also after a failure, because the step may have written some.
+        self.journal.files = self.tracked.files();
+        if result.is_err() {
+            self.journal
+                .save()
+                .map_err(|error| journal::not_saved(&error))?;
+        }
+        result?;
         if matches!(step.action, Action::Partition { .. }) {
-            self.installer.remember_partitions(&mut self.journal);
+            self.work.remember_partitions(&mut self.journal);
         }
         self.journal
             .finish(&step.id)
@@ -105,8 +134,8 @@ impl Session<'_> {
         tracing::info!(step = step.id, "Already done");
         match step.action {
             Action::Partition { .. } => {
-                self.installer.restore(step)?;
-                if !self.installer.has_partitions_of(&self.journal) {
+                self.work.restore(step)?;
+                if !self.work.has_partitions_of(&self.journal) {
                     return Err(Failure::problem(
                         "disk_changed",
                         "The disk changed since the install was interrupted. Start again without \"--resume\"."
@@ -117,13 +146,13 @@ impl Session<'_> {
             }
             Action::Unmount => {
                 self.leave_installed_folder();
-                self.installer.restore(step)
+                self.work.restore(step)
             }
             Action::Mount => {
-                self.installer.restore(step)?;
+                self.work.restore(step)?;
                 self.enter_installed_folder()
             }
-            _ => self.installer.restore(step),
+            _ => self.work.restore(step),
         }
     }
 
@@ -187,11 +216,12 @@ fn force_failure(_step: &Step) -> Result<(), Failure> {
 pub(super) struct Awake(Option<Child>);
 
 impl Awake {
-    pub(super) fn start() -> Self {
+    /// `reason` says what must not be interrupted.
+    pub(super) fn start(reason: &str) -> Self {
         // `cat` ends when this process does, because that closes its input.
         let child = Command::new("systemd-inhibit")
             .args(["--what=sleep:idle:handle-lid-switch", "--who=tuxsculpt"])
-            .args(["--why=Installing a system", "cat"])
+            .args([&format!("--why={reason}"), "cat"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -221,7 +251,9 @@ mod tests {
 
     use super::{
         super::{
+            command::Files,
             secrets::Secrets,
+            target::Installer,
             testing::{Recorder, plan_for, resolved},
         },
         *,
@@ -247,14 +279,16 @@ mod tests {
             .unwrap()
             .unwrap_or_else(|| Journal::new(&plan.plan_id, today, &resolved.config, None));
         journal.add_folder(folder).unwrap();
+        let tracked = Tracked::new_system(runner, Files::new());
         let session = Session {
-            installer: Installer::new(runner, &resolved, &plan, &secrets),
+            work: Installer::new(&tracked, &resolved, &plan, &secrets),
+            tracked: &tracked,
             journal,
             cancel,
             format: Format::Json,
             installed_folder: Some(folder.join("installed/log")),
         };
-        let result = session.run(&plan);
+        let result = session.run(&plan).map(|_| ());
         (result, Journal::read(folder).unwrap().unwrap())
     }
 

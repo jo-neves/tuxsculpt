@@ -252,7 +252,7 @@ mod tests {
 
     use super::{
         super::{
-            app::tests::{app, app_on},
+            app::tests::{app, app_of_system, app_on},
             form::PAGES,
             theme::Depth,
         },
@@ -335,6 +335,30 @@ mod tests {
         assert!(shown.contains("fedora (recommended)"), "{shown}");
         assert!(shown.contains("3 more"), "{shown}");
         assert!(shown.contains("F3 show all"), "{shown}");
+    }
+
+    #[test]
+    fn the_overview_of_a_system_shows_its_drift() {
+        insta::assert_snapshot!(screen(&mut app_of_system(), 80, 24));
+    }
+
+    #[test]
+    fn the_review_of_a_change_shows_the_differences_and_steps() {
+        let mut app = app_of_system();
+        // Network and sound, where the computer's name is the first question.
+        while app.screen().title.split(" · ").next() != Some("Network and sound") {
+            app.on_key(KeyCode::Tab.into());
+        }
+        app.on_key(KeyCode::Enter.into());
+        for letter in "2".chars() {
+            app.on_key(KeyCode::Char(letter).into());
+        }
+        app.on_key(KeyCode::Enter.into());
+        while app.screen().title != "Review" {
+            app.on_key(KeyCode::Tab.into());
+            screen(&mut app, 80, 24);
+        }
+        insta::assert_snapshot!(screen(&mut app, 80, 24));
     }
 
     #[test]

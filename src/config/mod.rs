@@ -100,6 +100,20 @@ pub struct Config {
     pub post_install: Option<system::PostInstall>,
 }
 
+impl Config {
+    /// Returns the config without password hashes, which could be used to guess the passwords.
+    #[must_use]
+    pub fn without_password_hashes(&self) -> Self {
+        let mut config = self.clone();
+        let users = config.users.as_mut();
+        let accounts = users.and_then(|users| users.accounts.as_mut());
+        for account in accounts.into_iter().flatten() {
+            account.password_hash = None;
+        }
+        config
+    }
+}
+
 /// The config to start from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(

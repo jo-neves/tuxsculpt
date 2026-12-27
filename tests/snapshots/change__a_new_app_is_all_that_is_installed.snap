@@ -1,0 +1,8 @@
+---
+source: tests/change.rs
+expression: steps(&plan)
+---
+preflight.check: Check the computer
+packages.native: Install 1 package [vlc]
+settings.remove: Remove settings that nothing uses anymore
+state.write: Record what was changed

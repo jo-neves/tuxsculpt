@@ -436,3 +436,35 @@ fn the_wizard_does_not_read_a_config_from_its_own_input() {
         output.stderr
     );
 }
+
+#[test]
+fn a_computer_without_an_installed_system_has_nothing_to_manage() {
+    let files = Files::new(&valid(), &computer(&[]));
+    let file = files.path("config.json");
+    let config = text(&file);
+    let apply = ["apply", "--mode", "manage", "-c", config, "--yes", "--json"];
+    let plan = ["plan", "--mode", "manage", "-c", config, "--json"];
+    let validate = ["validate", "--mode", "manage", "-c", config, "--json"];
+    let commands: [&[&str]; 6] = [
+        &["status", "--json"],
+        &["undo", "--yes", "--json"],
+        &["undo", "3", "--dry-run", "--json"],
+        &apply,
+        &plan,
+        &validate,
+    ];
+    for args in commands {
+        let output = run(args);
+        assert_eq!(output.code, 3, "{args:?}: {}", output.stdout);
+        let problem = &output.json()["problems"][0];
+        assert_eq!(problem["code"], "not_managed", "{args:?}");
+        assert!(problem["fix"].is_string(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_hardware_report_is_never_about_this_system() {
+    let files = Files::new(&valid(), &computer(&[]));
+    assert_eq!(files.run("plan", &["--json"]).json()["mode"], "install");
+    assert_eq!(files.run("plan", &["--mode", "manage"]).code, 2);
+}

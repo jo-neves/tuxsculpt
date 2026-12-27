@@ -196,7 +196,7 @@ fn image(target: &Target) -> String {
 }
 
 /// Returns the program that runs containers here.
-fn engine() -> Result<&'static str, String> {
+pub(crate) fn engine() -> Result<&'static str, String> {
     ["docker", "podman"]
         .into_iter()
         .find(|engine| output(Command::new(engine).arg("version")).is_ok())

@@ -1,6 +1,8 @@
 //! Turning services on and off, the way each init system does it. The rest of the installer only
 //! names services.
 
+use std::collections::BTreeSet;
+
 use super::system::Chroot;
 use crate::{
     config::system::{DistroName, Init},
@@ -15,6 +17,27 @@ pub(in crate::exec) trait InitBackend {
     /// Stops starting services with the computer. Services that are already off stay off, and
     /// one that doesn't exist is a failure.
     fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure>;
+
+    /// Returns the services that start with the computer.
+    fn enabled(&self, chroot: Chroot) -> Result<BTreeSet<String>, Failure>;
+}
+
+/// Returns whether `service` is one of the `enabled` ones. systemd's have the kind in their name.
+pub(in crate::exec) fn is_enabled(enabled: &BTreeSet<String>, service: &str) -> bool {
+    enabled.contains(service) || enabled.contains(&format!("{service}.service"))
+}
+
+/// Returns the services in an output with 1 on each line, before `end`.
+fn listed(output: &str, end: char) -> BTreeSet<String> {
+    let names = output.lines().filter_map(|line| line.split(end).next());
+    let names = names.map(str::trim).filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
+}
+
+/// Returns the services in any of `OpenRC`'s runlevels.
+fn in_runlevels(chroot: Chroot) -> Result<BTreeSet<String>, Failure> {
+    let output = chroot.run("rc-update", ["show"])?;
+    Ok(listed(&output, '|'))
 }
 
 /// Returns the backend of `init` on `distro`. The others are refused before the first step, so the
@@ -67,6 +90,16 @@ impl InitBackend for Systemd {
             .chain(services.iter().copied());
         chroot.run("systemctl", args).map(|_| ())
     }
+
+    fn enabled(&self, chroot: Chroot) -> Result<BTreeSet<String>, Failure> {
+        let list = [
+            "list-unit-files",
+            "--state=enabled",
+            "--no-legend",
+            "--plain",
+        ];
+        Ok(listed(&chroot.run("systemctl", list)?, ' '))
+    }
 }
 
 /// Turns services on and off with `rc-update`, in the default runlevel.
@@ -107,6 +140,10 @@ impl InitBackend for Openrc {
         }
         Ok(())
     }
+
+    fn enabled(&self, chroot: Chroot) -> Result<BTreeSet<String>, Failure> {
+        in_runlevels(chroot)
+    }
 }
 
 /// Turns Debian's init scripts on and off. Its tool keeps `OpenRC`'s runlevels in step, and fails
@@ -129,6 +166,10 @@ impl InitBackend for InitScripts {
 
     fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
         Self::update(chroot, services, "disable")
+    }
+
+    fn enabled(&self, chroot: Chroot) -> Result<BTreeSet<String>, Failure> {
+        in_runlevels(chroot)
     }
 }
 
@@ -187,6 +228,12 @@ impl InitBackend for Runit {
             InitScripts.disable(chroot, &[service])?;
         }
         Ok(())
+    }
+
+    fn enabled(&self, chroot: Chroot) -> Result<BTreeSet<String>, Failure> {
+        // The scripts that start in runlevel 2 are links such as `S01cron`.
+        let list = "ls /etc/service; ls /etc/rc2.d | sed -n 's/^S[0-9][0-9]//p'";
+        Ok(listed(&chroot.run("sh", ["-c", list])?, ' '))
     }
 }
 
@@ -347,6 +394,28 @@ mod tests {
             (DistroName::Debian, Init::S6),
         ] {
             assert!(backend(distro, init).is_err(), "{distro} {init:?}");
+        }
+    }
+
+    #[test]
+    fn each_init_system_lists_what_is_on() {
+        let lists: [(&dyn InitBackend, &str); 3] = [
+            (
+                &Systemd,
+                "sshd.service enabled disabled\ncups.socket enabled -\n",
+            ),
+            (
+                &Openrc,
+                "            sshd | default\n     cups.socket | boot default\n",
+            ),
+            (&Runit, "sshd\ncups.socket\n"),
+        ];
+        for (backend, output) in lists {
+            let runner = Recorder::default().answer("", output);
+            let enabled = backend.enabled(Chroot { runner: &runner }).unwrap();
+            assert_eq!(enabled.len(), 2);
+            assert!(is_enabled(&enabled, "sshd") && is_enabled(&enabled, "cups.socket"));
+            assert!(!is_enabled(&enabled, "cups"));
         }
     }
 }

@@ -21,6 +21,7 @@ use serde::{
 use crate::config::system::{DistroName, Firmware, Init};
 
 pub use self::explain::{ExplainError, Explanation, ValueHelp, explain};
+pub(crate) use self::explain::{FIXED_AFTER_INSTALL, RISKY_TO_CHANGE, is_below};
 pub use self::options::option_paths;
 
 /// Changes when packages are renamed, replaced or dropped, so installed systems can be migrated.

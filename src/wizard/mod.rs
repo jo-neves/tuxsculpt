@@ -1,4 +1,4 @@
-//! The install wizard: a terminal interface that edits a config. It only changes the config;
+//! The wizard: a terminal interface that edits the config of a new or an installed system. It only changes the config;
 //! planning and installing are the same as on the command line.
 
 mod app;
@@ -6,6 +6,7 @@ mod draft;
 mod form;
 mod plain;
 mod question;
+mod system;
 mod text;
 mod theme;
 mod view;
@@ -27,6 +28,7 @@ use self::{
 pub(crate) use self::{
     app::End,
     draft::{DEFAULT_FILE, Draft},
+    system::{Outside, System},
 };
 
 /// Puts the terminal back when dropped, so it's put back after a crash too. Ratatui's own panic

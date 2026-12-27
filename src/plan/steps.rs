@@ -686,11 +686,12 @@ impl Builder<'_> {
         let Some(post_install) = &self.resolved.config.post_install else {
             return;
         };
-        for (index, file) in post_install.files.iter().flatten().enumerate() {
+        for file in post_install.files.iter().flatten() {
             let destination = file.destination.as_str();
             self.add(
                 Phase::PostInstall,
-                &format!("post_install.file.{}", index + 1),
+                // Not a number, because that would change when another file is left out.
+                &format!("post_install.file.{destination}"),
                 &format!("Copy {} to {destination}", file.source),
                 Action::CopyFile {
                     source: file.source.clone(),

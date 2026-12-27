@@ -2,7 +2,6 @@
 
 use super::{
     init::Openrc,
-    storage::TARGET,
     system::{self, Chroot},
 };
 use crate::{
@@ -13,7 +12,7 @@ use crate::{
         text::HttpsUrl,
     },
     exec::{
-        Failure,
+        Failure, TARGET,
         command::{Cmd, run_with_retries},
     },
     resolve::Resolved,
@@ -30,7 +29,7 @@ const KEY: &str =
     include_str!("../../../catalog/keys/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub");
 /// Alpine's own parts, and the full versions of programs that the next steps use, because
 /// `BusyBox` doesn't have all of their options.
-const BASE_PACKAGES: [&str; 13] = [
+pub(super) const BASE_PACKAGES: [&str; 14] = [
     "alpine-base",
     "coreutils",
     // Checks the EFI partition on each start.
@@ -39,6 +38,8 @@ const BASE_PACKAGES: [&str; 13] = [
     "eudev",
     "findutils",
     "grep",
+    // Finds the disks when the system is changed later.
+    "lsblk",
     // Runs programs as a user.
     "runuser",
     "sed",
@@ -347,6 +348,8 @@ mod tests {
             "--repositories-file /run/tuxsculpt/apk/repositories",
             "--initdb",
             " alpine-base ",
+            // Finds the disks when the system is changed later.
+            " lsblk ",
             " eudev ",
             " mkinitfs",
         ] {

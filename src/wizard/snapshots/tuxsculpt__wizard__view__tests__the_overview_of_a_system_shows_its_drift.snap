@@ -1,0 +1,28 @@
+---
+source: src/wizard/view.rs
+expression: "screen(&mut app_of_system(), 80, 24)"
+---
+╭tuxsculpt─────────────╮╭Overview──────────────────────────────────────────────╮
+│● Overview            ││Installed: 2026-12-01 10:00                           │
+│○ Distro              ││Last change: 2026-12-20 18:30                         │
+│○ Disk                ││                                                      │
+│○ Encryption          ││⚠ Changed outside tuxsculpt. Changes you apply here   │
+│○ Dual-boot           ││leave it as it is, but they ask before replacing files│
+│○ Kernel and init     ││you edited.                                           │
+│○ Boot                ││  Packages installed                                  │
+│○ Language            ││    htop                                              │
+│○ Graphics            ││                                                      │
+│○ Hardware            ││Press Tab to go through the settings. The last page   │
+│○ Network and sound   ││shows what will change.                               │
+│○ Desktop             ││                                                      │
+│○ Shell               ││                                                      │
+│○ Fonts and themes    ││                                                      │
+│○ Dotfiles            ││                                                      │
+│○ Apps                ││                                                      │
+│○ Programming         ││                                                      │
+│○ Security            ││                                                      │
+│○ Gaming              ││                                                      │
+╰──────────────────────╯╰──────────────────────────────────────────────────────╯
+✓ Nothing to change                                                             
+                                                                                
+↑↓ scroll  Tab next step  s save  q quit

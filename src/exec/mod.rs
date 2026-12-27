@@ -1,19 +1,23 @@
 //! Installs a system by running the steps of a plan.
 
 mod cancel;
+mod change;
 mod command;
 mod journal;
 mod lock;
 mod preflight;
+mod private_file;
 mod progress;
 mod records;
 mod secrets;
 mod session;
+mod state;
 mod support;
 mod target;
 #[cfg(test)]
 mod testing;
 mod tools;
+mod tracked;
 
 use std::{
     fs,
@@ -24,15 +28,19 @@ use std::{
 use jiff::{Zoned, civil::Date};
 use serde::Serialize;
 
+#[cfg(test)]
+pub(crate) use self::change::Drift;
 use self::{
     cancel::Cancel,
     command::{Runner, System},
     journal::Journal,
     lock::{Lock, LockError},
-    session::Session,
-    target::{Installer, storage::TARGET},
+    session::{Session, Work as _},
+    target::Installer,
+    tracked::Tracked,
 };
 pub(crate) use self::{
+    change::{Changed, Differences, Status, forget},
     progress::Format,
     records::{from_disk, from_this_computer},
     secrets::Secrets,
@@ -41,16 +49,20 @@ use crate::{
     config::{Config, text::SecretRef},
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
-    plan::{Action, NeedKind, Plan, plan},
+    plan::{Action, Mode, NeedKind, Plan, plan},
     record::log,
     resolve::{Resolved, resolve},
 };
 
 /// Where logs and the journal are while installing. It's in memory, so it's gone after a restart.
 const FOLDER: &str = "/run/tuxsculpt";
+/// Where the new system is mounted. It's below `/run`, so it can't hide anything of this system.
+const TARGET: &str = "/run/tuxsculpt/target";
 /// Where they're kept on the new system.
 const INSTALLED_FOLDER: &str = "/var/log/tuxsculpt";
 const CONFIRM: &str = "--yes";
+/// The solution of a problem that only another config solves.
+const IN_CONFIG: &str = "Change the config, then install again without \"--resume\".";
 const MISSING_SECRET: &str = "missing_secret";
 
 /// Why an install step stopped.
@@ -70,8 +82,7 @@ impl Failure {
     /// A problem that only a change to the config solves. The plan changes with the config, so the
     /// install can't be continued.
     fn in_config(code: &'static str, message: String) -> Self {
-        let problem = Diagnostic::general(code, message)
-            .fix("Change the config, then install again without \"--resume\".");
+        let problem = Diagnostic::general(code, message).fix(IN_CONFIG);
         Self::Problem(Box::new(problem))
     }
 
@@ -94,10 +105,20 @@ fn succeeded<T>(result: Result<T, Failure>) -> Result<bool, Failure> {
     })
 }
 
+/// Returns the problem of a command that only root can run, because of what `message` says.
+fn needs_root(message: &str) -> Diagnostic {
+    Diagnostic::general("needs_root", message.to_owned())
+        .fix("Run the same command with sudo. Add \"--preserve-env\" if your secrets are in environment variables.")
+}
+
+const INSTALL_NEEDS_ROOT: &str = "Installing a system needs root access.";
+
 /// What the user asked for.
 pub(crate) struct Request<'a> {
     /// The config. Continuing an install also works without it, unless it has password hashes.
     pub(crate) config: Option<&'a Config>,
+    /// Whether to install a system or change this one. Decided by the config when left out.
+    pub(crate) mode: Option<Mode>,
     /// Continue an interrupted install.
     pub(crate) resume: bool,
     /// The only plan the user agreed to.
@@ -184,43 +205,122 @@ impl Job {
         if !unsupported.is_empty() {
             return Err(Stop::new(Reason::NotReady, unsupported));
         }
-        if request.plan_id.is_some_and(|id| id != self.plan.plan_id) {
-            return Err(Stop::not_ready(
-                Diagnostic::general(
-                    "plan_changed",
-                    "The plan isn't the one you agreed to. The config, the disks or tuxsculpt changed since."
-                        .to_owned(),
-                )
-                .fix("Run \"tuxsculpt plan\" again, check it, and use its new ID."),
-            ));
-        }
-        let missing = missing(&self.plan, request);
-        if !missing.is_empty() {
-            return Err(Stop::new(Reason::NeedsConfirmation, missing));
-        }
-        Ok(())
+        agreed_to(&self.plan, request, true)
     }
 }
 
-/// Installs a system, or continues an interrupted install. Never asks anything.
-pub(crate) fn apply(request: &Request) -> Result<Installed, Stop> {
+/// Checks that the user agreed to this plan. One that does nothing only has to be the right one.
+fn agreed_to(plan: &Plan, request: &Request, does_anything: bool) -> Result<(), Stop> {
+    if request.plan_id.is_some_and(|id| id != plan.plan_id) {
+        return Err(Stop::not_ready(
+            Diagnostic::general(
+                "plan_changed",
+                "The plan isn't the one you agreed to. The config, the system or tuxsculpt changed since."
+                    .to_owned(),
+            )
+            .fix("Run \"tuxsculpt plan\" again, check it, and use its new ID."),
+        ));
+    }
+    let missing = if does_anything {
+        missing(plan, request)
+    } else {
+        Vec::new()
+    };
+    if !missing.is_empty() {
+        return Err(Stop::new(Reason::NeedsConfirmation, missing));
+    }
+    Ok(())
+}
+
+/// What applying a config did.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Outcome {
+    Installed(Installed),
+    Changed(Changed),
+}
+
+/// Installs a system, changes this one, or continues either. Never asks anything.
+pub(crate) fn apply(request: &Request) -> Result<Outcome, Stop> {
     // Before looking at the disks, because another install uses them. Without root access, the
     // config is still checked first.
     let lock = preflight::is_root().then(prepare).transpose()?;
+    let system = this_computer();
+    if let Some(managed) = change::managed(&system, request.config, request.mode)? {
+        system.cancel.listen().map_err(|error| no_signals(&error))?;
+        if let Some(changed) = managed.apply(request)? {
+            return Ok(Outcome::Changed(changed));
+        }
+    }
+    install(request, lock.as_ref()).map(Outcome::Installed)
+}
+
+/// Plans the change to this computer's system. Returns `None` when `config` is for a new one.
+pub(crate) fn plan_change(config: &Config, mode: Option<Mode>) -> Result<Option<Plan>, Stop> {
+    let system = this_computer();
+    let Some(managed) = change::managed(&system, Some(config), mode)? else {
+        return Ok(None);
+    };
+    let plan = managed.plan(config);
+    plan.map(Some)
+        .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
+}
+
+/// Returns whether `tuxsculpt` installed this computer's system. Doesn't need root access.
+pub(crate) fn is_managed() -> bool {
+    Path::new(state::STATE_FILE).exists()
+}
+
+/// Returns what plans changes to this computer's system, for planning many times.
+pub(crate) fn planner() -> Result<impl Fn(&Config) -> Result<Plan, Vec<Diagnostic>>, Stop> {
+    change::this_system(&this_computer())?.into_planner()
+}
+
+/// Compares this computer's system with what was applied last.
+pub(crate) fn status() -> Result<Status, Stop> {
+    change::this_system(&this_computer())?.status()
+}
+
+/// Plans going back to before change `number`, or before the last one.
+pub(crate) fn plan_undo(number: Option<u32>) -> Result<Plan, Stop> {
+    change::this_system(&this_computer())?.plan_undo(number)
+}
+
+/// Goes back to before change `number`, or before the last one.
+pub(crate) fn undo(number: Option<u32>, request: &Request) -> Result<Changed, Stop> {
+    let _lock = preflight::is_root().then(prepare).transpose()?;
+    let system = this_computer();
+    let managed = change::this_system(&system)?;
+    system.cancel.listen().map_err(|error| no_signals(&error))?;
+    managed.undo(number, request)
+}
+
+fn this_computer() -> System {
+    System {
+        cancel: Cancel::default(),
+    }
+}
+
+fn no_signals(error: &std::io::Error) -> Stop {
+    let message = format!("Couldn't listen for Ctrl+C: {error}.");
+    Stop::not_ready(Diagnostic::general("signals_failed", message))
+}
+
+fn install(request: &Request, lock: Option<&Lock>) -> Result<Installed, Stop> {
     if request.resume && lock.is_some() {
         let job = interrupted(request)?;
         job.check(request)?;
         return run(job, request);
     }
     if request.resume {
-        return Err(Stop::not_ready(preflight::needs_root()));
+        return Err(Stop::not_ready(needs_root(INSTALL_NEEDS_ROOT)));
     }
     let hardware = linux::detect().ok();
     let config = request.config.cloned().unwrap_or_default();
     let job = Job::new(&config, hardware, Zoned::now().date())?;
     job.check(request)?;
     if lock.is_none() {
-        return Err(Stop::not_ready(preflight::needs_root()));
+        return Err(Stop::not_ready(needs_root(INSTALL_NEEDS_ROOT)));
     }
     run(job, request)
 }
@@ -284,10 +384,18 @@ fn missing(plan: &Plan, request: &Request) -> Vec<Diagnostic> {
     });
     let mut missing: Vec<_> = needs.collect();
     if !request.agreed.contains(&CONFIRM) {
-        let message = "Installing changes this computer.".to_owned();
+        let message = match plan.mode {
+            Mode::Install => "Installing changes this computer.",
+            Mode::Manage => "This changes the system you're using.",
+        };
+        let message = message.to_owned();
         let problem = Diagnostic::general("needs_confirmation", message);
+        let review = match plan.mode {
+            Mode::Install => "\"tuxsculpt plan\"",
+            Mode::Manage => "\"--dry-run\"",
+        };
         missing.push(problem.fix(format!(
-            "Check the steps with \"tuxsculpt plan\". If they're OK, add {CONFIRM}."
+            "Check the steps with {review}. If they're OK, add {CONFIRM}."
         )));
     }
     missing
@@ -308,7 +416,7 @@ fn prepare() -> Result<Lock, Stop> {
         LockError::Io(error) => fail(error),
         LockError::Held(process) => {
             let message =
-                format!("Another tuxsculpt is already installing. Its process ID is {process}.");
+                format!("Another tuxsculpt is already running. Its process ID is {process}.");
             let problem = Diagnostic::general("already_running", message)
                 .fix("Wait until it finishes, then try again.");
             Stop::new(Reason::Locked, vec![problem])
@@ -449,10 +557,7 @@ fn installed_folder() -> PathBuf {
 fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
     let folder = Path::new(FOLDER);
     let log = folder.join(log::FILE_NAME);
-    let cancel = Cancel::on_signals().map_err(|error| {
-        let message = format!("Couldn't listen for Ctrl+C: {error}.");
-        Stop::not_ready(Diagnostic::general("signals_failed", message))
-    })?;
+    let cancel = Cancel::on_signals().map_err(|error| no_signals(&error))?;
     let system = System {
         cancel: cancel.clone(),
     };
@@ -493,9 +598,11 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
     journal
         .add_folder(folder)
         .map_err(|error| stop(journal::not_saved(&error)))?;
-    let _awake = session::Awake::start();
+    let _awake = session::Awake::start("Installing a system");
+    let tracked = Tracked::new_system(&system, journal.files.clone());
     let session = Session {
-        installer: Installer::new(&system, &resolved, &plan, request.secrets),
+        work: Installer::new(&tracked, &resolved, &plan, request.secrets),
+        tracked: &tracked,
         journal,
         cancel,
         format: request.format,
@@ -526,6 +633,7 @@ mod tests {
     fn request<'a>(secrets: &'a Secrets, agreed: &[&'static str]) -> Request<'a> {
         Request {
             config: None,
+            mode: None,
             resume: false,
             plan_id: None,
             agreed: agreed.to_vec(),
@@ -651,7 +759,7 @@ mod tests {
             let step = plan
                 .steps
                 .iter()
-                .find(|step| step.id == "post_install.file.1")
+                .find(|step| step.id == "post_install.file./etc/a")
                 .unwrap();
             installer.perform(step).unwrap();
             runner.find(wanted);

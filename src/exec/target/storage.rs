@@ -11,7 +11,7 @@ use self::table::Table;
 use crate::{
     config::storage::{Filesystem, ImageFormat, PartitionTable, Subvolume},
     exec::{
-        Failure,
+        Failure, TARGET,
         command::{Cmd, Runner},
         journal::{Journal, Layout},
         succeeded,
@@ -20,8 +20,6 @@ use crate::{
     resolve::Resolved,
 };
 
-/// Where the new system is mounted. It's below `/run`, so it can't hide anything of this system.
-pub(in crate::exec) const TARGET: &str = "/run/tuxsculpt/target";
 /// What the names of LUKS volumes start with while installing. Others may be taken on this computer.
 pub(in crate::exec) const VOLUME_PREFIX: &str = "tuxsculpt-";
 /// GPT partition type for GRUB's core image.
@@ -51,6 +49,8 @@ pub(in crate::exec) struct Storage<'a> {
     /// Names of the encrypted partitions.
     encrypted: Vec<String>,
     passphrase: Option<String>,
+    /// What the names of open LUKS volumes start with.
+    volume_prefix: &'static str,
     layout: Layout,
     /// The number of each partition on the disk, by its name in the plan.
     numbers: BTreeMap<String, u32>,
@@ -123,6 +123,7 @@ impl<'a> Storage<'a> {
                 .unwrap_or_default(),
             encrypted: Vec::new(),
             passphrase: passphrase.map(str::to_owned),
+            volume_prefix: VOLUME_PREFIX,
             layout: Layout::default(),
             numbers: BTreeMap::new(),
             shared: Shared::new(resolved),
@@ -151,6 +152,13 @@ impl<'a> Storage<'a> {
     /// Returns whether the partitions are the ones in the journal.
     pub(in crate::exec) fn has_partitions_of(&self, journal: &Journal) -> bool {
         journal.has_layout(&self.layout)
+    }
+
+    /// Uses the partitions that the running system started from. It unlocked them by their own
+    /// names.
+    pub(in crate::exec) fn use_running(&mut self) -> Result<(), Failure> {
+        self.volume_prefix = "";
+        self.find_partitions()
     }
 
     /// Uses the partitions that are already on the disk.
@@ -625,7 +633,7 @@ impl<'a> Storage<'a> {
     /// Returns where a partition's filesystem is, which is inside the encryption if there's any.
     fn filesystem_device(&self, name: &str) -> Result<String, Failure> {
         if self.is_encrypted(name) {
-            return Ok(format!("/dev/mapper/{VOLUME_PREFIX}{name}"));
+            return Ok(format!("/dev/mapper/{}{name}", self.volume_prefix));
         }
         self.partition_device(name)
     }
@@ -746,6 +754,7 @@ mod tests {
             subvolumes: Vec::new(),
             encrypted: Vec::new(),
             passphrase: None,
+            volume_prefix: VOLUME_PREFIX,
             layout: Layout::default(),
             numbers: BTreeMap::new(),
             shared: None,

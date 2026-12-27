@@ -17,7 +17,7 @@ mod screen;
 pub(super) use self::screen::{Body, Popup, Said, Screen, Tone};
 use super::{
     draft::Draft,
-    form::{Field, Kind, PAGES, Page},
+    form::{Field, Kind, Page},
     question::{self, Offer},
     text::Text,
 };
@@ -205,6 +205,7 @@ pub(super) enum Hit {
 pub(super) struct App {
     draft: Draft,
     text: Text,
+    pages: Vec<&'static Page>,
     page: usize,
     field: usize,
     visited: BTreeSet<usize>,
@@ -227,6 +228,7 @@ impl App {
     /// Starts at the first page. `save_to` is offered when saving.
     pub(super) fn new(draft: Draft, save_to: PathBuf, beginner: bool) -> Self {
         Self {
+            pages: draft.pages(),
             draft,
             text: Text::english(),
             page: 0,
@@ -246,7 +248,7 @@ impl App {
 
     /// Returns the page on screen.
     fn current_page(&self) -> &'static Page {
-        &PAGES[self.page]
+        self.pages[self.page]
     }
 
     /// Returns the question under the cursor. `None` on the review page.
@@ -256,6 +258,11 @@ impl App {
 
     /// Returns whether the page on screen is the review, which shows the plan.
     fn is_review(&self) -> bool {
+        self.current_page().id == "review"
+    }
+
+    /// Returns whether the page on screen only has something to read.
+    fn is_text(&self) -> bool {
         self.current_page().fields.is_empty()
     }
 
@@ -266,7 +273,7 @@ impl App {
 
     /// Shows another page, from its first question.
     fn go_to(&mut self, page: usize) {
-        self.page = page.min(PAGES.len() - 1);
+        self.page = page.min(self.pages.len() - 1);
         self.visited.insert(self.page);
         self.field = 0;
         self.scroll = 0;
@@ -307,8 +314,8 @@ impl App {
             KeyCode::BackTab | KeyCode::PageUp | KeyCode::Left => {
                 self.go_to(self.page.saturating_sub(1));
             }
-            KeyCode::Up if self.is_review() => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Down if self.is_review() => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::Up if self.is_text() => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down if self.is_text() => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Up => self.field = self.field.saturating_sub(1),
             KeyCode::Down => self.field = (self.field + 1).min(last),
             // Beginner mode keeps it open, so the key would only have an effect later.
@@ -327,7 +334,7 @@ impl App {
                 self.mode = Mode::Save(line(&self.save_to.display().to_string()));
             }
             KeyCode::Enter if self.is_review() => {
-                if self.draft.plan().is_some() {
+                if self.draft.is_ready() {
                     self.end = Some(End::Install);
                 }
             }
@@ -341,6 +348,10 @@ impl App {
         let Some(field) = self.current_field() else {
             return;
         };
+        if self.draft.is_read_only(field) {
+            self.note = Some(format!("⚠ {}.", self.text.get("help-fixed")));
+            return;
+        }
         match field.kind {
             Kind::Toggle | Kind::Secret(_) => question::cycle(&mut self.draft, field),
             Kind::Line | Kind::List | Kind::Words | Kind::Number => {
@@ -499,11 +510,22 @@ fn line(text: &str) -> Box<TextArea<'static>> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::collections::BTreeMap;
+
     use jiff::civil::Date;
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::detect::Hardware;
+    use crate::{
+        config::Config,
+        detect::Hardware,
+        plan::{Applied, change, plan},
+        resolve::resolve,
+        wizard::{
+            form::PAGES,
+            system::{Outside, System},
+        },
+    };
 
     pub(in crate::wizard) fn app() -> App {
         app_on(json!({}), None)
@@ -512,6 +534,67 @@ pub(super) mod tests {
     pub(in crate::wizard) fn app_on(document: Value, hardware: Option<Hardware>) -> App {
         let draft = Draft::new(document, hardware, Date::constant(2026, 12, 21));
         App::new(draft, PathBuf::from("my.json"), false)
+    }
+
+    /// Changes a system that has VLC, and that someone installed htop on.
+    pub(in crate::wizard) fn app_of_system() -> App {
+        App::new(draft_of_system(), PathBuf::from("my.json"), false)
+    }
+
+    pub(in crate::wizard) fn draft_of_system() -> Draft {
+        let config = json!({
+            "distro": { "name": "arch" }, "disk": { "target": "/dev/disk/by-id/x" },
+            "network": { "hostname": "pc" }, "apps": { "catalog": ["vlc"] },
+            "users": { "accounts": [
+                { "name": "ana", "admin": true, "password": { "secret": "ana" } },
+            ] },
+        });
+        let config: Config = serde_json::from_value(config).unwrap();
+        let today = Date::constant(2026, 12, 21);
+        let installed = plan(&config, None, today).unwrap();
+        let config = resolve(&config, None).unwrap().config;
+        let applied = Applied::new(&installed, &config);
+        let planner = move |config: &Config| {
+            change(&applied, config, None, &BTreeMap::new(), today).map(|change| change.plan)
+        };
+        let system = System {
+            planner: Box::new(planner),
+            config,
+            installed: "2026-12-01 10:00".to_owned(),
+            changed: Some("2026-12-20 18:30".to_owned()),
+            drift: vec![(Outside::PackagesAdded, vec!["htop".to_owned()])],
+        };
+        Draft::of_system(system, None, today)
+    }
+
+    #[test]
+    fn what_needs_a_reinstall_is_read_only_on_an_installed_system() {
+        let mut app = app_of_system();
+        let page = app.pages.iter().position(|page| page.id == "distro");
+        app.go_to(page.unwrap());
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(matches!(app.mode, Mode::Browse));
+        assert!(app.note.as_ref().unwrap().contains("without reinstalling"));
+    }
+
+    #[test]
+    fn a_password_that_stays_is_shown_as_set() {
+        let app = app_of_system();
+        let mut fields = PAGES.iter().flat_map(|page| page.fields);
+        let field = fields
+            .find(|field| matches!(field.kind, Kind::Secret(_)) && field.path.contains("accounts"));
+        assert_eq!(question::show(&app.draft, &app.text, field.unwrap()), "Set");
+    }
+
+    #[test]
+    fn applying_needs_something_to_change() {
+        let mut app = app_of_system();
+        app.go_to(app.pages.len() - 1);
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.end, None);
+        app.draft.set("network.hostname", Some(json!("laptop")));
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.end, Some(End::Install));
     }
 
     fn press(app: &mut App, keys: &[KeyCode]) {

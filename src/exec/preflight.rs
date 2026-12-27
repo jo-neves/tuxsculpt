@@ -3,10 +3,14 @@
 use std::{fs, path::Path, time::Duration};
 
 use super::{
-    Failure,
+    Failure, TARGET,
     command::{self, Runner},
-    target::storage::{Storage, TARGET, VOLUME_PREFIX, partial_image},
-    target::{alpine, apt},
+    succeeded,
+    target::storage::{Storage, VOLUME_PREFIX, partial_image},
+    target::{
+        alpine, apt,
+        system::{Chroot, PACMAN_LOCK},
+    },
     tools::{self, HostManager},
 };
 use crate::{
@@ -49,16 +53,74 @@ pub(super) fn check(
     Ok(problems)
 }
 
-pub(super) fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
+/// Checks the running system before a change, and returns every problem at once.
+pub(super) fn check_change(
+    runner: &dyn Runner,
+    plan: &Plan,
+    resolved: &Resolved,
+) -> Result<Vec<Diagnostic>, Failure> {
+    let mut problems = Vec::new();
+    if uses_network(plan) {
+        problems.extend(network(runner, resolved)?);
+    }
+    let path = command::search_path();
+    let missing = tools::missing_for_change(resolved, plan, &path);
+    if let Some(manager) = HostManager::find(&path, Path::new("/")).filter(|_| !missing.is_empty())
+    {
+        let names: Vec<_> = missing.iter().map(|tool| tool.program.as_ref()).collect();
+        let message = format!("These programs are missing: {}.", names.join(", "));
+        problems.push(
+            Diagnostic::general("missing_tools", message)
+                .fix(manager.install_advice(&missing, false)),
+        );
+    }
+    problems.extend(battery(Path::new("/")));
+    problems.extend(files(plan));
+    problems.extend(busy(runner, plan, resolved)?);
+    Ok(problems)
 }
 
-pub(super) fn needs_root() -> Diagnostic {
-    Diagnostic::general(
-        "needs_root",
-        "Installing a system needs root access.".to_owned(),
-    )
-    .fix("Run the same command with sudo. Add \"--preserve-env\" if your secrets are in environment variables.")
+/// Returns whether a step downloads something.
+fn uses_network(plan: &Plan) -> bool {
+    plan.steps.iter().any(|step| {
+        matches!(
+            step.action,
+            Action::AddRepo { .. }
+                | Action::InstallPackages { .. }
+                | Action::InstallRelease { .. }
+                | Action::CloneRepository { .. }
+                | Action::ApplyDotfiles { .. }
+        )
+    })
+}
+
+/// Finds another program that's changing packages.
+fn busy(
+    runner: &dyn Runner,
+    plan: &Plan,
+    resolved: &Resolved,
+) -> Result<Option<Diagnostic>, Failure> {
+    let changes_packages = plan.steps.iter().any(|step| {
+        matches!(
+            step.action,
+            Action::InstallPackages { .. } | Action::RemovePackages { .. }
+        )
+    });
+    // The others wait for each other, and leave no lock behind.
+    if !changes_packages || resolved.target.distro != DistroName::Arch {
+        return Ok(None);
+    }
+    let lock = Chroot { runner }.run("test", ["-e", PACMAN_LOCK]);
+    Ok(succeeded(lock)?.then(|| {
+        let message = "Another program is installing packages.".to_owned();
+        Diagnostic::general("package_manager_busy", message).fix(format!(
+            "Wait until it finishes, then try again. If nothing is installing packages, delete {PACMAN_LOCK}."
+        ))
+    }))
+}
+
+pub(super) fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
 }
 
 fn missing_tools(
@@ -168,9 +230,8 @@ fn battery(root: &Path) -> Option<Diagnostic> {
         let percent: u8 = read(&folder, "capacity")?.parse().ok()?;
         (is_laptop_battery && percent < MIN_BATTERY_PERCENT).then_some(percent)
     })?;
-    let message = format!(
-        "The battery is at {low}%. Losing power during the install would leave the system unfinished."
-    );
+    let message =
+        format!("The battery is at {low}%. Losing power now would leave the system unfinished.");
     Some(Diagnostic::general("low_battery", message).fix("Plug in the charger, then try again."))
 }
 

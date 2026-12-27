@@ -8,7 +8,7 @@ use std::{
 use super::{
     app::{End, Picker},
     draft::Draft,
-    form::{self, Field, Kind, PAGES},
+    form::{self, Field, Kind},
     question,
     text::Text,
 };
@@ -62,6 +62,9 @@ impl<R: BufRead, W: Write> Plain<R, W> {
         }
         if found.fixed_after_install {
             self.say("help-fixed")?;
+        }
+        if found.risky_to_change {
+            self.say("help-risky")?;
         }
         Ok(())
     }
@@ -274,9 +277,15 @@ pub(super) fn run(
         beginner,
     };
     plain.say("plain-intro")?;
-    let questions: Vec<_> = PAGES
-        .iter()
+    for line in draft.overview(&plain.text) {
+        writeln!(plain.output, "{line}")?;
+    }
+    let questions: Vec<_> = draft
+        .pages()
+        .into_iter()
         .flat_map(|page| page.fields.iter().map(move |field| (page, field)))
+        // They can't be answered, and hearing each one takes time.
+        .filter(|(_, field)| !draft.is_read_only(field))
         .collect();
     let mut position = 0;
     let mut page_shown = "";
@@ -296,10 +305,14 @@ pub(super) fn run(
     for line in question::summary(draft, &plain.text) {
         writeln!(plain.output, "{line}")?;
     }
-    if plain.save(draft, save_to)?.is_none() || draft.plan().is_none() {
+    if plain.save(draft, save_to)?.is_none() || !draft.is_ready() {
         return Ok(End::Quit);
     }
-    plain.say("plain-install")?;
+    plain.say(if draft.is_change() {
+        "plain-change"
+    } else {
+        "plain-install"
+    })?;
     let agreed = plain.read()?.as_deref() == Some("y");
     Ok(if agreed { End::Install } else { End::Quit })
 }
@@ -310,6 +323,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::wizard::{app::tests::draft_of_system, form::PAGES};
+
+    #[test]
+    fn a_change_starts_with_the_overview_and_skips_what_is_fixed() {
+        let mut draft = draft_of_system();
+        let mut output = Vec::new();
+        run(
+            &mut draft,
+            Path::new("my.json"),
+            false,
+            "q\n".as_bytes(),
+            &mut output,
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("    htop\n"), "{output}");
+        assert!(
+            !output.contains("== Preset ==") && !output.contains("== Disk =="),
+            "{output}"
+        );
+    }
 
     fn run_with(input: &str) -> (End, Draft, String) {
         run_as(input, false)

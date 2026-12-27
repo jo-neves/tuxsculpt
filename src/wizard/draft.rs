@@ -10,12 +10,16 @@ use std::{
 use jiff::civil::Date;
 use serde_json::{Map, Value, json};
 
-use super::form;
+use super::{
+    form::{self, Field, Page},
+    system::System,
+    text::Text,
+};
 use crate::{
     config::{Config, layers},
     detect::{Disk, Gpu, Hardware},
     diagnostic::Diagnostic,
-    plan::{Plan, plan},
+    plan::{Plan, is_fixed, plan},
 };
 
 /// Where the config is saved when no other file was opened. Relative paths in a new config are
@@ -33,6 +37,8 @@ pub(crate) struct Draft {
     changed: bool,
     /// The file the document was read from or saved to, which saving may replace.
     file: Option<PathBuf>,
+    /// The system to change, instead of installing one.
+    system: Option<System>,
 }
 
 /// Feeds the document to [`layers::load`], which reads it as standard input.
@@ -59,9 +65,75 @@ impl Draft {
             check: Err(Vec::new()),
             changed: false,
             file: None,
+            system: None,
         };
         draft.refresh();
         draft
+    }
+
+    /// Starts from the config of an installed system, to change it.
+    pub(crate) fn of_system(system: System, hardware: Option<Hardware>, today: Date) -> Self {
+        // A config only holds text, numbers, lists and maps with text keys, which always convert.
+        let document = serde_json::to_value(&system.config).expect("a config converts to JSON");
+        let mut draft = Self {
+            system: Some(system),
+            ..Self::new(document, hardware, today)
+        };
+        draft.refresh();
+        draft
+    }
+
+    /// Returns whether this changes an installed system.
+    pub(super) fn is_change(&self) -> bool {
+        self.system.is_some()
+    }
+
+    /// Returns whether there's something to do.
+    pub(super) fn is_ready(&self) -> bool {
+        self.plan().is_some_and(|plan| !plan.steps.is_empty())
+    }
+
+    /// Returns the pages to ask about.
+    pub(super) fn pages(&self) -> Vec<&'static Page> {
+        form::pages(self.is_change())
+    }
+
+    /// Returns whether a question can't be answered, because only a new install could change it.
+    pub(super) fn is_read_only(&self, field: &Field) -> bool {
+        self.is_change() && is_fixed(&form::help_path(field.path))
+    }
+
+    /// Returns whether an answer is the one that the installed system already has.
+    pub(super) fn is_applied(&self, path: &str) -> bool {
+        let Some(system) = &self.system else {
+            return false;
+        };
+        let applied = serde_json::to_value(&system.config).unwrap_or_default();
+        self.own(path).is_some() && find(&applied, path) == self.own(path)
+    }
+
+    /// Returns the lines about the installed system.
+    pub(super) fn overview(&self, text: &Text) -> Vec<String> {
+        let system = self.system.as_ref();
+        system.map_or_default(|system| system.overview(text))
+    }
+
+    /// Returns what differs from the installed system, 1 option on each line.
+    pub(super) fn differences(&self, text: &Text) -> Vec<String> {
+        let (Some(system), Ok(config)) = (&self.system, self.config()) else {
+            return Vec::new();
+        };
+        system.differences(text, &config)
+    }
+
+    /// Returns the config that the document amounts to.
+    ///
+    /// # Errors
+    ///
+    /// Fails when it isn't a config.
+    pub(crate) fn config(&self) -> Result<Config, Diagnostic> {
+        let input = Document(self.rebased().to_string());
+        layers::load(&["-".to_owned()], &[], &input)
     }
 
     /// Lets saving replace `file`, which the document was read from.
@@ -242,12 +314,13 @@ impl Draft {
 
     /// Checks the document again, through the same pipeline as "plan".
     fn refresh(&mut self) {
-        let input = Document(self.rebased().to_string());
-        let loaded: Result<Config, _> = layers::load(&["-".to_owned()], &[], &input);
-        self.check = match loaded {
+        self.check = match self.config() {
             Ok(config) => {
                 self.merged = serde_json::to_value(&config).unwrap_or_default();
-                plan(&config, self.hardware.as_ref(), self.today)
+                match &self.system {
+                    Some(system) => (system.planner)(&config),
+                    None => plan(&config, self.hardware.as_ref(), self.today),
+                }
             }
             Err(problem) => Err(vec![problem]),
         };

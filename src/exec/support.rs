@@ -10,7 +10,7 @@ use crate::{
         hardware::{HybridGraphics, NetworkManager},
         security::Firewall,
         storage::{DiskScheme, Filesystem, OtherSystem, SwapKind, UnlockMethod},
-        system::{Bootloader, DistroName, Firmware, Init},
+        system::{Bootloader, DistroName, Firmware, Init, SnapshotTool},
     },
     diagnostic::Diagnostic,
     exec::target::boot::limine,
@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 57] = [
+const SUPPORTED: [&str; 58] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -60,6 +60,7 @@ const SUPPORTED: [&str; 57] = [
     "audio",
     "desktop",
     "shell",
+    "snapshots.tool",
     "fonts",
     "themes",
     "dotfiles",
@@ -291,10 +292,38 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
     distro_values(resolved)
         .into_iter()
         .chain(loader_values(resolved))
+        .chain(snapshot_values(resolved))
         .chain(checks)
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
+}
+
+/// Checks how snapshots are taken, like [`distro_values`].
+fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3] {
+    let config = &resolved.config;
+    let snapshots = config.snapshots.as_ref();
+    let snapshots = snapshots.and_then(|snapshots| snapshots.tool);
+    let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
+    let swap = swap.and_then(|swap| swap.kind);
+    [
+        (
+            snapshots != Some(SnapshotTool::Timeshift),
+            "snapshots.tool",
+            "Timeshift can't be set up yet. Use Snapper on btrfs.",
+        ),
+        (
+            // btrfs can't take a snapshot of a subvolume with a swap file that's in use.
+            snapshots != Some(SnapshotTool::Snapper) || swap != Some(SwapKind::File),
+            "disk.swap",
+            "Snapper can't work next to a swap file yet. Use a swap partition or zram.",
+        ),
+        (
+            snapshots != Some(SnapshotTool::Snapper) || resolved.init == Init::Systemd,
+            "snapshots.tool",
+            "Snapper needs systemd so far.",
+        ),
+    ]
 }
 
 /// Checks the bootloader, like [`distro_values`].
@@ -484,6 +513,9 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         Action::InstallPackages { manager, .. } => {
             matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
         }
+        Action::RemovePackages { manager, .. } => {
+            matches!(manager, Manager::Native | Manager::Flatpak)
+        }
         // Each repo is added with its own distro's tools, and a config may allow any of them.
         Action::AddRepo { repo, .. } => {
             let from_sources = Catalog::get()
@@ -523,6 +555,7 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
                     | "package_management"
                     | "security"
                     | "shell"
+                    | "snapshots"
                     | "themes"
             )
         }
@@ -543,6 +576,11 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         | Action::CopyFile { .. }
         | Action::RunScript { .. }
         | Action::ApplyDotfiles { .. }
+        | Action::TakeSnapshot
+        | Action::BackUpBoot
+        | Action::RestoreSnapshot { .. }
+        | Action::RestoreFiles { .. }
+        | Action::RemoveOldSettings
         | Action::WriteState
         | Action::Unmount => true,
         Action::Raid { .. }

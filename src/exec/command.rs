@@ -1,6 +1,7 @@
 //! Runs other programs, and logs each one with its arguments, output and duration.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
     fmt,
@@ -13,8 +14,9 @@ use std::{
 };
 
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+use serde::{Deserialize, Serialize};
 
-use super::{Failure, cancel::Cancel};
+use super::{Failure, TARGET, cancel::Cancel};
 use crate::{config::text::SecretRef, record::secret};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -25,6 +27,20 @@ const LOGGED_END: usize = 8 * 1024;
 const MAX_ATTEMPTS: u32 = 5;
 const FIRST_DELAY: Duration = Duration::from_secs(2);
 
+/// The files that `tuxsculpt` wrote on a system, by path.
+pub(super) type Files = BTreeMap<String, Written>;
+
+/// A file that `tuxsculpt` wrote.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Written {
+    /// The IDs of the steps that wrote it.
+    pub(super) steps: BTreeSet<String>,
+    /// Whether there was no file before.
+    pub(super) is_new: bool,
+    /// A digest of what was written, to notice when someone edits it.
+    pub(super) digest: String,
+}
+
 /// A program to run, with its arguments. No shell is involved, so nothing in them is ever run.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Cmd {
@@ -32,6 +48,8 @@ pub(super) struct Cmd {
     args: Vec<String>,
     /// Written to standard input. May be secret, so it's never logged.
     input: Option<Vec<u8>>,
+    /// The file it writes on the system it's for.
+    writes: Option<String>,
     can_be_stopped: bool,
 }
 
@@ -41,6 +59,7 @@ impl Cmd {
             program: program.to_owned(),
             args: args.into_iter().map(Into::into).collect(),
             input: None,
+            writes: None,
             can_be_stopped: true,
         }
     }
@@ -48,6 +67,35 @@ impl Cmd {
     pub(super) fn input(mut self, input: impl Into<Vec<u8>>) -> Self {
         self.input = Some(input.into());
         self
+    }
+
+    /// Says which file of the system it writes, by its path there.
+    pub(super) fn writing(mut self, path: &str) -> Self {
+        self.writes = Some(path.to_owned());
+        self
+    }
+
+    pub(super) fn writes(&self) -> Option<&str> {
+        self.writes.as_deref()
+    }
+
+    /// Returns the same command for the system that's running, instead of the one at [`TARGET`].
+    pub(super) fn on_this_system(&self) -> Self {
+        let mut command = self.clone();
+        if command.program == "arch-chroot" && command.args.len() > 1 {
+            command.program = command.args.remove(1);
+            command.args.remove(0);
+        }
+        for arg in &mut command.args {
+            if arg == TARGET {
+                "/".clone_into(arg);
+            } else if let Some(path) = arg.strip_prefix(TARGET)
+                && path.starts_with('/')
+            {
+                *arg = path.to_owned();
+            }
+        }
+        command
     }
 
     /// Marks a command that has to finish, because stopping it would leave a disk or a package
@@ -60,6 +108,17 @@ impl Cmd {
     #[cfg(test)]
     pub(super) fn can_be_stopped(&self) -> bool {
         self.can_be_stopped
+    }
+
+    /// Returns the program, its arguments and its input.
+    #[cfg(test)]
+    pub(super) fn parts(&self) -> (&str, Vec<&str>, &[u8]) {
+        let args = self.args.iter().map(String::as_str).collect();
+        (
+            &self.program,
+            args,
+            self.input.as_deref().unwrap_or_default(),
+        )
     }
 
     #[cfg(test)]
@@ -96,6 +155,9 @@ pub(super) trait Runner {
 
     /// Waits before another attempt.
     fn wait(&self, delay: Duration) -> Result<(), Failure>;
+
+    /// Returns the files of the system that the commands wrote, if they were tracked.
+    fn files(&self) -> Files;
 }
 
 /// Runs a command that uses the network, again when it fails. Waits longer after each attempt, for
@@ -170,6 +232,10 @@ impl Runner for System {
             thread::sleep(POLL_INTERVAL);
         }
         Ok(())
+    }
+
+    fn files(&self) -> Files {
+        Files::new()
     }
 }
 
@@ -472,6 +538,10 @@ mod tests {
         fn wait(&self, delay: Duration) -> Result<(), Failure> {
             self.delays.borrow_mut().push(delay);
             Ok(())
+        }
+
+        fn files(&self) -> Files {
+            Files::new()
         }
     }
 

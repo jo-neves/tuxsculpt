@@ -863,7 +863,7 @@ fn actions_carry_every_setting() {
     assert_eq!(user["full_name"], "Ada Example");
     assert_eq!(user["login_shell"], "fish");
     assert_eq!(action(&plan, "dotfiles.apply")["packages"], json!(["nvim"]));
-    let file = action(&plan, "post_install.file.1");
+    let file = action(&plan, "post_install.file./etc/a");
     assert_eq!(
         (&file["owner"], &file["mode"]),
         (&json!("me"), &json!("0600"))

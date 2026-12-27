@@ -12,6 +12,9 @@ const NVIDIA_MODULES: &str = "MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_
 const MODULE_SETTINGS: &str = "/etc/modprobe.d/tuxsculpt-graphics.conf";
 const INITRAMFS_SETTINGS: &str = "/etc/mkinitcpio.conf.d/tuxsculpt-graphics.conf";
 const DRACUT_SETTINGS: &str = "/etc/dracut.conf.d/20-tuxsculpt-graphics.conf";
+/// What NVIDIA's driver needs, and what would break or slow down a system without it.
+pub(in crate::exec) const NVIDIA_FILES: [&str; 3] =
+    [MODULE_SETTINGS, INITRAMFS_SETTINGS, DRACUT_SETTINGS];
 /// Debian names its modules after the driver series it packages, and loads them under this name.
 const DEBIAN_MODULE: &str = "nvidia-current";
 

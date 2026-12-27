@@ -2,16 +2,14 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::{self, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use super::Failure;
+use super::{Failure, command::Files, private_file};
 use crate::{
     config::Config,
     detect::Hardware,
@@ -43,6 +41,9 @@ pub(super) struct Journal {
     layout: Layout,
     /// The IDs of the finished steps.
     pub(super) done: Vec<String>,
+    /// The files that those steps wrote.
+    #[serde(default)]
+    pub(super) files: Files,
     #[serde(skip)]
     folders: Vec<PathBuf>,
 }
@@ -54,7 +55,7 @@ impl Journal {
         config: &Config,
         hardware: Option<Hardware>,
     ) -> Self {
-        let kept = without_hashes(config);
+        let kept = config.without_password_hashes();
         Self {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             plan_id: plan_id.to_owned(),
@@ -64,6 +65,7 @@ impl Journal {
             hardware,
             layout: Layout::default(),
             done: Vec::new(),
+            files: Files::new(),
             folders: Vec::new(),
         }
     }
@@ -122,22 +124,11 @@ impl Journal {
         self.save()
     }
 
-    /// Writes a new file and then swaps it in, so that a power cut can't leave half a journal.
     pub(super) fn save(&self) -> io::Result<()> {
         let text = serde_json::to_string_pretty(self)?;
-        for folder in &self.folders {
-            let new = folder.join("journal.new");
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&new)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(new, folder.join(FILE_NAME))?;
-        }
-        Ok(())
+        self.folders
+            .iter()
+            .try_for_each(|folder| private_file::write(&folder.join(FILE_NAME), &text))
     }
 }
 
@@ -147,19 +138,6 @@ pub(super) fn not_saved(error: &io::Error) -> Failure {
         "journal_not_saved",
         format!("Couldn't save what's done so far: {error}."),
     )
-}
-
-/// Returns the config without password hashes, which could be used to guess the passwords.
-pub(super) fn without_hashes(config: &Config) -> Config {
-    let mut config = config.clone();
-    let accounts = config
-        .users
-        .as_mut()
-        .and_then(|users| users.accounts.as_mut());
-    for account in accounts.into_iter().flatten() {
-        account.password_hash = None;
-    }
-    config
 }
 
 #[cfg(test)]

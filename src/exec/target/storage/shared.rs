@@ -265,7 +265,7 @@ impl Storage<'_> {
 
     /// Copies the bootloader that starts when the firmware's entries don't, which is Windows' own.
     /// Some bootloaders replace it, and their packages already do when they're installed.
-    pub(super) fn keep_fallback(&self) -> Result<(), Failure> {
+    pub(in crate::exec) fn keep_fallback(&self) -> Result<(), Failure> {
         let (original, copy) = fallback();
         if self.shared.is_none() || !self.exists(&original)? || self.exists(&copy)? {
             return Ok(());
@@ -277,7 +277,7 @@ impl Storage<'_> {
     }
 
     /// Puts back the copy that [`Self::keep_fallback`] made, also when the install is cancelled.
-    pub(super) fn restore_fallback(&self) -> Result<(), Failure> {
+    pub(in crate::exec) fn restore_fallback(&self) -> Result<(), Failure> {
         let (original, copy) = fallback();
         if self.shared.is_none() || !self.exists(&copy)? {
             return Ok(());

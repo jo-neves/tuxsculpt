@@ -10,9 +10,15 @@ use crate::{
 };
 
 pub(super) const WALLPAPER: &str = "/usr/share/backgrounds/tuxsculpt.svg";
-const ENVIRONMENT: &str = "/etc/environment";
+pub(in crate::exec) const ENVIRONMENT: &str = "/etc/environment";
+/// The folder with the sources of the system's dconf settings.
+pub(in crate::exec) const DCONF_FOLDER: &str = "/etc/dconf/db/";
 const QT_THEME_VARIABLE: &str = "QT_QPA_PLATFORMTHEME=";
 const QT_THEME: &str = "QT_QPA_PLATFORMTHEME=qt6ct";
+
+/// Start Plasma's theme once, and then remove themselves.
+const KDE_START: &str = ".config/autostart/tuxsculpt-theme.desktop";
+const KDE_SCRIPT: &str = ".local/share/tuxsculpt-theme.sh";
 
 const WALLPAPER_IMAGE: &str = include_str!("../../../assets/theme/wallpaper.svg");
 const GTK_COLORS: &str = include_str!("../../../assets/theme/gtk.css");
@@ -165,13 +171,15 @@ fn with_qt_theme(environment: &str) -> String {
     let others = environment
         .lines()
         .filter(|line| !line.trim_start().starts_with(QT_THEME_VARIABLE));
-    others
-        .chain([QT_THEME])
-        .fold(String::new(), |mut text, line| {
-            text.push_str(line);
-            text.push('\n');
-            text
-        })
+    joined(others.chain([QT_THEME]))
+}
+
+fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    lines.fold(String::new(), |mut text, line| {
+        text.push_str(line);
+        text.push('\n');
+        text
+    })
 }
 
 /// Sets the defaults of GNOME, and of desktops that keep their settings in the same place.
@@ -184,8 +192,6 @@ fn system_defaults(chroot: Chroot, settings: &str) -> Result<(), Failure> {
 
 /// Writes Plasma's colors, and applies them and the wallpaper at the first start.
 fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
-    const START: &str = ".config/autostart/tuxsculpt-theme.desktop";
-    const SCRIPT: &str = ".local/share/tuxsculpt-theme.sh";
     /// Where Plasma keeps the wallpaper of each desktop.
     const PLASMA_DESKTOPS: &str = ".config/plasma-org.kde.plasma.desktop-appletsrc";
     const PROFILE: &str =
@@ -209,17 +215,43 @@ fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
          \x20   plasma-apply-wallpaperimage {WALLPAPER}\n\
          \x20   sleep \"$delay\"\n\
          \x20   if grep -qs {WALLPAPER} {folder}/{PLASMA_DESKTOPS}; then\n\
-         \x20       plasma-apply-colorscheme Tuxsculpt && rm -- {folder}/{START} {folder}/{SCRIPT}\n\
+         \x20       plasma-apply-colorscheme Tuxsculpt && rm -- {folder}/{KDE_START} {folder}/{KDE_SCRIPT}\n\
          \x20       exit\n\
          \x20   fi\n\
          done\n"
     );
-    home.write(SCRIPT, script)?;
+    home.write(KDE_SCRIPT, script)?;
     let start = format!(
         "[Desktop Entry]\nType=Application\nName=Apply the theme\nOnlyShowIn=KDE;\n\
-         Exec=sh {folder}/{SCRIPT}\n"
+         Exec=sh {folder}/{KDE_SCRIPT}\n"
     );
-    home.write(START, start)
+    home.write(KDE_START, start)
+}
+
+/// Returns whether a file is meant to be gone after the first start.
+pub(in crate::exec) fn removes_itself(path: &str) -> bool {
+    [KDE_START, KDE_SCRIPT]
+        .iter()
+        .any(|file| path.ends_with(&format!("/{file}")))
+}
+
+/// Takes the Qt theme out of the environment file, which was there before and has other lines too.
+pub(in crate::exec) fn remove_qt_theme(chroot: Chroot) -> Result<(), Failure> {
+    let current = chroot.run("cat", ["--", ENVIRONMENT])?;
+    if !current.lines().any(|line| line == QT_THEME) {
+        return Ok(());
+    }
+    let others = current.lines().filter(|line| *line != QT_THEME);
+    chroot.write(ENVIRONMENT, "0644", joined(others))
+}
+
+/// Compiles the system's dconf settings again, after their sources changed.
+pub(in crate::exec) fn update_dconf(chroot: Chroot) -> Result<(), Failure> {
+    // It can be gone together with the desktop.
+    if !succeeded(chroot.run("test", ["-x", "/usr/bin/dconf"]))? {
+        return Ok(());
+    }
+    chroot.run("dconf", ["update"]).map(|_| ())
 }
 
 #[cfg(test)]
@@ -367,6 +399,27 @@ mod tests {
         };
         assert!(!with("kde"));
         assert!(with("hyprland"));
+    }
+
+    #[test]
+    fn only_the_qt_theme_leaves_the_environment() {
+        let runner = Recorder::default().answer("cat", "EDITOR=nvim\nQT_QPA_PLATFORMTHEME=qt6ct\n");
+        remove_qt_theme(Chroot { runner: &runner }).unwrap();
+        let written = runner.find("install -D");
+        assert!(written.has_input("EDITOR=nvim\n") && !written.has_input("qt6ct"));
+        let runner = Recorder::default().answer("cat", "QT_QPA_PLATFORMTHEME=gtk3\n");
+        remove_qt_theme(Chroot { runner: &runner }).unwrap();
+        assert_eq!(runner.lines().len(), 1);
+    }
+
+    #[test]
+    fn dconf_is_only_updated_when_it_is_there() {
+        let runner = Recorder::default();
+        update_dconf(Chroot { runner: &runner }).unwrap();
+        runner.find("dconf update");
+        let runner = Recorder::default().fail("test -x");
+        update_dconf(Chroot { runner: &runner }).unwrap();
+        assert_eq!(runner.lines().len(), 1);
     }
 
     #[test]

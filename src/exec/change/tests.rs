@@ -1,0 +1,616 @@
+use std::{cell::RefCell, fmt::Write as _, time::Duration};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::exec::{
+    Format, Secrets,
+    command::Cmd,
+    command::Files,
+    testing::{TODAY, config, plan_for, resolved},
+};
+
+/// An Arch computer with real files in a temporary folder, and pretended packages and services.
+struct Computer {
+    root: tempfile::TempDir,
+    packages: RefCell<BTreeSet<String>>,
+    services: RefCell<BTreeSet<String>>,
+    /// Fails the commands that contain this.
+    broken: RefCell<Option<&'static str>>,
+    lines: RefCell<Vec<String>>,
+}
+
+impl Computer {
+    /// Returns one with the system that `setup` installs.
+    fn new(setup: &Value) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["var/lib/tuxsculpt", "etc", "boot"] {
+            fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let (plan, resolved) = (plan_for(setup), resolved(setup));
+        let mut state = State::new(&plan, &resolved, Files::new(), Software::default());
+        let packages = state.applied.packages(&[plan::Manager::Native]);
+        let packages: BTreeSet<_> = packages.into_iter().map(str::to_owned).collect();
+        let services = state.applied.services().into_iter().map(str::to_owned);
+        let services: BTreeSet<_> = services.collect();
+        state.software = Software {
+            packages: packages.clone(),
+            services: services.clone(),
+        };
+        state.save(root.path()).unwrap();
+        Self {
+            root,
+            packages: RefCell::new(packages),
+            services: RefCell::new(services),
+            broken: RefCell::new(None),
+            lines: RefCell::default(),
+        }
+    }
+
+    fn managed(&self) -> Managed<'_> {
+        Managed {
+            root: self.root.path().to_owned(),
+            runner: self,
+            cancel: Cancel::default(),
+            hardware: None,
+            today: TODAY,
+            state: State::read(self.root.path()).unwrap().unwrap(),
+            check: |_, _, _| Ok(Vec::new()),
+        }
+    }
+
+    #[track_caller]
+    fn apply(&self, setup: &Value) -> Changed {
+        self.try_apply(setup)
+            .unwrap_or_else(|stop| panic!("{stop:#?}"))
+    }
+
+    fn try_apply(&self, setup: &Value) -> Result<Changed, Stop> {
+        let config = config(setup);
+        let request = Request {
+            config: Some(&config),
+            ..request(&NO_SECRETS)
+        };
+        Ok(self.managed().apply(&request)?.unwrap())
+    }
+
+    fn undo(&self, number: Option<u32>) -> Result<Changed, Stop> {
+        self.managed().undo(number, &request(&NO_SECRETS))
+    }
+
+    fn state(&self) -> State {
+        self.managed().state
+    }
+
+    fn has(&self, package: &str) -> bool {
+        self.packages.borrow().contains(package)
+    }
+
+    /// Returns every file outside the records of `tuxsculpt`, with its contents.
+    fn files(&self) -> BTreeMap<String, String> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.root.path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.strip_prefix(self.root.path()).unwrap();
+                if name.starts_with("var/lib/tuxsculpt") {
+                    continue;
+                }
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let text = fs::read_to_string(&path).unwrap();
+                    files.insert(name.display().to_string(), text);
+                }
+            }
+        }
+        files
+    }
+
+    fn pacman(&self, args: &[&str]) -> Result<String, Failure> {
+        let mut packages = self.packages.borrow_mut();
+        let names = args.iter().skip_while(|arg| **arg != "--").skip(1);
+        let names = names.map(|name| (*name).to_owned());
+        let list = |end: &str| {
+            packages.iter().fold(String::new(), |mut text, name| {
+                writeln!(text, "{name}{end}").unwrap();
+                text
+            })
+        };
+        if args.contains(&"--groups") {
+            return Err(Failure::problem("command_failed", "No group.".to_owned()));
+        }
+        if args.contains(&"--query") {
+            let is_short = args.contains(&"--quiet");
+            return Ok(list(if is_short { "" } else { " 1" }));
+        }
+        if args.contains(&"--remove") {
+            names.for_each(|name| {
+                packages.remove(&name);
+            });
+        } else if args.contains(&"--sync") {
+            packages.extend(names);
+        }
+        Ok(String::new())
+    }
+
+    fn systemctl(&self, args: &[&str]) -> String {
+        let mut services = self.services.borrow_mut();
+        let names = args.iter().skip_while(|arg| **arg != "--").skip(1);
+        let names = names.map(|name| (*name).to_owned());
+        match args[0] {
+            "enable" => services.extend(names),
+            "disable" => names.for_each(|name| {
+                services.remove(&name);
+            }),
+            _ => {
+                let lines = services.iter().map(|name| format!("{name} enabled\n"));
+                return lines.collect();
+            }
+        }
+        String::new()
+    }
+}
+
+impl Runner for Computer {
+    fn run(&self, command: &Cmd) -> Result<String, Failure> {
+        let line = command.to_string();
+        self.lines.borrow_mut().push(line.clone());
+        if self.broken.borrow().is_some_and(|part| line.contains(part)) {
+            let message = format!("{line} failed.");
+            return Err(Failure::problem("command_failed", message));
+        }
+        let (program, args, input) = command.parts();
+        let last = args.last().copied().unwrap_or_default();
+        let path = self.root.path().join(last.trim_start_matches('/'));
+        if command.writes().is_some() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, input).unwrap();
+            return Ok(String::new());
+        }
+        match program {
+            "cat" => return Ok(fs::read_to_string(path).unwrap_or_default()),
+            "pacman" => return self.pacman(&args),
+            "systemctl" => return Ok(self.systemctl(&args)),
+            "test" if !path.exists() => {
+                return Err(Failure::problem("command_failed", "No.".to_owned()));
+            }
+            "snapper" if !self.has("snapper") => {
+                return Err(Failure::problem("command_failed", "No Snapper.".to_owned()));
+            }
+            "snapper" if args.contains(&"create") => {
+                return Ok(format!("{}\n", self.lines.borrow().len()));
+            }
+            "id" if args.contains(&"--user") => return Ok("1000\n".to_owned()),
+            _ => {}
+        }
+        Ok(String::new())
+    }
+
+    fn wait(&self, _delay: Duration) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn files(&self) -> Files {
+        Files::new()
+    }
+}
+
+static NO_SECRETS: std::sync::LazyLock<Secrets> = std::sync::LazyLock::new(Secrets::default);
+
+fn request(secrets: &Secrets) -> Request<'_> {
+    Request {
+        config: None,
+        mode: None,
+        resume: false,
+        plan_id: None,
+        agreed: vec!["--yes", "--allow-risky-changes"],
+        secrets,
+        install_tools: false,
+        format: Format::Text,
+    }
+}
+
+fn apps(names: &[&str]) -> Value {
+    json!({ "apps": { "catalog": names } })
+}
+
+fn code(stop: &Stop) -> &str {
+    stop.problems[0].code
+}
+
+#[test]
+fn an_app_is_replaced_and_comes_back() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    let before = (computer.packages.borrow().clone(), computer.files());
+    let changed = computer.apply(&apps(&["mpv"]));
+    assert!(changed.did_change && computer.has("mpv") && !computer.has("vlc"));
+    assert_eq!(changed.change, Some(1));
+    assert_eq!(computer.state().changes, [1]);
+
+    let undone = computer.undo(None).unwrap();
+    assert_eq!(undone.change, Some(2));
+    assert_eq!(
+        (computer.packages.borrow().clone(), computer.files()),
+        before
+    );
+    let state = computer.state();
+    assert_eq!((state.changes.as_slice(), state.last_change), (&[][..], 2));
+    assert_eq!(code(&computer.undo(None).unwrap_err()), "nothing_to_undo");
+}
+
+#[test]
+fn the_same_config_changes_nothing_and_needs_no_consent() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    let config = config(&apps(&["vlc"]));
+    let request = Request {
+        config: Some(&config),
+        agreed: Vec::new(),
+        ..request(&NO_SECRETS)
+    };
+    let changed = computer.managed().apply(&request).unwrap().unwrap();
+    assert!(!changed.did_change);
+    assert!(!Record::all(computer.root.path()).exists());
+}
+
+#[test]
+fn a_change_needs_consent_and_the_plan_that_was_reviewed() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    let config = config(&apps(&["mpv"]));
+    let run = |agreed: Vec<&'static str>, plan_id| {
+        let request = Request {
+            config: Some(&config),
+            agreed,
+            plan_id,
+            ..request(&NO_SECRETS)
+        };
+        computer.managed().apply(&request).unwrap_err()
+    };
+    assert_eq!(run(Vec::new(), None).reason, Reason::NeedsConfirmation);
+    assert_eq!(code(&run(vec!["--yes"], Some("other"))), "plan_changed");
+    assert!(computer.has("vlc"));
+}
+
+#[test]
+fn files_come_back_as_they_were_and_unused_ones_go() {
+    let computer = Computer::new(&json!({}));
+    let fonts = json!({ "fonts": { "rendering": { "hinting": "slight" } } });
+    fs::write(computer.root.path().join("etc/hostname"), "old\n").unwrap();
+    let before = computer.files();
+    let mut setup = fonts;
+    json_patch::merge(&mut setup, &json!({ "network": { "hostname": "new" } }));
+    computer.apply(&setup);
+    let after = computer.files();
+    assert_eq!(after["etc/hostname"], "new\n");
+    let added: Vec<_> = after
+        .keys()
+        .filter(|path| !before.contains_key(*path))
+        .collect();
+    assert!(added.iter().any(|path| path.contains("font")), "{added:?}");
+
+    // Leaving the fonts out removes their file.
+    computer.apply(&json!({ "network": { "hostname": "new" } }));
+    let without = computer.files();
+    assert!(
+        !without.keys().any(|path| path.contains("font")),
+        "{without:?}"
+    );
+
+    computer.undo(None).unwrap();
+    assert_eq!(computer.files(), after);
+    computer.undo(None).unwrap();
+    assert_eq!(computer.files(), before);
+}
+
+#[test]
+fn leaving_out_one_copied_file_keeps_the_other() {
+    let computer = Computer::new(&json!({}));
+    let setup = |names: &[&str]| {
+        let files = names.iter().map(|name| {
+            let source = computer.root.path().join(format!("boot/{name}"));
+            fs::write(&source, name).unwrap();
+            json!({ "source": source, "destination": format!("/etc/{name}") })
+        });
+        json!({ "post_install": { "files": files.collect::<Vec<_>>() } })
+    };
+    computer.apply(&setup(&["one", "two"]));
+    computer.apply(&setup(&["two"]));
+    let files = computer.files();
+    assert!(
+        files.contains_key("etc/two") && !files.contains_key("etc/one"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn undoing_an_earlier_change_undoes_the_later_ones_too() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    let before = computer.packages.borrow().clone();
+    computer.apply(&apps(&["mpv"]));
+    computer.apply(&apps(&["mpv", "firefox"]));
+    assert_eq!(code(&computer.undo(Some(7)).unwrap_err()), "unknown_change");
+    computer.undo(Some(1)).unwrap();
+    assert_eq!(*computer.packages.borrow(), before);
+    assert_eq!(computer.state().changes, [0; 0]);
+}
+
+/// Guessing would remove drivers and other packages that the hardware needs.
+#[test]
+fn a_system_with_unknown_hardware_is_not_changed() {
+    let stop = found(Err("Couldn't run lsblk.".to_owned())).unwrap_err();
+    assert_eq!(
+        (stop.reason, code(&stop)),
+        (Reason::NotReady, "hardware_unknown")
+    );
+}
+
+#[test]
+fn a_failed_change_blocks_others_and_can_be_continued() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    *computer.broken.borrow_mut() = Some("--sync");
+    let stop = computer.try_apply(&apps(&["mpv"])).unwrap_err();
+    assert_eq!(stop.reason, Reason::Failed);
+    let fix = stop.problems[0].fix.as_ref().unwrap();
+    assert!(
+        fix.contains("--resume") && fix.contains("tuxsculpt undo"),
+        "{fix}"
+    );
+    *computer.broken.borrow_mut() = None;
+    let stop = computer.try_apply(&apps(&["firefox"])).unwrap_err();
+    assert_eq!(code(&stop), "unfinished_change");
+    assert_eq!(computer.managed().status().unwrap().unfinished, Some(1));
+    let planner = computer.managed().into_planner();
+    assert_eq!(code(&planner.err().unwrap()), "unfinished_change");
+
+    let resume = Request {
+        resume: true,
+        ..request(&NO_SECRETS)
+    };
+    let changed = computer.managed().apply(&resume).unwrap().unwrap();
+    assert_eq!(changed.change, Some(1));
+    assert!(computer.has("mpv") && !computer.has("vlc"));
+    assert!(computer.managed().apply(&resume).unwrap().is_none());
+}
+
+#[test]
+fn a_failed_change_can_be_undone_even_when_that_fails_once() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    let before = computer.packages.borrow().clone();
+    *computer.broken.borrow_mut() = Some("--sync");
+    computer.try_apply(&apps(&["mpv"])).unwrap_err();
+    assert!(!computer.has("vlc"));
+    let stop = computer.undo(None).unwrap_err();
+    assert_eq!(stop.problems[0].fix.as_deref(), Some(RESUME_UNDO));
+    *computer.broken.borrow_mut() = None;
+    computer.undo(None).unwrap();
+    assert_eq!(*computer.packages.borrow(), before);
+    assert_eq!(computer.managed().status().unwrap().unfinished, None);
+}
+
+#[test]
+fn only_what_changed_outside_is_drift() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    computer.apply(&json!({ "network": { "hostname": "new" }, "apps": { "catalog": ["mpv"] } }));
+    assert_eq!(computer.managed().status().unwrap().drift, Drift::default());
+    computer.packages.borrow_mut().insert("htop".to_owned());
+    fs::write(computer.root.path().join("etc/hostname"), "mine\n").unwrap();
+    let drift = computer.managed().status().unwrap().drift;
+    assert_eq!(drift.packages.added, ["htop"]);
+    assert_eq!(drift.files, ["/etc/hostname"]);
+}
+
+#[test]
+fn an_edited_file_is_only_replaced_after_agreeing() {
+    let computer = Computer::new(&json!({}));
+    computer.apply(&json!({ "network": { "hostname": "one" } }));
+    let file = computer.root.path().join("etc/hostname");
+    fs::write(&file, "mine\n").unwrap();
+    let stop = computer
+        .try_apply(&json!({ "network": { "hostname": "two" } }))
+        .unwrap_err();
+    assert_eq!(stop.reason, Reason::NeedsConfirmation);
+    let fix = stop.problems[0].fix.as_ref().unwrap();
+    assert!(fix.contains("--overwrite-edited-files"), "{fix}");
+    assert_eq!(fs::read_to_string(file).unwrap(), "mine\n");
+}
+
+fn with_snapshots(names: &[&str]) -> Value {
+    json!({
+        "disk": { "filesystem": "btrfs" }, "snapshots": { "tool": "snapper" },
+        "apps": { "catalog": names },
+    })
+}
+
+#[test]
+fn a_change_is_undone_from_its_snapshot_unless_packages_changed_since() {
+    let computer = Computer::new(&with_snapshots(&["vlc"]));
+    computer.apply(&with_snapshots(&["mpv"]));
+    let record = Record::read(computer.root.path(), 1).unwrap();
+    let (before, after) = (record.snapshot.unwrap(), record.snapshot_after.unwrap());
+    for number in [before, after] {
+        let folder = format!(".snapshots/{number}/snapshot");
+        fs::create_dir_all(computer.root.path().join(folder)).unwrap();
+    }
+    let restores = || {
+        let plan = computer.managed().plan_undo(None).unwrap();
+        plan.steps.iter().any(|step| step.id == "snapshot.restore")
+    };
+    assert!(restores());
+    computer.packages.borrow_mut().insert("htop".to_owned());
+    assert!(!restores());
+    computer.packages.borrow_mut().remove("htop");
+    fs::remove_dir_all(computer.root.path().join(".snapshots")).unwrap();
+    assert!(!restores());
+}
+
+#[test]
+fn a_change_that_removes_snapper_finishes_and_is_undone_without_it() {
+    let computer = Computer::new(&with_snapshots(&["vlc"]));
+    let before = computer.packages.borrow().clone();
+    computer.apply(&json!({ "disk": { "filesystem": "btrfs" }, "apps": { "catalog": ["vlc"] } }));
+    assert!(!computer.has("snapper"));
+    computer.undo(None).unwrap();
+    assert_eq!(*computer.packages.borrow(), before);
+}
+
+#[test]
+fn a_change_without_its_copy_of_boot_is_not_undone_from_the_snapshot() {
+    let computer = Computer::new(&with_snapshots(&["vlc"]));
+    let kernel = computer.root.path().join("boot/vmlinuz-linux");
+    fs::write(&kernel, "kernel").unwrap();
+    // The snapshot is there, and copying /boot fails.
+    *computer.broken.borrow_mut() = Some("cp --archive");
+    computer.try_apply(&with_snapshots(&["mpv"])).unwrap_err();
+    *computer.broken.borrow_mut() = None;
+    let record = Record::read(computer.root.path(), 1).unwrap();
+    let folder = format!(".snapshots/{}/snapshot", record.snapshot.unwrap());
+    fs::create_dir_all(computer.root.path().join(folder)).unwrap();
+
+    let plan = computer.managed().plan_undo(None).unwrap();
+    assert!(plan.steps.iter().all(|step| step.id != "snapshot.restore"));
+    computer.undo(None).unwrap();
+    assert!(kernel.exists() && computer.has("vlc"));
+}
+
+#[test]
+fn an_undo_that_never_started_does_not_hide_the_unfinished_change() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    *computer.broken.borrow_mut() = Some("--sync");
+    computer.try_apply(&apps(&["mpv"])).unwrap_err();
+    // Stopped between creating the folder and writing the journal.
+    fs::create_dir_all(Record::folder(computer.root.path(), 2)).unwrap();
+    assert_eq!(computer.managed().status().unwrap().unfinished, Some(1));
+}
+
+#[test]
+fn a_file_that_another_setting_takes_over_stays() {
+    let computer = Computer::new(&json!({}));
+    computer.apply(&json!({ "network": { "hostname": "new" } }));
+    let source = computer.root.path().join("boot/hostname");
+    fs::write(&source, "new\n").unwrap();
+    let files = json!([{ "source": source, "destination": "/etc/hostname" }]);
+    let changed = computer.apply(&json!({ "post_install": { "files": files } }));
+    assert_eq!(changed.kept, [""; 0]);
+    assert_eq!(computer.files()["etc/hostname"], "new\n");
+}
+
+#[test]
+fn switching_the_clock_sync_off_turns_off_its_service() {
+    let computer = Computer::new(&json!({ "locale": { "ntp": true } }));
+    let service = "systemd-timesyncd".to_owned();
+    computer.services.borrow_mut().insert(service.clone());
+    computer.apply(&json!({ "locale": { "ntp": false } }));
+    assert!(!computer.services.borrow().contains(&service));
+    computer.undo(None).unwrap();
+    assert!(computer.services.borrow().contains(&service));
+}
+
+#[test]
+fn a_removed_theme_leaves_the_environment_file_as_it_was() {
+    let desktop = json!({ "desktop": { "environments": ["sway"] } });
+    let computer = Computer::new(&desktop);
+    let file = computer.root.path().join("etc/environment");
+    fs::write(&file, "EDITOR=nvim\n").unwrap();
+    let mut themed = desktop.clone();
+    json_patch::merge(&mut themed, &json!({ "themes": { "theme": "nord" } }));
+    computer.apply(&themed);
+    let text = || fs::read_to_string(&file).unwrap();
+    assert!(text().contains("qt6ct"));
+    computer.apply(&desktop);
+    assert_eq!(text(), "EDITOR=nvim\n");
+    let path = "/etc/environment";
+    assert!(!computer.state().files.contains_key(path));
+}
+
+#[test]
+fn a_change_protects_the_other_system_s_fallback_bootloader() {
+    let mut setup = json!({
+        "disk": { "scheme": "dual-boot" }, "dual_boot": { "system": "windows" },
+        "network": { "hostname": "old" },
+    });
+    let computer = Computer::new(&setup);
+    let file = computer.root.path().join("boot/efi/EFI/BOOT/BOOTX64.EFI");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "windows").unwrap();
+    setup["network"]["hostname"] = json!("new");
+    computer.apply(&setup);
+    let has = |text: &str| {
+        let lines = computer.lines.borrow();
+        lines.iter().any(|line| line.contains(text))
+    };
+    assert!(has("BOOTX64.EFI.new") && !has("BOOTX64.EFI.tuxsculpt /boot"));
+
+    // The copy is there while the change runs, and goes back at the end.
+    fs::write(file.with_extension("EFI.tuxsculpt"), "windows").unwrap();
+    setup["network"]["hostname"] = json!("newer");
+    computer.apply(&setup);
+    assert!(has("BOOTX64.EFI.tuxsculpt /boot/efi/EFI/BOOT/BOOTX64.EFI"));
+}
+
+/// mkinitcpio fails for modules that aren't there.
+#[test]
+fn the_settings_of_a_removed_driver_go_before_the_initramfs_is_built() {
+    let nvidia =
+        json!({ "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] } });
+    let computer = Computer::new(&nvidia);
+    let path = "/etc/mkinitcpio.conf.d/tuxsculpt-graphics.conf";
+    let file = computer.root.path().join(&path[1..]);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "MODULES+=(nvidia)\n").unwrap();
+    let mut state = computer.state();
+    let written = crate::exec::command::Written {
+        steps: BTreeSet::from(["configure.graphics".to_owned()]),
+        is_new: true,
+        digest: crate::exec::tracked::digest(&file).unwrap(),
+    };
+    state.files.insert(path.to_owned(), written);
+    state.save(computer.root.path()).unwrap();
+    // Reading the disk fails here, right before the initramfs is built.
+    let stop = computer.try_apply(&json!({})).unwrap_err();
+    assert_eq!(stop.reason, Reason::Failed, "{stop:#?}");
+    assert!(!file.exists());
+}
+
+#[test]
+fn asking_for_this_system_never_continues_an_install() {
+    let computer = Computer::new(&json!({}));
+    let resume = Request {
+        resume: true,
+        mode: Some(Mode::Manage),
+        ..request(&NO_SECRETS)
+    };
+    let stop = computer.managed().apply(&resume).unwrap_err();
+    assert_eq!(code(&stop), "nothing_to_resume");
+}
+
+#[test]
+fn a_config_for_another_disk_is_for_a_new_system() {
+    let state = Computer::new(&json!({})).state();
+    let is_for = |config: Value| is_for(&state, &serde_json::from_value(config).unwrap());
+    assert!(is_for(json!({})));
+    assert!(is_for(json!({ "disk": { "target": "/dev/disk/by-id/x" } })));
+    assert!(!is_for(
+        json!({ "disk": { "target": "/dev/disk/by-id/y" } })
+    ));
+    let image = json!({ "disk": { "target": "image", "image": { "path": "/a.raw" } } });
+    assert!(!is_for(image));
+}
+
+#[test]
+fn forgetting_deletes_only_the_records() {
+    let computer = Computer::new(&apps(&["vlc"]));
+    computer.apply(&json!({ "network": { "hostname": "new" } }));
+    let files = computer.files();
+    let root = computer.root.path();
+    let stop = forget_in(root, &[]).unwrap_err();
+    assert_eq!(stop.reason, Reason::NeedsConfirmation);
+    assert!(State::read(root).unwrap().is_some());
+    forget_in(root, &["--yes"]).unwrap();
+    assert_eq!(State::read(root).unwrap(), None);
+    assert_eq!(computer.files(), files);
+    assert_eq!(
+        code(&forget_in(root, &["--yes"]).unwrap_err()),
+        "not_managed"
+    );
+}

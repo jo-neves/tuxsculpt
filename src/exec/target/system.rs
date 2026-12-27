@@ -2,7 +2,7 @@
 
 use std::{fmt::Write as _, num::NonZeroU16};
 
-use super::{init::enable_systemd_only, storage::TARGET};
+use super::init::enable_systemd_only;
 use crate::{
     config::{
         hardware::{Network, NetworkManager},
@@ -12,7 +12,7 @@ use crate::{
         text::{HttpsUrl, Size},
     },
     exec::{
-        Failure,
+        Failure, TARGET,
         command::{Cmd, Runner, run_with_retries},
     },
     resolve::{DEFAULT_SWAP_FILE_GIB, Resolved},
@@ -20,7 +20,7 @@ use crate::{
 
 const SSH_PORT: u16 = 22;
 const SWAP_FILE: &str = "/swapfile";
-const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
+pub(in crate::exec) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 /// Where the config for `pacstrap` goes when the user chose the mirrors.
 const PACMAN_CONFIG: &str = "/run/tuxsculpt/pacman.conf";
 
@@ -116,7 +116,7 @@ impl Chroot<'_> {
             "/dev/stdin",
             path,
         ];
-        let install = Self::command("install", args).input(text);
+        let install = Self::command("install", args).input(text).writing(path);
         self.runner.run(&install).map(|_| ())
     }
 
@@ -137,7 +137,7 @@ impl Chroot<'_> {
             "/dev/stdin",
             path,
         ];
-        let install = Self::command("install", args).input(text);
+        let install = Self::command("install", args).input(text).writing(path);
         self.runner.run(&install).map(|_| ())
     }
 }
@@ -234,14 +234,18 @@ fn mirror_list(mirrors: &[HttpsUrl]) -> String {
     servers.collect()
 }
 
+/// Removes the lock that `pacman` left behind when the computer lost power while installing. Nothing
+/// else installs packages on a new system.
+pub(in crate::exec) fn unlock_packages(chroot: Chroot) -> Result<(), Failure> {
+    chroot.run("rm", ["--force", "--", PACMAN_LOCK]).map(|_| ())
+}
+
 /// Installs packages from the distro. Updates the others too, because Arch doesn't support a
 /// system with packages from different days.
 pub(in crate::exec) fn install_packages(
     chroot: Chroot,
     packages: &[String],
 ) -> Result<(), Failure> {
-    // Left behind when the computer lost power. Nothing else installs packages there.
-    chroot.run("rm", ["--force", "--", PACMAN_LOCK])?;
     // Packages that are already installed are installed again, because an interrupted install may
     // not have set them up.
     let pacman = |options: &[&'static str]| {
