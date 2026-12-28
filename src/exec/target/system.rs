@@ -404,8 +404,9 @@ fn ssh_port(ssh: &SshServer) -> u16 {
 }
 
 /// Blocks every connection from outside, except to the SSH server, from printers that answer, and to
-/// ports that containers publish. Docker's own rules can't let its traffic through, because a packet that any chain drops
-/// is dropped.
+/// ports that containers publish. Docker's and Podman's own rules can't let their traffic through,
+/// because a packet that any chain drops is dropped. Podman's containers also ask this computer for
+/// each other's addresses.
 fn firewall_rules(ssh: Option<&SshServer>, finds_printers: bool) -> String {
     let ssh = ssh.map_or_default(|ssh| {
         let port = ssh_port(ssh);
@@ -428,12 +429,14 @@ fn firewall_rules(ssh: Option<&SshServer>, finds_printers: bool) -> String {
          iif lo accept\n    \
          meta l4proto {{ icmp, ipv6-icmp }} accept\n    \
          udp dport dhcpv6-client accept\n\
-         {ssh}{printers}  }}\n  \
+         {ssh}{printers}    \
+         iifname \"podman*\" meta l4proto {{ tcp, udp }} th dport 53 accept\n  }}\n  \
          chain forward {{\n    \
          type filter hook forward priority filter; policy drop;\n    \
          ct state established,related accept\n    \
          iifname \"docker0\" accept\n    \
          iifname \"br-*\" accept\n    \
+         iifname \"podman*\" accept\n    \
          ct status dnat accept\n  }}\n}}\n"
     )
 }
@@ -856,12 +859,15 @@ mod tests {
     #[test]
     fn the_firewall_lets_containers_connect() {
         let rules = firewall_rules(None, false);
-        let (_, forward) = rules.split_once("chain forward").unwrap();
+        let (input, forward) = rules.split_once("chain forward").unwrap();
+        let names = "    iifname \"podman*\" meta l4proto { tcp, udp } th dport 53 accept\n";
+        assert!(input.contains(names), "{rules}");
         for rule in [
             "policy drop;\n",
             "ct state established,related accept\n",
             "iifname \"docker0\" accept\n",
             "iifname \"br-*\" accept\n",
+            "iifname \"podman*\" accept\n",
             "ct status dnat accept\n",
         ] {
             assert!(forward.contains(rule), "{rule}: {rules}");
