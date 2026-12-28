@@ -276,6 +276,7 @@ fn install(root: &Path, iso: &Path, shared: &Path, system: &System) -> Result<()
         usb_stick: None,
         has_sata: false,
         has_graphics: false,
+        saves_traffic: false,
         memory: MEMORY,
     };
     let mut live = Vm::start(root, &setup)?;
@@ -309,6 +310,7 @@ fn start(root: &Path, shared: &Path, system: &System, disk: &Path) -> Result<Vm,
         has_sata: false,
         disks: &[disk.to_owned()],
         has_graphics: true,
+        saves_traffic: false,
         memory: MEMORY,
     };
     let mut vm = Vm::start(root, &setup)?;

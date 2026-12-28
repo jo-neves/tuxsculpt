@@ -109,6 +109,9 @@ field-security-ssh-enable = SSH server
 field-security-ssh-password_login = SSH password sign-in
 field-privacy-tor = Tor
 field-privacy-randomize_mac = Random MAC address
+field-privacy-randomize_hostname = Random computer name
+field-privacy-amnesic-home = Forget changes in home folders
+field-privacy-amnesic-volatile_journal = Forget the system log
 field-gaming-launchers = Game launchers
 field-gaming-gamemode = GameMode
 field-gaming-mangohud = MangoHud
@@ -142,6 +145,7 @@ preset-lmde-like = Debian with Cinnamon in Linux Mint's style
 preset-manjaro-kde-like = Arch with KDE Plasma in Manjaro's style
 preset-omarchy-like = Arch with Hyprland in Omarchy's style
 preset-popos-like = Ubuntu with COSMIC in Pop!_OS's style
+preset-privacy-tor = Debian with Xfce, and all traffic through Tor
 preset-ubuntu-desktop = Ubuntu with GNOME
 
 page-position = Step { $page } of { $pages }

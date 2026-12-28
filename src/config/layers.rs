@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use super::{Config, Extends, text::CatalogId};
 use crate::diagnostic::Diagnostic;
 
-const PRESETS: [(&str, &str); 15] = [
+const PRESETS: [(&str, &str); 16] = [
     (
         "alpine-server",
         include_str!("../../presets/alpine-server.json"),
@@ -59,6 +59,10 @@ const PRESETS: [(&str, &str); 15] = [
         include_str!("../../presets/omarchy-like.json"),
     ),
     ("popos-like", include_str!("../../presets/popos-like.json")),
+    (
+        "privacy-tor",
+        include_str!("../../presets/privacy-tor.json"),
+    ),
     (
         "ubuntu-desktop",
         include_str!("../../presets/ubuntu-desktop.json"),

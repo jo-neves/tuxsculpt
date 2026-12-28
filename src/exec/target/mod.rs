@@ -15,6 +15,7 @@ pub(super) mod inventory;
 mod packages;
 mod palette;
 mod printing;
+pub(super) mod privacy;
 pub(super) mod releases;
 mod repos;
 mod shell;
@@ -178,8 +179,10 @@ impl<'a> Installer<'a> {
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
                 let finds_printers = printing::finds_printers(self.resolved);
                 let distro = self.resolved.target.distro;
-                system::configure_security(chroot, security, distro, finds_printers)
+                let tor_rules = privacy::firewall_rules(self.resolved);
+                system::configure_security(chroot, security, distro, finds_printers, &tor_rules)
             }),
+            "privacy" => privacy::configure(chroot, self.resolved),
             "package_management" => config
                 .package_management
                 .as_ref()

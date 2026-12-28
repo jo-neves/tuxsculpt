@@ -627,3 +627,89 @@ fn printer_discovery_also_changes_the_firewall() {
     let plan = changed("fedora", &setup(true), &setup(false));
     position(&plan, "configure.security");
 }
+
+#[test]
+fn tor_also_changes_the_firewall() {
+    let before = json!({ "privacy": { "tor": "tor-available" } });
+    let after = json!({ "privacy": { "tor": "tor-system" } });
+    let plan = changed("debian", &before, &after);
+    assert!(ids(&plan).contains(&"configure.security"));
+    let bridges = json!({ "transport": "snowflake" });
+    let network = json!({ "manager": "networkmanager" });
+    let before = json!({ "network": network, "privacy": { "tor": "tor-system" } });
+    let privacy = json!({ "tor": "tor-system", "tor_bridges": bridges });
+    let after = json!({ "network": network, "privacy": privacy });
+    let plan = changed("debian", &before, &after);
+    assert!(ids(&plan).contains(&"configure.security"));
+}
+
+#[test]
+fn new_users_and_a_new_firefox_get_the_privacy_settings() {
+    let tor = json!({ "tor": "tor-available" });
+    let before = json!({ "privacy": tor });
+    let after = json!({ "privacy": tor, "apps": { "catalog": ["firefox"] } });
+    let plan = changed("debian", &before, &after);
+    assert!(ids(&plan).contains(&"configure.privacy"));
+    let mut after = json!({ "privacy": tor });
+    json_patch::merge(&mut after, &accounts(&["me", "ana"]));
+    let plan = changed("debian", &before, &after);
+    assert!(ids(&plan).contains(&"configure.privacy"));
+}
+
+#[test]
+fn a_change_says_when_home_folders_forget_it() {
+    let amnesic = json!({ "amnesic": { "home": "tmpfs" } });
+    let before = json!({ "privacy": amnesic });
+    let after = json!({ "privacy": amnesic, "apps": { "catalog": ["mpv"] } });
+    let has_warning = |plan: &Plan| {
+        let mut codes = plan.warnings.iter().map(|warning| warning.code);
+        codes.any(|code| code == "home_forgets")
+    };
+    assert!(!has_warning(&changed("debian", &before, &after)));
+    let mut after = before.clone();
+    json_patch::merge(&mut after, &accounts(&["me", "ana"]));
+    assert!(has_warning(&changed("debian", &before, &after)));
+
+    // The menu entries that start an app through Tor come back, and what they start doesn't.
+    let apps = json!({ "catalog": ["mpv"] });
+    let tor = json!({ "tor": "tor-apps", "tor_apps": ["mpv"], "amnesic": { "home": "tmpfs" } });
+    let with_tor = json!({ "privacy": tor, "apps": apps });
+    let without_tor = json!({ "privacy": amnesic, "apps": apps });
+    assert!(has_warning(&changed("debian", &with_tor, &without_tor)));
+
+    let copies = |destination: &str| {
+        let files = json!([{ "source": "/tmp/x", "destination": destination }]);
+        json!({ "privacy": amnesic, "post_install": { "files": files } })
+    };
+    assert!(has_warning(&changed(
+        "debian",
+        &before,
+        &copies("/home/me/x")
+    )));
+    assert!(!has_warning(&changed("debian", &before, &copies("/etc/x"))));
+}
+
+/// Without the rest, it would be an ordinary user that anyone can sign in as.
+#[test]
+fn the_session_user_stays_and_this_is_said() {
+    let before = json!({ "privacy": { "amnesic": { "home": "session-user" } } });
+    let plan = changed("debian", &before, &json!({}));
+    let warning = plan
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "user_kept");
+    let fix = warning.and_then(|warning| warning.fix.as_deref()).unwrap();
+    assert!(fix.contains("userdel --remove amnesic"), "{fix}");
+
+    // An account of their own with a password replaces them.
+    let account = json!({ "name": "amnesic", "password": { "secret": "amnesic_password" } });
+    let after = json!({ "users": { "accounts": [account] } });
+    let plan = changed("debian", &before, &after);
+    let is_about_them =
+        |warning: &Diagnostic| warning.path.as_deref() == Some("privacy.amnesic.home");
+    assert!(
+        !plan.warnings.iter().any(is_about_them),
+        "{:#?}",
+        plan.warnings
+    );
+}

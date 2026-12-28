@@ -1,11 +1,11 @@
-//! Catalog entries, packages, users and privacy.
+//! Catalog entries, packages and users.
 
 use super::Checker;
 use crate::{
     catalog::{Availability, Catalog, Entry, RepoOwner, Source},
     config::{
         desktop::{DesktopEnvironment, Theme},
-        security::{Account, Firewall, TorLevel, TorTransport},
+        security::Account,
         software::{AurHelper, GitSigning, PackageManager},
         system::DistroName,
         text::UserName,
@@ -135,7 +135,7 @@ impl Checker<'_> {
         self.neovim_distributions();
     }
 
-    fn unknown_id(&mut self, key: &str, field: &str) {
+    pub(super) fn unknown_id(&mut self, key: &str, field: &str) {
         let (parent, id) = key.rsplit_once('.').unwrap_or(("", key));
         let known: Vec<_> = Catalog::get().children(parent).map(|(id, _)| id).collect();
         // The kernel's own source may be the unknown part.
@@ -519,93 +519,6 @@ impl Checker<'_> {
                     format!("There's no user named \"{}\".", user.as_str()),
                 )
                 .fix("Add it to \"users.accounts\", or use a name that's already there."),
-            );
-        }
-    }
-
-    pub(super) fn privacy(&mut self) {
-        let Some(privacy) = &self.config.privacy else {
-            return;
-        };
-        let level = self.tor_level();
-        let apps = privacy.tor_apps.as_deref().unwrap_or_default();
-        if !apps.is_empty() && level != TorLevel::TorApps {
-            self.report(
-                Diagnostic::error(
-                    "needs_tor_apps",
-                    "privacy.tor_apps",
-                    "This list is only used when \"tor\" is \"tor-apps\".".to_owned(),
-                )
-                .fix("Set \"tor\" to \"tor-apps\", or remove \"tor_apps\"."),
-            );
-        }
-        for (index, app) in apps.iter().enumerate() {
-            let key = format!("apps.catalog.{}", app.as_str());
-            if Catalog::get().entry(&key).is_none() {
-                self.unknown_id(&key, &format!("privacy.tor_apps[{index}]"));
-            }
-        }
-        if let Some(bridges) = &privacy.tor_bridges {
-            self.require(
-                bridges.transport != Some(TorTransport::Obfs4) || bridges.lines.is_some(),
-                "privacy.tor_bridges.lines",
-                "obfs4 needs bridge lines.",
-                "Get them from https://bridges.torproject.org, or use \"snowflake\".",
-            );
-        }
-        if level == TorLevel::TorSystem {
-            self.tor_conflicts();
-        }
-    }
-
-    /// Reports what can't work, or would go around Tor, when all traffic goes through it.
-    fn tor_conflicts(&mut self) {
-        const DOCKER: [&str; 2] = ["apps.catalog.docker", "apps.catalog.docker-desktop"];
-        let mut conflicts = Vec::new();
-        for (index, _) in self.launchers().iter().enumerate() {
-            conflicts.push((
-                format!("gaming.launchers[{index}]"),
-                "Games need connections that Tor doesn't support.",
-            ));
-        }
-        for selection in &self.resolved.selections {
-            if DOCKER.contains(&selection.key.as_str()) {
-                conflicts.push((
-                    selection.field.clone(),
-                    "Docker's own network goes around Tor.",
-                ));
-            }
-        }
-        let has_snap = self
-            .config
-            .package_management
-            .as_ref()
-            .is_some_and(|packages| packages.snap == Some(true));
-        if has_snap {
-            conflicts.push((
-                "package_management.snap".to_owned(),
-                "Snap doesn't work when all traffic goes through Tor.",
-            ));
-        }
-        let firewall = self
-            .config
-            .security
-            .as_ref()
-            .and_then(|security| security.firewall);
-        if firewall.is_some_and(|firewall| firewall != Firewall::Nftables) {
-            conflicts.push((
-                "security.firewall".to_owned(),
-                "Sending all traffic through Tor needs nftables.",
-            ));
-        }
-        for (path, message) in conflicts {
-            let fix = if path == "security.firewall" {
-                "Set it to \"nftables\", or \"privacy.tor\" to \"tor-apps\"."
-            } else {
-                "Remove it, or set \"privacy.tor\" to \"tor-apps\"."
-            };
-            self.report(
-                Diagnostic::error("conflicts_with_tor", &path, message.to_owned()).fix(fix),
             );
         }
     }

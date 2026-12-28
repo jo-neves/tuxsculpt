@@ -151,7 +151,7 @@
       "oneOf": [
         {
           "const": "tmpfs",
-          "description": "Keep `/home` in memory, so it's lost on restart.",
+          "description": "Keep changes in `/home` in memory, so they're lost on restart.",
           "type": "string"
         },
         {

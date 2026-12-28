@@ -1,0 +1,15 @@
+{
+  "policies": {
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisablePocket": true,
+    "DNSOverHTTPS": { "Enabled": false },
+    "FirefoxSuggest": { "WebSuggestions": false, "SponsoredSuggestions": false, "ImproveSuggest": false },
+    "HttpsOnlyMode": "enabled",
+    "NetworkPrediction": false,
+    "Preferences": {
+      "media.peerconnection.enabled": { "Value": false, "Status": "default" },
+      "network.dns.blockDotOnion": { "Value": false, "Status": "default" }
+    }
+  }
+}

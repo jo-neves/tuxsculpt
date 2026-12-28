@@ -13,7 +13,7 @@ use crate::{
         AGREE, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted, new_disk,
         prepare, secrets, share_login, step, write,
     },
-    vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
+    vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm, WAITS_FOR_TOR},
 };
 
 const LIVE: &str = "live-desktops";
@@ -415,6 +415,26 @@ fn presets_on_debian() -> Vec<Desktop> {
             ],
         },
         Desktop {
+            name: "privacy-tor",
+            distro: "debian",
+            config: json!({ "extends": "privacy-tor" }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=xfce/' /etc/lightdm/lightdm.conf",
+            process: "xfce4-panel",
+            checks: &[
+                // Updates go through Tor too.
+                "sudo apt-get update && sudo apt-get install --yes curl",
+                WAITS_FOR_TOR,
+                "su - amnesic -c true < /dev/null",
+                "curl --silent --max-time 60 https://check.torproject.org/api/ip | grep '\"IsTor\":true'",
+                "! ping -c 1 -W 3 9.9.9.9",
+                "cat /proc/sys/kernel/hostname | grep '^desktop-'",
+                "sudo aa-status --enabled",
+                "! sudo find /var/log/journal -name '*.journal*' | grep .",
+                // A real session, as when they sign in.
+                "sudo systemd-run --quiet --wait --pipe --property PAMName=login --uid amnesic findmnt /home/amnesic | grep tmpfs",
+            ],
+        },
+        Desktop {
             name: "gaming",
             distro: "debian",
             config: json!({
@@ -736,6 +756,7 @@ fn start_live(
         usb_stick: None,
         has_sata: false,
         has_graphics: false,
+        saves_traffic: false,
         memory: MEMORY,
     };
     step("Starting the live system");
@@ -793,6 +814,7 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
         has_sata: false,
         disks: &[disk(root, name)],
         has_graphics: true,
+        saves_traffic: false,
         memory: MEMORY,
     };
     let mut vm = Vm::start(root, &setup)?;

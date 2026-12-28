@@ -4,6 +4,7 @@
 mod base;
 mod graphics;
 mod partitions;
+mod privacy;
 mod software;
 mod storage;
 

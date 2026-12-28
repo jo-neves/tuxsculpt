@@ -18,6 +18,9 @@ pub(crate) const CONSOLE_PARAMETERS: [&str; 3] = ["console=tty0", "console=ttyS0
 /// Waits until an installed system can look up names on the internet.
 pub(crate) const LOOKS_UP_NAMES: &str =
     "timeout 60 sh -c 'until getent hosts debian.org; do sleep 2; done'";
+/// Waits until Tor can be used.
+pub(crate) const WAITS_FOR_TOR: &str = "timeout 180 sh -c 'until curl --silent --max-time 20 \
+     --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip; do sleep 3; done'";
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
 const FIRMWARE_VARIABLES: &str = "/usr/share/OVMF/OVMF_VARS.fd";
 const PROCESSORS: &str = "4";
@@ -51,6 +54,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) has_sata: bool,
     /// Give it a graphics card that desktops can use.
     pub(crate) has_graphics: bool,
+    /// Save everything it sends and receives as a `.pcap` file with its name.
+    pub(crate) saves_traffic: bool,
     /// Like `3G`.
     pub(crate) memory: &'a str,
 }
@@ -74,7 +79,8 @@ impl Vm {
         command
             .args(["-machine", "q35,accel=kvm", "-cpu", "host"])
             .args(["-m", setup.memory, "-smp", PROCESSORS])
-            .args(["-serial", "stdio", "-nic", "user,model=virtio-net-pci"])
+            .args(["-serial", "stdio"])
+            .args(["-nic", "user,id=net,model=virtio-net-pci"])
             .arg("-no-reboot");
         // The port that virtual machine managers add for the guest agent, which needs it to start.
         command
@@ -90,20 +96,16 @@ impl Vm {
         command.args(["-monitor", &socket]);
         // Drawing with the host's graphics card would leave nothing for a screenshot to read.
         command.args(["-display", "none"]);
+        if setup.saves_traffic {
+            let file = folder.join(format!("{}.pcap", setup.name));
+            let dump = format!("filter-dump,id=dump,netdev=net,file={}", file.display());
+            command.args(["-object", &dump]);
+        }
         if setup.has_graphics {
             command.args(["-vga", "virtio"]);
         }
         if setup.firmware == Firmware::Uefi {
-            let settings_of = |name: &str| folder.join(format!("{name}-variables.fd"));
-            let original = setup
-                .same_computer_as
-                .map_or_else(|| PathBuf::from(FIRMWARE_VARIABLES), settings_of);
-            let variables = settings_of(setup.name);
-            std::fs::copy(&original, &variables)
-                .map_err(|error| format!("Couldn't copy {}: {error}.", original.display()))?;
-            let code = format!("if=pflash,format=raw,readonly=on,file={FIRMWARE}");
-            let variables = format!("if=pflash,format=raw,file={}", variables.display());
-            command.args(["-drive", &code, "-drive", &variables]);
+            add_uefi(&mut command, folder, setup)?;
         }
         if let Some(iso) = setup.iso {
             // It starts before the systems that the firmware knows.
@@ -344,6 +346,21 @@ impl Vm {
         }
         Err("The machine didn't turn off.".to_owned())
     }
+}
+
+/// Gives a machine UEFI firmware, with its own copy of the settings.
+fn add_uefi(command: &mut Command, folder: &Path, setup: &Setup) -> Result<(), String> {
+    let settings_of = |name: &str| folder.join(format!("{name}-variables.fd"));
+    let original = setup
+        .same_computer_as
+        .map_or_else(|| PathBuf::from(FIRMWARE_VARIABLES), settings_of);
+    let variables = settings_of(setup.name);
+    std::fs::copy(&original, &variables)
+        .map_err(|error| format!("Couldn't copy {}: {error}.", original.display()))?;
+    let code = format!("if=pflash,format=raw,readonly=on,file={FIRMWARE}");
+    let variables = format!("if=pflash,format=raw,file={}", variables.display());
+    command.args(["-drive", &code, "-drive", &variables]);
+    Ok(())
 }
 
 impl Drop for Vm {

@@ -1,0 +1,18 @@
+# Written by tuxsculpt. Files in /home stay as they were when this was set up. Changes are kept in
+# memory until the computer turns off.
+[Unit]
+Description=Keep changes in home folders in memory
+DefaultDependencies=no
+RequiresMountsFor=/home
+Before=local-fs.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=mkdir --parents /run/tuxsculpt-home
+ExecStart=mount --types tmpfs --options mode=0700,size=50%%,nosuid,nodev tuxsculpt-home /run/tuxsculpt-home
+ExecStart=mkdir /run/tuxsculpt-home/changes /run/tuxsculpt-home/work
+# Only systems with SELinux have labels to copy.
+ExecStart=-chcon --reference=/home /run/tuxsculpt-home/changes
+ExecStart=mount --types overlay --options nosuid,nodev,lowerdir=/home,upperdir=/run/tuxsculpt-home/changes,workdir=/run/tuxsculpt-home/work tuxsculpt-home /home

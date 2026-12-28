@@ -16,7 +16,11 @@ use super::{
 };
 use crate::{
     catalog::{CATALOG_VERSION, FIXED_AFTER_INSTALL, RISKY_TO_CHANGE, is_below},
-    config::{Config, security::Account, system::SnapshotTool},
+    config::{
+        Config,
+        security::{Account, AmnesicHome, SESSION_USER},
+        system::SnapshotTool,
+    },
     detect::Hardware,
     diagnostic::{Diagnostic, Severity},
     resolve::{Resolved, resolve},
@@ -34,7 +38,7 @@ const ALSO_FIXED: [&str; 4] = [
 ];
 
 /// The options that each step reads besides its own section. It runs again when one changes.
-const READS: [(&str, &[&str]); 10] = [
+const READS: [(&str, &[&str]); 11] = [
     ("configure.audio", &[NEW_USERS]),
     ("configure.graphics", &["kernel"]),
     (
@@ -51,7 +55,19 @@ const READS: [(&str, &[&str]); 10] = [
     ("configure.themes", &["desktop", NEW_USERS, THEMED_APP]),
     ("configure.boot", &["kernel"]),
     (HANDOVER, &[NEW_USERS]),
-    ("configure.security", &["printing.discovery"]),
+    (
+        "configure.privacy",
+        &["apps.catalog", "network.manager", NEW_USERS],
+    ),
+    (
+        "configure.security",
+        &[
+            "printing.discovery",
+            "privacy.tor",
+            "privacy.tor_apps",
+            "privacy.tor_bridges",
+        ],
+    ),
     (
         "boot.install",
         &[
@@ -193,6 +209,7 @@ pub fn change(
     }
     found.extend(kept(from, &resolved.config, &all));
     found.extend(handed_over(from, &resolved.config, &work));
+    found.extend(forgotten(from, &resolved.config, &work, &all));
 
     let is_same = work.is_empty() && changed.iter().all(|path| is_reference_only(path));
     let steps = if is_same {
@@ -957,6 +974,57 @@ fn handed_over(from: &Applied, config: &Config, work: &Work) -> Vec<Diagnostic> 
     found
 }
 
+fn amnesic_home(config: &Config) -> Option<AmnesicHome> {
+    config.privacy.as_ref()?.amnesic.as_ref()?.home
+}
+
+fn has_session_user(config: &Config) -> bool {
+    amnesic_home(config) == Some(AmnesicHome::SessionUser)
+}
+
+/// Warns when the change writes or removes files in home folders whose changes are only in memory.
+fn forgotten(from: &Applied, config: &Config, work: &Work, all: &[Step]) -> Option<Diagnostic> {
+    const SECTIONS: [&str; 4] = [
+        "configure.config_management",
+        "configure.desktop",
+        "configure.shell",
+        "configure.themes",
+    ];
+    if amnesic_home(&from.config) != Some(AmnesicHome::Tmpfs) {
+        return None;
+    }
+    let has_tor_apps = [&from.config, config].into_iter().any(|config| {
+        let privacy = config.privacy.as_ref();
+        privacy.is_some_and(|privacy| privacy.tor_apps.is_some())
+    });
+    let writes_settings = |step: &Step| match &step.action {
+        Action::CopyFile { destination, .. } => destination.starts_with("/home/"),
+        _ => {
+            SECTIONS.contains(&step.id.as_str()) || (step.id == "configure.privacy" && has_tor_apps)
+        }
+    };
+    let writes_home = work.has_step(|step| {
+        matches!(
+            step.action,
+            Action::ApplyDotfiles { .. }
+                | Action::CloneRepository { .. }
+                | Action::CreateUser { .. }
+        ) || writes_settings(step)
+    });
+    // What these wrote is removed, and the next restart brings it back.
+    let is_gone = |old: &Step| !all.iter().any(|step| step.id == old.id);
+    let removes_from_home = from
+        .steps
+        .iter()
+        .any(|old| writes_settings(old) && is_gone(old));
+    let message =
+        "This change writes or removes files in home folders, and the next restart undoes that.";
+    let problem = Diagnostic::warning("home_forgets", "privacy.amnesic.home", message.to_owned());
+    (writes_home || removes_from_home).then(|| {
+        problem.fix("Remove \"privacy.amnesic.home\", apply that, and restart. Then make this change, and add it again.")
+    })
+}
+
 /// Finds what the new config doesn't have anymore, and stays on the system anyway.
 fn kept(from: &Applied, config: &Config, all: &[Step]) -> Vec<Diagnostic> {
     let find = |name: &str| accounts(config).find(|account| account.name.as_str() == name);
@@ -980,6 +1048,17 @@ fn kept(from: &Applied, config: &Config, all: &[Step]) -> Vec<Diagnostic> {
                 "To remove them from it, run \"gpasswd --delete {name} {group}\"."
             )));
         }
+    }
+    let has_password = find(SESSION_USER)
+        .is_some_and(|account| account.password.is_some() || account.password_hash.is_some());
+    if has_session_user(&from.config) && !has_session_user(config) && !has_password {
+        let message = format!(
+            "The user {SESSION_USER} stays, and anyone can sign in as them without a password."
+        );
+        let problem = Diagnostic::warning("user_kept", "privacy.amnesic.home", message);
+        found.push(problem.fix(format!(
+            "To remove the user, run \"userdel --remove {SESSION_USER}\"."
+        )));
     }
     let repos = |steps: &[Step]| -> BTreeSet<String> {
         let repos = steps.iter().filter_map(|step| match &step.action {

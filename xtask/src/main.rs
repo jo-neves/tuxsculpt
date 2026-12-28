@@ -6,6 +6,7 @@ mod drift;
 mod dual_boot;
 mod e2e;
 mod manage;
+mod privacy;
 mod vm;
 
 use std::{path::Path, process::ExitCode};
@@ -24,6 +25,8 @@ const USAGE: &str = "Usage:
   cargo xtask dual-boot <iso> <windows-iso> [name...]  The same next to Windows
   cargo xtask manage <iso> [name...]    Install, change the desktop and apps, and undo it
   cargo xtask manage --check [name...]  Only change and undo what the last run installed
+  cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
+  cargo xtask privacy --check [name...] Only check what the last run installed
   cargo xtask drift [name...] Check that what the catalog installs still exists, with Docker or Podman
   cargo xtask drift --list    List the names, as JSON";
 
@@ -44,6 +47,8 @@ fn main() -> ExitCode {
         }
         ["manage", "--check", names @ ..] => manage::check(names),
         ["manage", iso, names @ ..] => manage::run(Path::new(iso), names),
+        ["privacy", "--check", names @ ..] => privacy::check(names),
+        ["privacy", iso, names @ ..] => privacy::run(Path::new(iso), names),
         ["drift", "--list"] => Ok(drift::list()),
         ["drift", names @ ..] => drift::run(names),
         _ => Err(USAGE.to_owned()),

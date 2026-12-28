@@ -295,6 +295,7 @@ fn install_windows(root: &Path, iso: &Path, firmware: Firmware) -> Result<(), St
                 disks: std::slice::from_ref(&unfinished),
                 has_sata: true,
                 has_graphics: false,
+                saves_traffic: false,
                 memory: MEMORY,
             },
         )?;
@@ -333,6 +334,7 @@ fn machine<'a>(name: &'a str, system: &System, computer: &'a str, disk: &'a Path
         disks: std::slice::from_ref(disk),
         has_sata: true,
         has_graphics: false,
+        saves_traffic: false,
         memory: MEMORY,
     }
 }

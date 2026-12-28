@@ -330,12 +330,14 @@ pub(super) fn write_hosts(chroot: Chroot, hostname: &str) -> Result<(), Failure>
 /// removing it leaves the user's and the distro's own rules alone.
 const FIREWALLD_PRINTERS: &str = r#"rule priority="5353" service name="mdns" accept"#;
 
-/// Sets up the SSH server, the firewall and automatic updates.
+/// Sets up the SSH server, the firewall and automatic updates. `tor_rules` go after the firewall's
+/// own rules, in the same file, so that they're loaded at once.
 pub(in crate::exec) fn configure_security(
     chroot: Chroot,
     security: &Security,
     distro: DistroName,
     finds_printers: bool,
+    tor_rules: &str,
 ) -> Result<(), Failure> {
     let ssh = security.ssh.as_ref().filter(|ssh| ssh.enable == Some(true));
     if let Some(ssh) = ssh {
@@ -351,7 +353,8 @@ pub(in crate::exec) fn configure_security(
             DistroName::Alpine => "/etc/nftables.nft",
             DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => "/etc/nftables.conf",
         };
-        chroot.write(rules, "0644", firewall_rules(ssh, finds_printers))?;
+        let text = firewall_rules(ssh, finds_printers) + tor_rules;
+        chroot.write(rules, "0644", text)?;
     }
     if security.firewall == Some(Firewall::Ufw) {
         // It already lets printers answer.
@@ -661,7 +664,7 @@ mod tests {
     fn the_firewall_lets_ssh_in() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables", "ssh": { "enable": true, "port": 2222, "password_login": false, "root_login": false } })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Arch, false).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Arch, false, "").unwrap();
         assert!(
             runner
                 .find("/etc/nftables.conf")
@@ -678,10 +681,30 @@ mod tests {
     }
 
     #[test]
+    fn rules_for_tor_go_after_the_others() {
+        let runner = Recorder::default();
+        let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
+        let distro = DistroName::Debian;
+        configure_security(
+            chroot(&runner),
+            &security,
+            distro,
+            false,
+            "table inet tor {}\n",
+        )
+        .unwrap();
+        assert!(
+            runner
+                .find("/etc/nftables.conf")
+                .has_input("}\n}\ntable inet tor {}\n")
+        );
+    }
+
+    #[test]
     fn printers_can_answer_through_the_firewall() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Debian, true).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Debian, true, "").unwrap();
         let rules = runner.find("/etc/nftables.conf");
         assert!(rules.has_input("ip daddr 224.0.0.251 udp dport 5353 accept\n"));
         assert!(!rules.has_input("tcp dport"));
@@ -695,7 +718,7 @@ mod tests {
         for (finds_printers, option) in [(true, "--add-rich-rule"), (false, "--remove-rich-rule")] {
             let runner = Recorder::default();
             let distro = DistroName::Fedora;
-            configure_security(chroot(&runner), &security, distro, finds_printers).unwrap();
+            configure_security(chroot(&runner), &security, distro, finds_printers, "").unwrap();
             let rule = r#"rule priority="5353" service name="mdns" accept"#;
             let command = runner.find("firewall-offline-cmd");
             let (_, args, _) = command.parts();
@@ -715,6 +738,7 @@ mod tests {
             &security.unwrap(),
             DistroName::Debian,
             false,
+            "",
         )
         .unwrap();
         runner.find("ufw allow 2222/tcp comment tuxsculpt");
@@ -726,11 +750,11 @@ mod tests {
         let runner = Recorder::default();
         let security: Security =
             serde_json::from_value(json!({ "automatic_updates": true })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Fedora, false).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Fedora, false, "").unwrap();
         let settings = runner.find("/etc/dnf/automatic.conf");
         assert!(settings.has_input("[commands]\napply_updates = yes\n"));
         let runner = Recorder::default();
-        configure_security(chroot(&runner), &security, DistroName::Debian, false).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Debian, false, "").unwrap();
         assert_eq!(runner.lines(), [""; 0]);
     }
 
@@ -745,7 +769,7 @@ mod tests {
     fn without_ssh_the_firewall_stays_closed() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Arch, false).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Arch, false, "").unwrap();
         assert!(!runner.find("/etc/nftables.conf").has_input("tcp dport"));
         assert!(!runner.lines().concat().contains("sshd_config.d"));
     }
@@ -808,7 +832,7 @@ mod tests {
     fn fedora_reads_its_firewall_rules_elsewhere() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Fedora, false).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Fedora, false, "").unwrap();
         runner.find("/etc/sysconfig/nftables.conf");
     }
 
@@ -831,7 +855,7 @@ mod tests {
     fn alpine_reads_its_firewall_rules_elsewhere() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Alpine, false).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Alpine, false, "").unwrap();
         runner.find("/etc/nftables.nft");
     }
 }

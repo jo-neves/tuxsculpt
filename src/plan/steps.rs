@@ -14,7 +14,7 @@ use crate::{
     catalog::Catalog,
     config::{
         desktop::DotfilesMethod,
-        security::Account,
+        security::{Account, AmnesicSwap},
         storage::{
             Disk, DiskScheme, Filesystem, ImageFormat, PartitionTable, SwapKind, UnlockMethod,
         },
@@ -236,6 +236,15 @@ impl Builder<'_> {
             };
             let description = format!("Encrypt {}", count(protected.len(), "partition"));
             self.add(Phase::Encrypt, "disk.encrypt", &description, action);
+        } else if self.forgets_swap() {
+            // Its key is made up on each start, so nothing unlocks it.
+            let action = Action::Encrypt {
+                partitions: vec!["swap".to_owned()],
+                unlock: Vec::new(),
+                settings: self.settings("privacy.amnesic"),
+            };
+            let description = "Encrypt swap with a new key on each start";
+            self.add(Phase::Encrypt, "disk.encrypt", description, action);
         }
         if disk.lvm == Some(true) {
             self.add(
@@ -247,6 +256,13 @@ impl Builder<'_> {
                 },
             );
         }
+    }
+
+    /// Returns whether swap can't be read after a restart, even when the disk isn't encrypted.
+    fn forgets_swap(&self) -> bool {
+        let privacy = self.resolved.config.privacy.as_ref();
+        let amnesic = privacy.and_then(|privacy| privacy.amnesic.as_ref());
+        amnesic.is_some_and(|amnesic| amnesic.swap == Some(AmnesicSwap::RandomKey))
     }
 
     fn filesystems(&mut self, partitions: &[PlannedPartition], erases_data: bool) {

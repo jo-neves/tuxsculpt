@@ -734,6 +734,19 @@ fn replacing_a_disk_image_needs_consent() {
 }
 
 #[test]
+fn swap_gets_a_random_key_without_encrypting_the_rest() {
+    let plan = plan_for(
+        "arch",
+        &json!({
+            "disk": { "swap": { "type": "partition" } },
+            "privacy": { "amnesic": { "swap": "random-key" } },
+        }),
+    );
+    assert_eq!(action(&plan, "disk.encrypt")["partitions"], json!(["swap"]));
+    assert_eq!(action(&plan, "disk.encrypt")["unlock"], json!([]));
+}
+
+#[test]
 fn encrypted_boot_includes_the_boot_partition() {
     let encrypted = |changes: Value, encrypted_boot: bool| {
         let mut changes = changes;

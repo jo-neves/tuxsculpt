@@ -69,7 +69,7 @@ pub enum LoginShell {
 
 /// Security.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Security {
     /// Firewall.
@@ -149,6 +149,9 @@ pub struct Privacy {
     pub amnesic: Option<Amnesic>,
 }
 
+/// The user that [`AmnesicHome::SessionUser`] adds.
+pub const SESSION_USER: &str = "amnesic";
+
 /// How much traffic goes through Tor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -161,6 +164,14 @@ pub enum TorLevel {
     TorApps,
     /// Send all traffic through Tor and block everything else.
     TorSystem,
+}
+
+impl TorLevel {
+    /// Returns whether the firewall sends traffic through Tor.
+    #[must_use]
+    pub fn filters_traffic(self) -> bool {
+        matches!(self, Self::TorApps | Self::TorSystem)
+    }
 }
 
 /// Tor bridges.
@@ -184,6 +195,17 @@ pub enum TorTransport {
     Snowflake,
 }
 
+impl TorTransport {
+    /// Returns the name that starts its bridge lines.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Obfs4 => "obfs4",
+            Self::Snowflake => "snowflake",
+        }
+    }
+}
+
 /// Forget data between sessions.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -201,7 +223,7 @@ pub struct Amnesic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum AmnesicHome {
-    /// Keep `/home` in memory, so it's lost on restart.
+    /// Keep changes in `/home` in memory, so they're lost on restart.
     Tmpfs,
     /// Add a separate user whose files are deleted at sign-out.
     SessionUser,

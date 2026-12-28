@@ -6,7 +6,7 @@ use crate::{
         Config,
         desktop::{Desktop, DesktopEnvironment, DisplayManager, DotfilesMethod},
         hardware::GraphicsPolicy,
-        security::{PrivilegeTool, Users},
+        security::{Firewall, PrivilegeTool, TorLevel, Users},
         software::{GameLauncher, Gaming},
         storage::{
             Disk, DiskScheme, DualBoot, Filesystem, OtherSystem, PartitionTable, RaidBackend,
@@ -83,6 +83,13 @@ pub(super) fn fill_in(
         {
             shell.profile = None;
         }
+    }
+
+    let level = config.privacy.as_ref().and_then(|privacy| privacy.tor);
+    if level.is_some_and(TorLevel::filters_traffic) {
+        // The rules that send traffic through Tor are part of the firewall.
+        let security = config.security.get_or_insert_default();
+        security.firewall.get_or_insert(Firewall::Nftables);
     }
 
     Defaults {

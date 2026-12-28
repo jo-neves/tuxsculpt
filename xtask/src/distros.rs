@@ -459,6 +459,7 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         has_sata: false,
         disks: &disks,
         has_graphics: false,
+        saves_traffic: false,
         memory: MEMORY,
     };
     step("Starting the live system");
@@ -544,6 +545,7 @@ fn signs_in(
         has_sata: false,
         disks: &[disk(root, name)],
         has_graphics: false,
+        saves_traffic: false,
         memory: MEMORY,
     };
     let mut vm = Vm::start(root, &setup)?;

@@ -323,3 +323,21 @@ fn a_desktop_gets_a_sign_in_screen_that_fits() {
     assert_eq!(chosen(&none), Some(DisplayManager::None));
     assert_eq!(chosen(&json!({ "desktop": { "environments": [] } })), None);
 }
+
+#[test]
+fn sending_traffic_through_tor_brings_a_firewall() {
+    let firewall = |changes: Value| {
+        let config = serde_json::to_value(resolved("debian", &changes, &[]).config).unwrap();
+        config["security"]["firewall"].clone()
+    };
+    for (level, expected) in [
+        ("tor-available", Value::Null),
+        ("tor-apps", json!("nftables")),
+        ("tor-system", json!("nftables")),
+    ] {
+        assert_eq!(firewall(json!({ "privacy": { "tor": level } })), expected);
+    }
+    // Validation explains why another one doesn't work.
+    let own = json!({ "privacy": { "tor": "tor-system" }, "security": { "firewall": "ufw" } });
+    assert_eq!(firewall(own), "ufw");
+}

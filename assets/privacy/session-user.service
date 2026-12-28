@@ -1,0 +1,15 @@
+# Written by tuxsculpt. Starts when the user amnesic signs in, and stops when they've signed out.
+[Unit]
+Description=Keep the files of the user amnesic in memory
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=mount --types tmpfs --options mode=0700,size=50%%,nosuid,nodev tuxsculpt-amnesic /home/amnesic
+ExecStart=cp --recursive --no-target-directory /etc/skel /home/amnesic
+ExecStart=chown --recursive amnesic: /home/amnesic
+# Only systems with SELinux have it.
+ExecStart=-restorecon -R /home/amnesic
+ExecStop=umount --lazy /home/amnesic
+ExecStopPost=-find /tmp /var/tmp -xdev -user amnesic -delete

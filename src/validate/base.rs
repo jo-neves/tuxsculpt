@@ -7,7 +7,6 @@ use crate::{
     catalog::Catalog,
     config::{
         hardware::NetworkManager,
-        security::TorLevel,
         software::GameLauncher,
         storage::{HomeEncryption, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, KernelBuild, Libc, SecureBoot},
@@ -415,14 +414,6 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|desktop| desktop.environments.as_ref())
             .is_some_and(|environments| !environments.is_empty())
-    }
-
-    pub(super) fn tor_level(&self) -> TorLevel {
-        self.config
-            .privacy
-            .as_ref()
-            .and_then(|privacy| privacy.tor)
-            .unwrap_or(TorLevel::None)
     }
 
     pub(super) fn launchers(&self) -> &[GameLauncher] {

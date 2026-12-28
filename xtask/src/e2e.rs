@@ -51,6 +51,7 @@ pub(crate) fn run(iso: &Path) -> Result<String, String> {
         has_sata: false,
         disks: &disks,
         has_graphics: false,
+        saves_traffic: false,
         memory: "3G",
     };
     step("Starting the live system");
@@ -99,6 +100,7 @@ pub(crate) fn check() -> Result<String, String> {
             has_sata: false,
             disks: std::slice::from_ref(disk),
             has_graphics: false,
+            saves_traffic: false,
             memory: "3G",
         };
         starts(&root, &setup, encrypted)?;

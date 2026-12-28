@@ -220,6 +220,9 @@ pub(super) const PAGES: &[Page] = &[
             f("security.ssh.password_login", Toggle),
             f("privacy.tor", Choice),
             f("privacy.randomize_mac", Toggle),
+            f("privacy.randomize_hostname", Toggle),
+            f("privacy.amnesic.home", Choice),
+            f("privacy.amnesic.volatile_journal", Toggle),
         ],
     },
     Page {

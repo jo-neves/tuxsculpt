@@ -1,0 +1,17 @@
+{
+  "distro": { "name": "debian" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto" },
+  "audio": { "server": "pipewire" },
+  "desktop": { "environments": ["xfce"], "display_manager": "lightdm" },
+  "fonts": { "families": ["noto"] },
+  "security": { "firewall": "nftables", "access_control": "apparmor" },
+  "privacy": {
+    "tor": "tor-system",
+    "randomize_mac": true,
+    "randomize_hostname": true,
+    "amnesic": { "home": "session-user", "swap": "disabled", "volatile_journal": true }
+  },
+  "apps": { "custom": { "apt": ["network-manager-applet", "xfce4-terminal"] } }
+}

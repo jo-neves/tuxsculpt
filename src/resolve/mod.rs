@@ -9,6 +9,8 @@ use crate::{
     catalog::Target,
     config::{
         Config,
+        hardware::NetworkManager,
+        security::TorLevel,
         storage::{Filesystem, SwapKind},
         system::{Bootloader, DistroName, Init},
         text::Size,
@@ -90,6 +92,24 @@ impl Resolved {
     #[must_use]
     pub fn has(&self, key: &str) -> bool {
         self.selections.iter().any(|selection| selection.key == key)
+    }
+
+    /// Returns how much traffic goes through Tor.
+    #[must_use]
+    pub fn tor_level(&self) -> TorLevel {
+        let privacy = self.config.privacy.as_ref();
+        privacy
+            .and_then(|privacy| privacy.tor)
+            .unwrap_or(TorLevel::None)
+    }
+
+    /// Returns whether systemd-resolved looks up names. Ubuntu and Fedora always use it.
+    #[must_use]
+    pub fn uses_systemd_resolved(&self) -> bool {
+        let network = self.config.network.as_ref();
+        let manager = network.and_then(|network| network.manager);
+        manager == Some(NetworkManager::SystemdNetworkd)
+            || matches!(self.target.distro, DistroName::Ubuntu | DistroName::Fedora)
     }
 
     /// Returns whether a version manager installs this language, instead of the distro's packages.

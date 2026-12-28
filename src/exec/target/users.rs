@@ -137,7 +137,7 @@ fn allow_keys(chroot: Chroot, account: &Account) -> Result<(), Failure> {
 
 /// Returns whether an interrupted install created the user already. Fails when the name belongs to
 /// the system, because that account can't be used to sign in.
-fn exists(chroot: Chroot, name: &str) -> Result<bool, Failure> {
+pub(super) fn exists(chroot: Chroot, name: &str) -> Result<bool, Failure> {
     let id = match chroot.run("id", ["--user", "--", name]) {
         Ok(id) => id,
         Err(Failure::Problem(_)) => return Ok(false),

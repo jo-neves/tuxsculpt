@@ -477,3 +477,7 @@ install.ubuntu = ["snowflake-client"]
 install.alpine = ["snowflake-client"]
 install."alpine@3.22" = ["snowflake"]
 install.arch = ["aur:snowflake-pt-client"]
+
+["privacy.amnesic.swap.random-key"]
+pick_if = "You want swap, and nobody to read it after the computer turns off."
+install.any = ["cryptsetup"]

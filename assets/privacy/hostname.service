@@ -1,0 +1,12 @@
+# Written by tuxsculpt.
+[Unit]
+Description=Give the computer a random name
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/tuxsculpt-hostname

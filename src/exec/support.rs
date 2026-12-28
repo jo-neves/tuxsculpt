@@ -4,7 +4,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::{
-    catalog::{Catalog, Target},
+    catalog::{Catalog, Source, Target},
     config::{
         desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
@@ -13,13 +13,13 @@ use crate::{
         system::{Bootloader, DistroName, Firmware, Init, SnapshotTool},
     },
     diagnostic::Diagnostic,
-    exec::target::releases,
+    exec::target::{privacy, releases},
     plan::{Action, Manager, Plan},
     resolve::Resolved,
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 64] = [
+const SUPPORTED: [&str; 70] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -74,6 +74,12 @@ const SUPPORTED: [&str; 64] = [
     "apps.custom",
     "post_install",
     "printing",
+    "privacy.amnesic",
+    "privacy.randomize_hostname",
+    "privacy.randomize_mac",
+    "privacy.tor",
+    "privacy.tor_apps",
+    "privacy.tor_bridges",
     "security.access_control",
     "security.automatic_updates",
     "security.firewall",
@@ -93,7 +99,14 @@ const ARCH_ONLY: [&str; 2] = [
 ];
 
 /// The fields of [`SUPPORTED`] that don't work on Alpine yet.
-const NOT_ON_ALPINE: [&str; 3] = ["config_management.nix", "printing", "services.cloud_init"];
+const NOT_ON_ALPINE: [&str; 6] = [
+    "config_management.nix",
+    "printing",
+    "privacy.amnesic",
+    "privacy.randomize_hostname",
+    "privacy.tor_apps",
+    "services.cloud_init",
+];
 
 /// The desktops that Alpine's own setup tool installs. Nothing says that the others work there.
 const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
@@ -107,11 +120,17 @@ const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
 
 /// The fields of [`SUPPORTED`] that don't work on Debian without systemd yet. Desktops and sound
 /// start through systemd's user services.
-const NOT_WITHOUT_SYSTEMD: [&str; 6] = [
+const NOT_WITHOUT_SYSTEMD: [&str; 12] = [
     "audio",
     "config_management.nix",
     "desktop",
     "printing",
+    "privacy.amnesic",
+    "privacy.randomize_hostname",
+    "privacy.randomize_mac",
+    "privacy.tor",
+    "privacy.tor_apps",
+    "privacy.tor_bridges",
     "security.automatic_updates",
     "services.cloud_init",
 ];
@@ -289,6 +308,11 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "config_management.nix.home_manager",
             "Home Manager can't be set up on Debian 12, because its Nix is too old. Use Debian 13.",
         ),
+        (
+            tor_apps_start(resolved),
+            "privacy.tor_apps",
+            "Only apps from packages or Flathub can always use Tor so far, and LibreOffice only on Arch.",
+        ),
     ];
     distro_values(resolved)
         .into_iter()
@@ -299,6 +323,27 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
+}
+
+/// Returns whether the apps that always use Tor have menu entries or commands to change.
+fn tor_apps_start(resolved: &Resolved) -> bool {
+    let privacy = resolved.config.privacy.as_ref();
+    let mut apps = privacy
+        .and_then(|privacy| privacy.tor_apps.as_ref())
+        .into_iter()
+        .flatten();
+    apps.all(|app| {
+        // The others' package only installs the parts of it.
+        let is_empty = app.as_str() == "libreoffice" && resolved.target.distro != DistroName::Arch;
+        let sources = privacy::sources(resolved, app.as_str());
+        !is_empty
+            && sources.iter().all(|source| {
+                matches!(
+                    source,
+                    Source::Package(_) | Source::Aur(_) | Source::Repo { .. } | Source::Flatpak(_)
+                )
+            })
+    })
 }
 
 /// Checks the firewall, SSH and access control, like [`distro_values`].
@@ -598,6 +643,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
                     | "network"
                     | "package_management"
                     | "printing"
+                    | "privacy"
                     | "security"
                     | "shell"
                     | "snapshots"
@@ -765,6 +811,53 @@ mod tests {
             "apps": { "catalog": ["lazyvim"], "custom": { "aur": ["yay-bin"], "flatpak": ["org.example.App"] } },
         });
         assert_eq!(paths(&desktop), [""; 0]);
+    }
+
+    #[test]
+    fn privacy_is_supported_where_systemd_is() {
+        let all = |distro: &str| {
+            json!({
+                "distro": { "name": distro },
+                "network": { "manager": "networkmanager" },
+                "disk": { "swap": { "type": "partition" } },
+                "apps": { "catalog": ["mpv"] },
+                "privacy": {
+                    "tor": "tor-apps",
+                    "tor_apps": ["mpv"],
+                    "tor_bridges": { "transport": "obfs4", "lines": ["obfs4 192.0.2.1:443 AB"] },
+                    "randomize_mac": true,
+                    "randomize_hostname": true,
+                    "amnesic": { "home": "session-user", "swap": "random-key", "volatile_journal": true },
+                },
+            })
+        };
+        for distro in ["arch", "debian", "ubuntu", "fedora"] {
+            assert_eq!(paths(&all(distro)), [""; 0], "{distro}");
+        }
+        let mut alpine = all("alpine");
+        assert_eq!(
+            paths(&alpine),
+            [
+                "privacy.amnesic.home",
+                "privacy.amnesic.swap",
+                "privacy.amnesic.volatile_journal",
+                "privacy.randomize_hostname",
+                "privacy.tor_apps",
+            ]
+        );
+        alpine["privacy"] = json!({ "tor": "tor-system", "randomize_mac": true });
+        assert_eq!(paths(&alpine), [""; 0]);
+        let runit = json!({ "distro": { "name": "debian" }, "init": "runit", "privacy": { "tor": "tor-available" } });
+        assert_eq!(paths(&runit), ["privacy.tor"]);
+    }
+
+    #[test]
+    fn only_apps_with_menu_entries_or_commands_can_use_tor() {
+        let config = |app: &str| json!({ "distro": { "name": "debian" }, "apps": { "catalog": [app] }, "privacy": { "tor": "tor-apps", "tor_apps": [app] } });
+        assert_eq!(paths(&config("obsidian")), [""; 0]);
+        // Debian's package only installs others.
+        assert_eq!(paths(&config("libreoffice")), ["privacy.tor_apps"]);
+        assert!(paths(&config("claude-code")).contains(&"privacy.tor_apps".to_owned()));
     }
 
     #[test]

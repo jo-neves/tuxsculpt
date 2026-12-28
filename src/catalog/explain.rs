@@ -7,11 +7,13 @@ use super::{Catalog, options::schema_options};
 use crate::config::system::DistroName;
 
 /// Options that need a reinstall to change. Includes everything below them.
-pub(crate) const FIXED_AFTER_INSTALL: [&str; 5] = [
+pub(crate) const FIXED_AFTER_INSTALL: [&str; 6] = [
     "disk",
     "encryption",
     "distro.name",
     "init",
+    // It decides whether the swap partition is encrypted.
+    "privacy.amnesic.swap",
     "system_libs.libc",
 ];
 /// Options that can change later, but could stop the system from starting.
