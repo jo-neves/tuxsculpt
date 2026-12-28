@@ -1,1 +1,259 @@
 # tuxsculpt
+
+> **Status: early development.** You can check configs, see what an install would do, and install Arch, Debian, Ubuntu, Fedora or Alpine, with or without a desktop, to a disk or a disk image. Only try it on a virtual machine or a computer without data you need.
+
+`tuxsculpt` is a single Rust program that installs a Linux system, configured however you like, and helps you change it later. Use the interactive terminal wizard, or give it a JSON config for automation, CI/CD and AI agents. It runs on Linux, Windows and macOS.
+
+## Why
+
+Setting up Linux usually means juggling many tools: a partitioner, `cryptsetup`, `pacstrap`/`debootstrap`, a bootloader installer, dotfile managers and post-install scripts. `tuxsculpt` runs all of them for you. It installs any missing tools, runs them in the right order and reports progress in one place. You only use `tuxsculpt`.
+
+## Features (planned)
+
+- **5 base distros:** Arch, Debian, Ubuntu, Fedora, Alpine.
+- **Everything configurable, everything optional:**
+  - Kernel: precompiled (variant and version), or compiled from source with your own config and patches.
+  - Init system: systemd, OpenRC, runit, s6 or dinit, where the distro supports it.
+  - Filesystem, encryption, bootloader.
+  - Graphics drivers: open-source (Mesa, Nouveau) or NVIDIA's own, chosen per GPU, with hybrid laptop support. NVIDIA's driver and Nouveau can't be mixed on one computer.
+  - Hardware: monitors, keyboards, audio, network, printing.
+  - Desktop or window manager: KDE Plasma, GNOME, Xfce, LXQt, Cinnamon, COSMIC, Hyprland, Sway, and more. Or none, for servers.
+  - File manager: Dolphin, Nautilus, Nemo, Thunar, Xplorer, Sigma File Manager.
+  - Shell, fonts, themes, security, gaming.
+- **Apps:** browsers, office, editors (VS Code, Zed, Neovim with NvChad, LazyVim, LunarVim or AstroNvim, Neovide), terminals (WezTerm, Alacritty, Ghostty, Rio), Yazi, Zellij, Git with GitHub and GitLab tools, lazygit, lazydocker, Docker (Engine, Compose, Desktop), OBS Studio, GIMP, Inkscape, Okular, Obsidian, Signal, Bitwarden, 1Password, and AI coding agents (OpenCode, Claude Code, Codex).
+- **Git setup:** name, email, SSH key, commit signing and credential helper, ready on first login.
+- **Programming environments:** Node.js, Bun, Deno, PHP with Laravel or Symfony, Python, Rust, Go, Java, Kotlin, Scala, Clojure, Elixir with Phoenix, .NET, OCaml, Zig, C/C++ (gcc and clang), Lua, Ruby, Haskell. Optional version management with mise (recommended), each language's own tool, or distro packages.
+- **Presets:** start from a distro-like setup and customise it. Examples: Fedora KDE, Linux Mint, Pop!_OS, Manjaro KDE, Omarchy, CachyOS, servers, gaming, privacy.
+- **No USB stick needed:** install from a running Linux, or straight from Windows or macOS.
+- **Windows dual-boot:** safe shrink, existing EFI partition reused, Windows stays bootable.
+- **Apple machines:** Intel Macs, including T2 models through t2linux, and Apple Silicon M1/M2 (M3 experimental) through Fedora Asahi Remix. macOS can stay installed alongside Linux.
+- **Bootloaders:** GRUB by default; systemd-boot, Limine, rEFInd or EFI stub as options.
+- **Full-disk encryption:** LUKS2, unlocked with a passphrase, TPM2 chip or FIDO2 key.
+- **Privacy:** optional Tor, from simply installing Tor Browser up to routing all traffic through Tor, Tails-style.
+- **Dotfiles:** use your own repo (stow, chezmoi, yadm, or a plain copy), or a built-in shell profile and theme.
+- **Manage mode:** run `tuxsculpt` again on an installed system to see and change its config, or undo a change. After a `tuxsculpt` update, it migrates the system's recorded config automatically, and shows you the changes first.
+- **Rescue:** repair a system that doesn't start.
+- **Keep your files:** reinstall without touching `/home`.
+- **Agents and CI:** JSON output everywhere, no hidden prompts, stable exit codes, disk images, cloud-init and network boot.
+- **Built-in explanations:** press `?` in the wizard, or run `tuxsculpt explain <option>`. Choices that can't be changed after install are marked with a warning.
+
+## Presets
+
+Start from one of these with `extends`, or in the wizard, and change what you like. Names that end in `-like` borrow the look and choices of another distro. They install its base distro, not that distro itself.
+
+| Preset | What you get |
+|---|---|
+| `endeavouros-like`, `manjaro-kde-like` | Arch with KDE Plasma |
+| `omarchy-like` | Arch with Hyprland |
+| `cachyos-like` | Arch with KDE Plasma, Steam and CachyOS' kernel and settings |
+| `fedora-workstation`, `fedora-kde` | Fedora with GNOME or KDE Plasma |
+| `ubuntu-desktop`, `kubuntu-like` | Ubuntu with GNOME or KDE Plasma, without snap |
+| `linuxmint-cinnamon-like` | Ubuntu 26.04 with Cinnamon, Mint's theme and Timeshift |
+| `lmde-like` | The same on Debian 13 |
+| `popos-like` | Ubuntu 26.04 with COSMIC |
+| `debian-xfce` | Debian with Xfce |
+| `debian-server`, `alpine-server` | A server with SSH and a firewall |
+| `gaming` | Steam, Proton-GE, GameMode and MangoHud, to combine with another preset or your own config |
+| `privacy-tor` | Debian with Xfce, all traffic through Tor, and a user whose files are forgotten. Read [its limits](#privacy-and-tor) first |
+
+- **Some packages come from the other distro's repo:** CachyOS' kernel, Mint's theme, and COSMIC from Pop!_OS. These repos only add what the base distro doesn't have.
+- **`gaming` on Fedora** needs RPM Fusion: add `"package_management": { "third_party_repos": ["rpmfusion"] }`. It can't be used on Alpine, which doesn't have Steam.
+- **Firefox on Ubuntu** comes from Flathub, because Ubuntu's own package installs a snap.
+- **SSH on the server presets** accepts your password, but `root` can't sign in.
+
+## Install (planned)
+
+```sh
+cargo binstall tuxsculpt   # or: cargo install tuxsculpt
+npx tuxsculpt              # npm, no Rust toolchain needed
+uvx tuxsculpt              # or: pip install tuxsculpt
+```
+
+Binaries for Linux, Windows and macOS, and the live ISO, are attached to each GitHub Release.
+
+### What works on each OS
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| Wizard, `validate`, `plan`, `explain` | ✅ | ✅ | ✅ |
+| `make-usb` (bootable USB with your config) | ✅ | ✅ | ✅ |
+| `prepare-dualboot` (make room for Linux safely) | — | ✅ | ✅ |
+| `apply`: install a system | ✅ (root) | ✅ (administrator) | ✅ (administrator) |
+| `apply`: manage an installed system | ✅ (root) | ❌ | ❌ |
+
+**From Windows**, pick how to install in the wizard:
+- **Restart and install** (default): works on any internal disk, including the one Windows is on. Your PC restarts into the installer once.
+- **Install with WSL2:** installs to a second internal disk while Windows keeps running.
+- **USB stick:** run `tuxsculpt make-usb`, then boot from it.
+
+**From macOS:**
+- **Intel Macs:** `tuxsculpt` prepares the installer on your disk. Restart, hold Option (⌥) and pick "EFI Boot". Or use a USB stick.
+- **Apple Silicon:** the Asahi installer runs from macOS. No USB stick needed.
+
+**From Linux**, install to another disk or to free space without rebooting. To replace the system you're running, use a USB stick. `tuxsculpt` doesn't change partitions that are in use.
+
+## Usage
+
+These work today. They change nothing and need no root access, except that `report` needs it to read the logs of an install:
+
+```sh
+tuxsculpt                          # the wizard, when run in a terminal
+tuxsculpt wizard --from my.json    # change a config in the wizard
+tuxsculpt wizard --plain           # 1 question per line, for screen readers
+tuxsculpt wizard --beginner        # keep help open, and list recommended choices first
+tuxsculpt detect                   # this computer's hardware (Linux only)
+tuxsculpt presets list
+tuxsculpt catalog search editor --distro fedora
+tuxsculpt explain audio.pro_audio  # what does this option do?
+tuxsculpt validate -c my.json
+tuxsculpt plan -c my.json          # show every step
+tuxsculpt report -c my.json        # save a problem report
+```
+
+In the wizard, pick a preset or start from scratch, press `?` for help, and save with `s`. New to Linux? Press F3 for beginner mode: help stays open, and lists start with what we recommend. The last step shows what will happen. **Install** asks for passwords, then asks you to agree before anything changes. Run it with `sudo` to install.
+
+Installing needs root access and a Linux live system, or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC, all with optional disk encryption with a passphrase. Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, not Debian or Ubuntu. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. The other 4 can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all 5 with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 5, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on all 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
+
+```sh
+export tuxsculpt_my_password='…'
+tuxsculpt preflight -c my.json     # is this computer ready? next to Windows, run it with sudo
+sudo --preserve-env tuxsculpt apply -c my.json --yes --i-understand-data-risk
+```
+
+- **Continue an install** that failed or was cancelled: run the same command with `--resume`. If the fix is to change the config, start again without it.
+- **Nothing is asked.** If something is missing, such as a password, `apply` lists it and stops.
+- **Combine configs:** repeat `-c`, or change 1 value with `--set kernel.variant=lts`. Later values win. A config can be a file, a preset, `-` for standard input, or an HTTPS address ending in `#sha256=<hash>`.
+- **Plan for another computer:** run `tuxsculpt detect --json > pc.json` on it, then add `--hardware pc.json`. The report includes disk serial numbers.
+- **Report a problem:** `tuxsculpt report` saves your config, the plan and your hardware to 1 archive, and replaces secrets and personal details with labels. It uploads nothing. Read the files before you share them. After a crash, `tuxsculpt` prints the exact command to run.
+- **See what it does:** add `--verbose` to any command.
+- **Use it from scripts and AI agents:** add `--json` to any command. See [AGENTS.md](AGENTS.md).
+
+### Change an installed system
+
+On a system that tuxsculpt installed, these need root access:
+
+```sh
+sudo tuxsculpt                     # the wizard, with this system's settings
+sudo tuxsculpt status              # its config, and what changed outside tuxsculpt
+sudo tuxsculpt plan -c new.json    # what a new config would change
+sudo tuxsculpt apply -c new.json --yes
+sudo tuxsculpt undo --dry-run      # what undoing the last change would do
+sudo tuxsculpt undo --yes          # add a number to go back further
+sudo tuxsculpt forget --yes        # delete tuxsculpt's records, and nothing else
+```
+
+- **Give the whole config,** not only what's new: an app that's missing from it is removed. Start from the one in `status --json`. Applying the same config again changes nothing.
+- **Some options need a reinstall:** the disk, encryption, distro, init system and C library. The wizard shows them as fixed, and `apply` refuses to change them.
+- **Risky changes,** such as another bootloader, also need `--allow-risky-changes`.
+- **Files you edited stay as they are.** If a change has to replace one, it asks for `--overwrite-edited-files` first.
+- **Your own setup is set aside.** Applying other dotfiles or another Neovim setup renames the folder that's there, such as `~/.config/nvim`, so that it ends in `.before-tuxsculpt`. A new user gets the Neovim setup that's there, and everyone else keeps theirs.
+- **Users stay** when they're missing from the new config, and so do their files. Passwords change only when the config names a different one.
+- **If a change stops halfway,** run it again with `--resume`, or go back with `tuxsculpt undo`.
+- **Undo with a snapshot** needs btrfs and `snapshots.tool` set to `snapper`, on a distro with systemd. It brings back the system files, but not `/home`, `/root`, users or logs. Only the last change can use its snapshot, and only if no packages changed since.
+- **Undo without a snapshot** removes what was added and installs what was removed. Packages may come back in a newer version, and data that a removed package deleted is gone. On Debian and Ubuntu, removed packages leave their settings in `/etc`.
+- Services and kernels change at the next restart.
+
+Not possible yet: repairing what changed outside tuxsculpt, undoing a change with Timeshift, btrfs snapshots next to a swap file, and starting an old snapshot from the boot menu.
+
+### Ansible and Nix
+
+`config_management` sets up tools that keep managing the system after the install. For example, `"ansible": { "install": true, "scaffold": true }` or `"nix": { "install": true, "home_manager": true }`.
+
+- **Ansible:** `scaffold` writes a playbook with your packages, apps and services to `~/ansible`, for each administrator. AUR packages and commands from `post_install` aren't in it.
+- **Nix:** every user can install packages with it. `home_manager` also gives each of them a starter `~/.config/home-manager/home.nix`, and applies it. This downloads about 1 GB.
+- **They're yours to change.** tuxsculpt doesn't update or remove these files later, and only writes the ones that aren't there yet. If a change to the system touches something that Ansible or Home Manager also manages, `plan` warns you, so that you can change it there too.
+- Nix needs systemd, and Home Manager doesn't work on Debian 12, because its Nix is too old. Ansible works on all 5 distros.
+
+### Privacy and Tor
+
+For example, `"privacy": { "tor": "tor-system", "randomize_mac": true, "amnesic": { "home": "session-user" } }`.
+
+| `privacy.tor` | What it does |
+|---|---|
+| `tor-available` | Installs Tor and Tor Browser. You choose when to use them |
+| `tor-apps` | Also, the apps in `tor_apps` can only connect through Tor, and everything else connects directly |
+| `tor-system` | Everything connects through Tor, and anything else is blocked |
+
+- **`tor-apps` works from the menu and by command name,** and apps from packages or Flathub can be chosen. Add `tuxsculpt-tor` before any other command to run it through Tor, like `tuxsculpt-tor curl https://example.com`. Close an app before you open it through Tor, or it may only open another window without it.
+- **With `tor-system`, some things stop working:** video calls, games and everything else that uses UDP, `ping`, IPv6, and devices on your network, such as printers. Updates are slower. The clock isn't set over the network, and Tor needs it to be about right.
+- **Onion sites** open in Tor Browser. Most other programs refuse their names.
+- **If Tor stops, nothing connects** until it runs again. Apps that must use Tor never fall back to a direct connection.
+- **Networks with a sign-in page,** such as in hotels, don't work with `tor-system`.
+- **Tor blocked on your network?** Set `tor_bridges.transport` to `snowflake`, or to `obfs4` with your bridge `lines`. Snowflake only works with `tor-apps` and `tor-system` on Debian, Arch and Alpine, and not with systemd-networkd.
+- **`amnesic.home`:** `session-user` adds a user called `amnesic`, without a password, whose files are gone after signing out. With LightDM, type that name, press Enter, and choose **Log In**. `tmpfs` forgets every change in `/home` at the next restart. Files that apps save elsewhere stay. So do the logs from before you turned on `amnesic.volatile_journal` on an installed system: delete `/var/log/journal` yourself.
+- **Limits:** on Alpine, `tor_apps`, `randomize_hostname` and `amnesic` don't work. Debian without systemd has none of these options.
+
+Planned:
+
+```sh
+tuxsculpt rescue                   # repair a system that doesn't start
+tuxsculpt migrate --dry-run        # after updating tuxsculpt
+```
+
+`--yes` never agrees to erasing existing data. That also needs `--i-understand-data-risk`.
+
+Minimal config:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/jo-neves/tuxsculpt/v1.0.0/schema/tuxsculpt.schema.json",
+  "extends": "fedora-kde",
+  "disk": { "target": "/dev/nvme0n1", "filesystem": "btrfs" },
+  "users": { "accounts": [{ "name": "me", "admin": true, "password": { "secret": "my_password" } }] },
+  "encryption": { "luks": true, "unlock": ["passphrase", "tpm2"] },
+  "apps": { "catalog": ["neovim", "lazyvim", "alacritty", "docker"] },
+  "dev_envs": { "version_manager": "mise", "envs": { "rust": {}, "node": { "version": "lts" } } }
+}
+```
+
+This one can be checked and planned, but not installed yet: TPM2, programming environments and LazyVim's font on Fedora aren't supported so far.
+
+Passwords never go in the config. This one names a secret, `my_password`. Installing reads it from the `tuxsculpt_my_password` environment variable, or from `--secrets-file`.
+
+The JSON Schema is at [`schema/tuxsculpt.schema.json`](schema/tuxsculpt.schema.json). Editors that support JSON Schema use it to check and complete your config. More configs are in [`examples/`](examples).
+
+### Next to Windows
+
+Set `disk.scheme` to `dual-boot` and `dual_boot.system` to `windows`. Linux then goes on the same disk, and Windows is in the menu of GRUB, systemd-boot or Limine. **Back up your files first.**
+
+- With `dual_boot.linux_size`, tuxsculpt makes the disk's largest partition smaller, which has to be Windows'. Without it, Linux uses the largest free space on the disk.
+- Before it changes the disk, it checks that Windows was shut down completely, that its files fit, and that there's room for the new partitions. Windows checks its smaller disk the next time it starts, and may restart once.
+- A partition encrypted with BitLocker can't be made smaller from Linux. Shrink it in Windows first. Have your recovery key ready, because Windows can ask for it after the bootloader changes.
+- Windows' EFI partition is shared and never formatted. Windows' files there stay as they are.
+- Secure Boot has to be off.
+- If Windows starts with UEFI, which it does on almost every computer since 2012, start the live system in UEFI mode too.
+- On older computers with BIOS, the disk holds up to 4 partitions, and Windows often uses 3. GRUB needs 1 more, and Limine needs 2.
+- Windows reads the computer's clock as local time. Set `dual_boot.clock` to `local` to do the same in Linux.
+
+macOS can't be kept next to Linux yet.
+
+## A note on Tor mode
+
+An installed system with Tor enabled is **not equivalent to Tails**. Tails runs as a read-only live system and leaves no trace on the computer. If your safety depends on anonymity, use Tails. See [Privacy and Tor](#privacy-and-tor) for what each option does.
+
+## Contributing
+
+You need [Rust](https://rustup.rs). Run these before opening a pull request:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo xtask schema    # after changing the config types in src/config
+```
+
+- `cargo xtask e2e <iso>` installs systems in virtual machines and starts them. It needs KVM, QEMU, OVMF and the [Arch ISO](https://archlinux.org/download/), and takes a while. Nothing on your computer is changed.
+- `cargo xtask distros <iso>` installs Debian, Ubuntu, Fedora and Alpine from the same Arch ISO and starts them, also from the presets for servers.
+- `cargo xtask desktops <iso>` does the same for desktops: KDE, GNOME and Hyprland on Arch, KDE and i3 on Debian, GNOME on Ubuntu, KDE and Sway on Fedora, every preset with a desktop, and KDE, GNOME, Xfce, LXQt, MATE and Sway on Alpine. It also installs NVIDIA's driver for 3 kernels. Add names, like `kde` or `fedora-sway`, to run only some. It saves screenshots to `target/e2e`.
+- `cargo xtask dual-boot <iso> <windows-iso>` installs Linux next to Windows with GRUB, systemd-boot and Limine, and starts both. It needs the [Windows Server evaluation ISO](https://www.microsoft.com/evalcenter/evaluate-windows-server-2025) and about 40 GB. Windows is only installed the first time. Add names, like `win-arch-limine`, to run only some.
+- `cargo xtask manage <iso>` installs Arch, Debian, Fedora and Alpine, changes their desktop and apps, undoes it, and compares the result with the start. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
+- `cargo xtask privacy <iso>` installs Arch, Ubuntu and Alpine with all traffic through Tor, and Fedora with Tor for chosen apps. It checks that traffic exits through Tor, and that the machine sent nothing that Tor can't have sent, such as UDP or name lookups. It can't tell a direct TCP connection from one to Tor in what was sent. Add names, like `arch-tor`, to run only some, or use `--check` instead of the ISO to skip installing again.
+- `cargo xtask drift` checks that everything the catalog installs still exists, in containers of each distro release and on the web. It needs Docker or Podman, `curl` and `gpg`, and takes about a minute. Add names, like `debian-13` or `web`, to check only some. CI runs it when the catalog changes, and on every merge.
+- Every feature PR updates `README.md`. `CHANGELOG.md` gets a new section at each release.
+- CI runs on pull requests and on merges into `master`.
+- Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+- Report security problems privately. See [SECURITY.md](SECURITY.md).
+
+## License
+
+[GNU Affero General Public License v3.0 or later](https://www.gnu.org/licenses/agpl-3.0.html) (`AGPL-3.0-or-later`).
