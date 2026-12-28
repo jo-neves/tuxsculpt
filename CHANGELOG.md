@@ -34,6 +34,7 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Ansible, with a playbook of what was installed, and Nix with Home Manager.
 - Manage mode for systems installed with tuxsculpt: see what changed, apply a new config, and undo it, with Snapper on btrfs or without snapshots.
 - Agents and CI: JSON output, stable exit codes, reviewed plans, disk images and cloud-init.
+- Installing with `cargo binstall`, `cargo install`, `npx`, `uvx` or `pip`, or downloading the program or live ISO, from the first release. `--via direct` and `apple-silicon-prepare` download what they need themselves. Every download is signed.
 - Licensed under AGPL-3.0-or-later.
 
 ### Planned
@@ -47,4 +48,3 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Git setup (identity, SSH key, signing), and programming environments with optional version management (mise, native tools or distro packages).
 - Distro release upgrades, and reinstalling without losing `/home`.
 - Automatic migrations of a system's recorded config after tuxsculpt updates.
-- Install with `cargo install`, `npx` or `pip`, or download the binary or live ISO.

@@ -61,17 +61,21 @@ Start from one of these with `extends`, or in the wizard, and change what you li
 - **Firefox on Ubuntu** comes from Flathub, because Ubuntu's own package installs a snap.
 - **SSH on the server presets** accepts your password, but `root` can't sign in.
 
-## Install (planned)
+## Install
+
+> There's no release yet. Until then, build it with `cargo install --locked --git https://github.com/jo-neves/tuxsculpt tuxsculpt`.
 
 ```sh
-cargo binstall tuxsculpt   # or: cargo install tuxsculpt
-npx tuxsculpt              # npm, no Rust toolchain needed
-uvx tuxsculpt              # or: pip install tuxsculpt
+cargo binstall tuxsculpt   # or build it: cargo install --locked tuxsculpt
+npx tuxsculpt              # with Node.js
+uvx tuxsculpt              # with uv, or: pip install tuxsculpt
 ```
 
-Binaries for Linux, Windows and macOS, and the live ISO, are attached to each GitHub Release.
+Or download it from [the releases](https://github.com/jo-neves/tuxsculpt/releases), for Linux, Windows and macOS, on x86-64 and ARM. The live ISO is there too.
 
-### What works on each OS
+**To check a download,** compare it with `checksums.txt`. That list is signed: `minisign -Vm checksums.txt -p src/release.pub`, with [the key from this repo](src/release.pub).
+
+### What works on each OS (planned)
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
@@ -130,7 +134,7 @@ sudo --preserve-env tuxsculpt apply -c my.json --yes --i-understand-data-risk
 
 ### Ways to install
 
-The toolbox is a small Debian system with every program that installing any of the 5 distros needs. Until the first release, build it yourself with `cargo xtask toolbox --release`, which needs [Podman](https://podman.io). It creates these files in `target/toolbox`:
+The toolbox is a small Debian system with every program that installing any of the 5 distros needs. Each release has these files. Until the first one, build them yourself with `cargo xtask toolbox --release`, which needs [Podman](https://podman.io) and writes them to `target/toolbox`:
 
 | File | What it's for |
 |---|---|
@@ -138,15 +142,17 @@ The toolbox is a small Debian system with every program that installing any of t
 | `toolbox.squashfs` | Install to another disk from a running Linux |
 | `vmlinuz`, `initrd.img` | Start computers over the network, together with `toolbox.squashfs` |
 
-Macs with a T2 chip need another build, from `cargo xtask toolbox --release --t2`, in `target/toolbox-t2`. It has t2linux's kernel, and only starts with Secure Boot off.
+Macs with a T2 chip need another ISO: `tuxsculpt-t2.iso`, or `cargo xtask toolbox --release --t2`, which writes it to `target/toolbox-t2`. It has t2linux's kernel, and only starts with Secure Boot off.
 
 **From a USB stick:** write the ISO to it, for example with `sudo dd if=tuxsculpt.iso of=/dev/sdX bs=4M conv=fsync`. This erases the stick. In the boot menu, press `s` for speech and braille, or `b` for basic graphics if the screen stays black.
 
 **From a running Linux,** to another disk. Nothing is installed on the system you're using:
 
 ```sh
-sudo --preserve-env tuxsculpt apply -c my.json --via direct --toolbox toolbox.squashfs --yes --i-understand-data-risk
+sudo --preserve-env tuxsculpt apply -c my.json --via direct --yes --i-understand-data-risk
 ```
+
+This downloads the toolbox of your version, about 700 MB, checks its signature, and keeps it in `/var/cache/tuxsculpt`. To use your own, add `--toolbox toolbox.squashfs`.
 
 **Over the network, without questions.** Start the kernel with iPXE, and give it the address of a config and its SHA-256 hash:
 
@@ -302,10 +308,10 @@ Hold Option (⌥) to choose between macOS and Linux. On a Mac with a T2 chip, Li
 **On a Mac with Apple's own processor,** run this in macOS. It downloads Asahi's official installer, which asks its own questions:
 
 ```sh
-tuxsculpt apple-silicon-prepare -c my.json --linux-program tuxsculpt-linux-aarch64 --yes
+tuxsculpt apple-silicon-prepare -c my.json --yes
 ```
 
-`--linux-program` puts `tuxsculpt` for Linux on the new system. Until the first release, build it yourself for `aarch64-unknown-linux-musl`. On the first start of Linux, only set a root password. Then sign in as root and run the command that `tuxsculpt` printed. It installs the rest of your config. Asahi's installer decides the disk layout, kernel, bootloader and graphics drivers, so the config can't change them.
+It also downloads `tuxsculpt` for Linux, checks its signature, and puts it on the new system. Until the first release, build it yourself for `aarch64-unknown-linux-musl`, and add `--linux-program <file>`. On the first start of Linux, only set a root password. Then sign in as root and run the command that `tuxsculpt` printed. It installs the rest of your config. Asahi's installer decides the disk layout, kernel, bootloader and graphics drivers, so the config can't change them.
 
 ## A note on Tor mode
 
@@ -332,6 +338,7 @@ cargo xtask schema    # after changing the config types in src/config
 - Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md).
 - `cargo xtask drift` checks that everything the catalog installs still exists, in containers of each distro release and on the web. It needs Docker or Podman, `curl` and `gpg`, and takes about a minute. Add names, like `debian-13` or `web`, to check only some. CI runs it when the catalog changes, and on every merge.
 - Every feature PR updates `README.md`. `CHANGELOG.md` gets a new section at each release.
+- [Releasing](docs/releasing.md) describes how a release is made. A pull request builds all of it, and tries the packages for `npx`, `uvx` and `cargo install` on every system.
 - CI runs on pull requests and on merges into `master`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 - Report security problems privately. See [SECURITY.md](SECURITY.md).
