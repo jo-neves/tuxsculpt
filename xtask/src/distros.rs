@@ -341,7 +341,7 @@ fn config(system: &System) -> Value {
         .then(|| json!({ "luks": true, "encrypted_swap": system.swap == "partition", "passphrase": { "secret": "e2e_disk" } }));
     let firmware = match system.firmware {
         Firmware::Bios => "bios",
-        Firmware::Uefi => "uefi",
+        Firmware::Uefi | Firmware::SecureBoot => "uefi",
     };
     let apps: Vec<&str> = ["neovim"]
         .into_iter()
@@ -454,6 +454,7 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         firmware: Firmware::Uefi,
         same_computer_as: None,
         iso: Some(iso),
+        network_start: None,
         shared: Some((&shared, LABEL)),
         usb_stick: None,
         has_sata: false,
@@ -540,6 +541,7 @@ fn signs_in(
         firmware: system.firmware,
         same_computer_as: computer,
         iso: None,
+        network_start: None,
         shared: None,
         usb_stick: None,
         has_sata: false,

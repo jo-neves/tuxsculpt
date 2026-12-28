@@ -1,9 +1,12 @@
 //! The command line. Results go to standard output and notes to standard error. With `--json`,
 //! results and problems are JSON on standard output.
 
+#[cfg(target_os = "linux")]
+mod boot_options;
 mod inputs;
 mod install;
 mod manage;
+mod rescue;
 mod text;
 mod wizard;
 
@@ -23,6 +26,7 @@ use self::{
     inputs::SystemInputs,
     install::{ApplyArgs, ModeArg, PreflightArgs},
     manage::{ForgetArgs, ManageArgs, UndoArgs},
+    rescue::RescueArgs,
     wizard::WizardArgs,
 };
 use crate::{
@@ -92,6 +96,8 @@ enum Command {
     Undo(UndoArgs),
     /// Delete what tuxsculpt remembers about this system. Changes nothing else.
     Forget(ForgetArgs),
+    /// Find out why an installed system doesn't start, and repair it from another one.
+    Rescue(RescueArgs),
     /// Explain a config option or one of its values.
     Explain {
         /// The option, like "audio.server" or "pipewire".
@@ -337,10 +343,11 @@ fn execute(cli: Cli) -> Reply {
             with_note(planned(result, json), &note)
         }
         Command::Preflight(args) => install::preflight(&args, json),
-        Command::Apply(args) => install::apply(args, json),
+        Command::Apply(args) => install::apply(args, json, cli.verbose),
         Command::Status => manage::status(json),
         Command::Undo(args) => manage::undo(&args, json),
         Command::Forget(args) => manage::forget(&args, json),
+        Command::Rescue(args) => rescue::run(&args, json),
         Command::Explain { option } => match explain(&option) {
             Ok(explanation) => Reply::result(json, &explanation, text::explanation),
             Err(error) => Reply::failure(json, &[unknown_option(&option, error)], INVALID),
@@ -371,6 +378,9 @@ fn execute(cli: Cli) -> Reply {
 /// The secret that unlocks a disk whose config isn't given.
 #[cfg(target_os = "linux")]
 const DISK_SECRET: &str = "disk_passphrase";
+/// The environment variable with it.
+#[cfg(target_os = "linux")]
+const DISK_VARIABLE: &str = "tuxsculpt_disk_passphrase";
 
 /// Finds the logs of an earlier install, on this computer or on the disk in `args`.
 #[cfg(target_os = "linux")]
@@ -703,6 +713,20 @@ mod tests {
     use clap::CommandFactory as _;
 
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn what_a_rescue_runs_on_the_other_system_is_a_command() {
+        use crate::exec::rescue::repair::{OPEN_SOURCE_GRAPHICS, UNDO};
+        for args in [&UNDO[..], &OPEN_SOURCE_GRAPHICS] {
+            let parsed = Cli::try_parse_from(["tuxsculpt"].iter().chain(args));
+            assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
+        }
+        let values = OPEN_SOURCE_GRAPHICS.map(str::to_owned);
+        let values: Vec<_> = values.into_iter().filter(|arg| arg.contains('=')).collect();
+        let result = layers::load(&["gaming".to_owned()], &values, &SystemInputs);
+        assert!(result.is_ok(), "{result:?}");
+    }
 
     #[test]
     fn logs_that_cannot_be_read_have_the_documented_exit_codes() {

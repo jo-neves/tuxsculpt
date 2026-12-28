@@ -39,7 +39,7 @@ impl Cancel {
         thread::spawn(move || {
             for _ in signals.forever() {
                 listener.request();
-                if listener.requests.load(Ordering::SeqCst) == 1 {
+                if listener.requests() == 1 {
                     say("Stopping after this step. Press Ctrl+C again to stop it now.");
                 }
             }
@@ -51,9 +51,14 @@ impl Cancel {
         self.requests.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Returns how often the user asked to stop.
+    pub(super) fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+
     /// Fails when the user asked to stop.
     pub(super) fn check(&self) -> Result<(), Failure> {
-        if self.requests.load(Ordering::SeqCst) > 0 {
+        if self.requests() > 0 {
             return Err(Failure::Cancelled);
         }
         Ok(())
@@ -61,7 +66,7 @@ impl Cancel {
 
     /// Returns whether the current step has to stop too.
     pub(super) fn is_urgent(&self) -> bool {
-        self.requests.load(Ordering::SeqCst) > 1
+        self.requests() > 1
     }
 
     /// Says once why the current step can't be stopped.

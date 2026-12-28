@@ -55,7 +55,14 @@ pub(in crate::exec) fn bootstrap(
     chroot.runner.run(&unlock)?;
     let packages = ["-K", TARGET, "base", "--overwrite", "*"];
     let install = Cmd::new("pacstrap", options.into_iter().chain(packages));
-    run_with_retries(chroot.runner, &install)?;
+    let installed = run_with_retries(chroot.runner, &install);
+    // pacstrap leaves it running. Unless someone is signed in, its sockets are in the new system,
+    // and then the disk can't be unmounted.
+    let keys = format!("{TARGET}/etc/pacman.d/gnupg");
+    let agent = Cmd::new("gpgconf", ["--homedir", &keys, "--kill", "all"]);
+    let stopped = chroot.runner.run(&agent.must_finish());
+    installed?;
+    stopped?;
     if let Some(servers) = &servers {
         chroot.write("/etc/pacman.d/mirrorlist", "0644", servers.as_str())?;
     }
@@ -506,6 +513,16 @@ mod tests {
             )
         );
         assert!(command.has_input("web-1\n"));
+    }
+
+    #[test]
+    fn nothing_from_pacstrap_keeps_the_disk_in_use() {
+        let stop = "gpgconf --homedir /run/tuxsculpt/target/etc/pacman.d/gnupg --kill all";
+        let resolved = resolved(&json!({}));
+        for runner in [Recorder::default(), Recorder::default().fail("pacstrap")] {
+            let _ = bootstrap(chroot(&runner), &resolved, "FSTAB", "");
+            runner.find(stop);
+        }
     }
 
     #[test]

@@ -397,6 +397,30 @@ fn shim_only_works_with_grub() {
 }
 
 #[test]
+fn secure_boot_blocks_what_the_distro_did_not_sign() {
+    let shim = |changes: Value| {
+        let mut config = json!({ "boot": { "secure_boot": "shim" } });
+        json_patch::merge(&mut config, &changes);
+        config
+    };
+    assert_fine("fedora", &shim(json!({})));
+    let xanmod = shim(json!({ "kernel": { "source": "xanmod" } }));
+    assert_error("debian", &xanmod, "not_signed", "kernel.source");
+    let nvidia = shim(json!({
+        "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-proprietary" }] },
+    }));
+    let hardware = computer(&["10de:2684"]);
+    let found = check_on("debian", &nvidia, Some(&hardware));
+    assert_has(
+        &found,
+        Severity::Error,
+        "not_signed",
+        "graphics.gpus[0].driver",
+    );
+    assert_error("arch", &shim(json!({})), "unavailable", "boot.secure_boot");
+}
+
+#[test]
 fn only_grub_reads_an_encrypted_boot() {
     let encrypted = |loader: &str| {
         json!({

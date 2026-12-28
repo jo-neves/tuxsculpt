@@ -468,3 +468,76 @@ fn a_hardware_report_is_never_about_this_system() {
     assert_eq!(files.run("plan", &["--json"]).json()["mode"], "install");
     assert_eq!(files.run("plan", &["--mode", "manage"]).code, 2);
 }
+
+#[test]
+fn the_direct_route_needs_the_toolbox() {
+    for args in [
+        &["apply", "-c", "a.json", "--via", "direct", "--json"][..],
+        &["apply", "-c", "a.json", "--toolbox", "b.squashfs", "--json"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.code, 2, "{args:?}");
+        assert_eq!(output.json()["problems"][0]["code"], "usage");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_direct_route_never_installs_when_asked_to_change_this_system() {
+    let route = ["--via", "direct", "--toolbox", "b.squashfs", "--json"];
+    let change = ["apply", "-c", "a.json", "--mode", "manage"];
+    let output = run(&[&change[..], &route].concat());
+    assert_eq!(output.code, 2);
+    let problem = &output.json()["problems"][0];
+    assert_eq!(problem["code"], "usage");
+    let fix = problem["fix"].as_str().unwrap();
+    assert!(fix.contains("--mode install"), "{fix}");
+}
+
+#[test]
+fn boot_options_are_the_only_way_to_agree_to_an_unattended_install() {
+    for flag in ["--i-understand-data-risk", "--allow-scripts"] {
+        let output = run(&["apply", "--from-boot-options", flag, "--json"]);
+        assert_eq!(output.code, 2, "{flag}");
+        assert_eq!(output.json()["problems"][0]["code"], "usage", "{flag}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn boot_options_are_needed_for_an_unattended_install() {
+    // This computer didn't start with them.
+    let output = run(&["apply", "--from-boot-options", "--json"]);
+    assert_eq!(output.code, 2);
+    assert_eq!(output.json()["problems"][0]["code"], "missing_boot_option");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn rescue_needs_root_and_an_agreement_only_with_a_fix() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for args in [
+        &["rescue", "--json"][..],
+        &[
+            "rescue",
+            "--fix",
+            "bootloader",
+            "--fix",
+            "initramfs",
+            "--json",
+        ],
+    ] {
+        let output = run(args);
+        assert_eq!(output.code, 3, "{args:?}");
+        assert_eq!(output.json()["problems"][0]["code"], "needs_root");
+    }
+    for args in [
+        &["rescue", "--yes", "--json"][..],
+        &["rescue", "--fix", "coffee", "--json"],
+        &["rescue", "--fix", "bootloader", "--shell", "--json"],
+    ] {
+        assert_eq!(run(args).code, 2, "{args:?}");
+    }
+}

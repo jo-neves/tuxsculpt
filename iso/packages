@@ -1,0 +1,67 @@
+# What the toolbox has. Everything that tuxsculpt can run while installing any distro is here, so
+# "tuxsculpt preflight" never finds something missing.
+
+# Starting
+live-boot
+live-boot-initramfs-tools
+systemd-sysv
+systemd-timesyncd
+dbus
+libpam-systemd
+kbd
+console-setup
+less
+nano
+zstd
+
+# Drivers' own files, and the network
+firmware-linux
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-mediatek
+firmware-sof-signed
+intel-microcode
+amd64-microcode
+network-manager
+wpasupplicant
+wireless-regdb
+iproute2
+iputils-ping
+ca-certificates
+curl
+
+# Speech and braille
+alsa-utils
+espeakup
+brltty
+
+# Disks
+fdisk
+e2fsprogs
+dosfstools
+btrfs-progs
+xfsprogs
+f2fs-tools
+ntfs-3g
+cryptsetup-bin
+dmsetup
+efibootmgr
+pciutils
+qemu-utils
+
+# Distros
+arch-install-scripts
+pacman-package-manager
+makepkg
+archlinux-keyring
+debootstrap
+debian-archive-keyring
+ubuntu-keyring
+dnf
+rpm
+distribution-gpg-keys
+gpg
+gpg-agent
+xz-utils

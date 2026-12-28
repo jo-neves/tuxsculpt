@@ -171,7 +171,7 @@ fn has_key(listing: &str, fingerprint: &str) -> bool {
 }
 
 /// Runs a command and returns what it prints.
-fn output(command: &mut Command) -> Result<String, String> {
+pub(crate) fn output(command: &mut Command) -> Result<String, String> {
     let name = command.get_program().to_string_lossy().into_owned();
     let output = command
         .stdin(Stdio::null())

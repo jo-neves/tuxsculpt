@@ -1,0 +1,18 @@
+#!/bin/sh
+# Arch's packagers renew their keys every few months, so the keys in this image get too old. This
+# installs the newest ones first. pacman only accepts them if a key in this image signed them.
+set -eu
+
+folder=/var/cache/tuxsculpt-keyring
+refresh() {
+    mkdir -p "$folder/db" "$folder/packages" &&
+        pacman --sync --refresh --downloadonly --nodeps --nodeps --noconfirm \
+            --dbpath "$folder/db" --cachedir "$folder/packages" archlinux-keyring &&
+        tar --extract --file "$(find "$folder/packages" -name '*.pkg.tar.zst')" \
+            --directory /usr/share/keyrings --strip-components 4 usr/share/pacman/keyrings &&
+        pacman-key --populate archlinux &&
+        touch "$folder/done"
+}
+# The keys in this image can still be good enough. If not, pacstrap says which one isn't.
+[ -e "$folder/done" ] || refresh >&2 || echo "Couldn't get Arch's newest keys." >&2
+exec /usr/bin/pacstrap "$@"

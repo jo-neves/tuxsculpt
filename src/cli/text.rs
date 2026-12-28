@@ -12,7 +12,10 @@ use crate::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::exec::{Changed, Differences, Outcome, Status};
+use crate::exec::{
+    Changed, Differences, Outcome, Status,
+    rescue::{Repaired, Survey},
+};
 
 // Writing to a string can't fail, so the results of `write!` are ignored below.
 
@@ -35,6 +38,52 @@ pub(super) fn problems(problems: &[Diagnostic]) -> String {
         }
         text
     })
+}
+
+/// Lists the installed systems, with what's wrong with each one.
+#[cfg(target_os = "linux")]
+pub(super) fn survey(survey: &Survey) -> String {
+    let mut text = String::new();
+    if survey.systems.is_empty() {
+        text.push_str("No installed Linux was found.\n");
+    }
+    for system in &survey.systems {
+        let _ = writeln!(text, "{} on {}", system.name, system.device);
+        if system.problems.is_empty() {
+            text.push_str("  Nothing was found that keeps it from starting.\n");
+        }
+        for line in problems(&system.problems).lines() {
+            let _ = writeln!(text, "  {line}");
+        }
+        let names: Vec<_> = system.fixes.iter().map(|fix| fix.name()).collect();
+        if !names.is_empty() {
+            let _ = writeln!(text, "  Fixes you can use with --fix: {}", names.join(", "));
+        }
+    }
+    if !survey.locked.is_empty() {
+        let _ = writeln!(
+            text,
+            "These disks are encrypted, so they weren't checked: {}\n  \
+             Set the environment variable {}, then try again.",
+            survey.locked.join(", "),
+            super::DISK_VARIABLE
+        );
+    }
+    text
+}
+
+/// Says what was repaired, and what's still wrong.
+#[cfg(target_os = "linux")]
+pub(super) fn repaired(repaired: &Repaired) -> String {
+    let names: Vec<_> = repaired.fixed.iter().map(|fix| fix.name()).collect();
+    let mut text = format!("Done on {}: {}.\n", repaired.device, names.join(", "));
+    if repaired.problems.is_empty() {
+        text.push_str("Nothing else was found that keeps it from starting. Restart to try it.\n");
+        return text;
+    }
+    text.push_str("These problems are left:\n");
+    text.push_str(&problems(&repaired.problems));
+    text
 }
 
 pub(super) const CRASHED: &str =

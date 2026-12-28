@@ -1,0 +1,17 @@
+# Only the boot options can ask for this, so starting the image never changes a disk by itself.
+[Unit]
+Description=Install without questions
+ConditionKernelCommandLine=tuxsculpt.config
+Wants=network-online.target
+After=network-online.target time-sync.target tuxsculpt-prepare.service
+Requires=tuxsculpt-prepare.service
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tuxsculpt apply --from-boot-options
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

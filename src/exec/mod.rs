@@ -9,6 +9,7 @@ mod preflight;
 mod private_file;
 mod progress;
 mod records;
+pub(crate) mod rescue;
 mod secrets;
 mod session;
 mod state;
@@ -16,6 +17,7 @@ mod support;
 mod target;
 #[cfg(test)]
 mod testing;
+pub(crate) mod toolbox;
 mod tools;
 mod tracked;
 

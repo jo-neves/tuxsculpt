@@ -1,5 +1,7 @@
 //! Work inside the new system.
 
+use std::path::Path;
+
 use crate::exec::{
     Failure, TARGET,
     command::{Cmd, Runner},
@@ -76,6 +78,26 @@ impl Chroot<'_> {
         self.runner.run(&write).map(|_| ())
     }
 
+    /// Like [`Self::share_dns`], for the system in `root`, which may have its own file already.
+    /// Returns whether it made one, which [`Self::stop_sharing_dns`] then has to remove.
+    pub(in crate::exec) fn share_dns_if_missing(self, root: &Path) -> Result<bool, Failure> {
+        // A link counts too, even when it leads nowhere until the system runs.
+        if root.join("etc/resolv.conf").symlink_metadata().is_ok() {
+            return Ok(false);
+        }
+        self.share_dns().map(|()| true)
+    }
+
+    /// Runs a program that reads `input`, which is never logged.
+    pub(in crate::exec) fn run_with_input<'b>(
+        self,
+        program: &'b str,
+        args: impl IntoIterator<Item = &'b str>,
+        input: impl Into<Vec<u8>>,
+    ) -> Result<String, Failure> {
+        self.runner.run(&Self::command(program, args).input(input))
+    }
+
     /// Removes the file that [`Self::share_dns`] made, unless something replaced it. The new system
     /// then makes its own.
     pub(in crate::exec) fn stop_sharing_dns(self) -> Result<(), Failure> {
@@ -91,7 +113,8 @@ impl Chroot<'_> {
             "-empty",
             "-delete",
         ];
-        self.runner.run(&Cmd::new("find", args)).map(|_| ())
+        let remove = Cmd::new("find", args).must_finish();
+        self.runner.run(&remove).map(|_| ())
     }
 
     /// Writes a file that belongs to root. It's written from inside the new system, so a link there

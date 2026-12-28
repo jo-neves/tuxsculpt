@@ -3,6 +3,7 @@
 
 mod defaults;
 mod graphics;
+mod secure_boot;
 mod selection;
 
 use crate::{
@@ -12,13 +13,14 @@ use crate::{
         hardware::NetworkManager,
         security::TorLevel,
         storage::{Filesystem, SwapKind},
-        system::{Bootloader, DistroName, Init},
+        system::{Bootloader, DistroName, Init, SecureBoot},
         text::Size,
     },
     detect::Hardware,
 };
 
 pub use self::graphics::{CURRENT_NVIDIA_BRANCH, GraphicsDriver, NvidiaGeneration};
+pub(crate) use self::secure_boot::Unsigned;
 pub use self::selection::Selection;
 
 const GIB: u64 = 1 << 30;
@@ -55,6 +57,18 @@ impl Resolved {
     #[must_use]
     pub fn is_image(&self) -> bool {
         is_image(&self.config)
+    }
+
+    /// Returns how the system starts with Secure Boot on. `None` when it doesn't, or when the config
+    /// doesn't say.
+    #[must_use]
+    pub fn secure_boot(&self) -> Option<SecureBoot> {
+        self.config.boot.as_ref()?.secure_boot
+    }
+
+    /// Returns the first part of the system that the distro didn't sign, so Secure Boot blocks it.
+    pub(crate) fn unsigned(&self) -> Option<Unsigned> {
+        secure_boot::unsigned(&self.config, self.target.distro, &self.graphics)
     }
 
     /// Returns how much of the disk swap takes. `None` when it isn't on the disk.
@@ -141,8 +155,17 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
     let hardware = hardware
         .filter(|hardware| is_for(config, hardware))
         .cloned();
-    let defaults = defaults::fill_in(config, distro, hardware.as_ref());
+    let mut defaults = defaults::fill_in(config, distro, hardware.as_ref());
     let graphics = graphics::drivers(&defaults.config, distro, hardware.as_ref());
+    // Last, because it depends on the other choices.
+    let secure_boot = secure_boot::default(
+        &defaults.config,
+        (distro, defaults.loader, defaults.firmware),
+        &graphics,
+        hardware.as_ref(),
+    );
+    let boot = defaults.config.boot.get_or_insert_default();
+    boot.secure_boot = boot.secure_boot.or(secure_boot);
     let target = Target {
         distro,
         release: defaults.release,

@@ -1,0 +1,2 @@
+# Where Fedora looks for what's installed. Debian's rpm would write it somewhere else.
+%_dbpath /usr/lib/sysimage/rpm

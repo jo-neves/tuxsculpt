@@ -1,0 +1,10 @@
+#!/bin/sh
+# Prepares the toolbox. Runs at each start, and when "tuxsculpt apply --via direct" enters it.
+set -eu
+
+# pacman trusts whatever this key signs. In the image, everyone would have it, and could make pacman
+# trust their own packages.
+if [ ! -s /etc/pacman.d/gnupg/trustdb.gpg ]; then
+    pacman-key --init
+    pacman-key --populate archlinux
+fi

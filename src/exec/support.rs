@@ -10,7 +10,7 @@ use crate::{
         hardware::{HybridGraphics, NetworkManager},
         security::{AccessControl, Firewall},
         storage::{DiskScheme, Filesystem, OtherSystem, SwapKind, UnlockMethod},
-        system::{Bootloader, DistroName, Firmware, Init, SnapshotTool},
+        system::{Bootloader, DistroName, Firmware, Init, SecureBoot, SnapshotTool},
     },
     diagnostic::Diagnostic,
     exec::target::{privacy, releases},
@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 70] = [
+const SUPPORTED: [&str; 71] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -40,6 +40,7 @@ const SUPPORTED: [&str; 70] = [
     "encryption.encrypted_swap",
     "boot.loader",
     "boot.firmware",
+    "boot.secure_boot",
     "boot.timeout_seconds",
     "boot.kernel_parameters",
     "locale.language",
@@ -415,8 +416,13 @@ fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 
 }
 
 /// Checks the bootloader, like [`distro_values`].
-fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 4] {
+fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 5] {
     [
+        (
+            resolved.secure_boot() != Some(SecureBoot::Sbctl),
+            "boot.secure_boot",
+            "Only the distro's signed files can be used for Secure Boot so far. Use \"shim\" with Debian, Ubuntu or Fedora.",
+        ),
         (
             matches!(
                 resolved.loader,

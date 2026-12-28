@@ -85,7 +85,7 @@ impl System {
 
     fn limine_menu(&self) -> &'static str {
         match self.firmware {
-            Firmware::Uefi => "/boot/efi/EFI/limine/limine.conf",
+            Firmware::Uefi | Firmware::SecureBoot => "/boot/efi/EFI/limine/limine.conf",
             Firmware::Bios => "/boot/limine.conf",
         }
     }
@@ -100,7 +100,7 @@ fn answers(firmware: Firmware) -> String {
     };
     let rest = "<Extend>true</Extend>";
     let (created, formatted, windows) = match firmware {
-        Firmware::Uefi => (
+        Firmware::Uefi | Firmware::SecureBoot => (
             [
                 partition(1, "EFI", "<Size>100</Size>"),
                 partition(2, "MSR", "<Size>16</Size>"),
@@ -187,7 +187,7 @@ fn config(system: &System) -> Value {
     let shell = (system.distro == "alpine").then_some("bash");
     let firmware = match system.firmware {
         Firmware::Bios => "bios",
-        Firmware::Uefi => "uefi",
+        Firmware::Uefi | Firmware::SecureBoot => "uefi",
     };
     json!({
         "distro": { "name": system.distro },
@@ -228,7 +228,7 @@ fn chosen(names: &[&str]) -> Result<Vec<&'static System>, String> {
 
 fn windows_name(firmware: Firmware) -> &'static str {
     match firmware {
-        Firmware::Uefi => "windows-uefi",
+        Firmware::Uefi | Firmware::SecureBoot => "windows-uefi",
         Firmware::Bios => "windows-bios",
     }
 }
@@ -290,6 +290,7 @@ fn install_windows(root: &Path, iso: &Path, firmware: Firmware) -> Result<(), St
                 firmware,
                 same_computer_as: last.as_deref(),
                 iso: (attempt == 0).then_some(iso),
+                network_start: None,
                 shared: None,
                 usb_stick: Some(&answers_folder),
                 disks: std::slice::from_ref(&unfinished),
@@ -329,6 +330,7 @@ fn machine<'a>(name: &'a str, system: &System, computer: &'a str, disk: &'a Path
         firmware: system.firmware,
         same_computer_as: Some(computer),
         iso: None,
+        network_start: None,
         shared: None,
         usb_stick: None,
         disks: std::slice::from_ref(disk),
@@ -349,6 +351,7 @@ fn install(root: &Path, iso: &Path, system: &System) -> Result<(), String> {
     let shared = root.join("shared");
     let setup = Setup {
         iso: Some(iso),
+        network_start: None,
         shared: Some((&shared, LABEL)),
         ..machine(&live, system, windows, &disk)
     };

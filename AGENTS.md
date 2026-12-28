@@ -8,7 +8,7 @@ This is the contract for programs that run `tuxsculpt`. It follows semantic vers
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
 - **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, or `tuxsculpt` without a command, which opens one of them in a terminal.
-- **Only `apply` needs root access**, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
+- **Only `apply` needs root access**, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, `rescue`, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
 | Exit code | Meaning |
@@ -128,6 +128,33 @@ tuxsculpt apply -c my.json --plan-id <id> --yes --json
 - Ctrl+C or SIGTERM stops after the current step. A second one stops the step too, unless that would leave it half done, like while packages are being installed.
 
 For a disk image, set `disk.target` to `image`. The result has its path in `image`.
+
+**From an installed Linux** to another disk, add `--via direct --toolbox toolbox.squashfs`. The toolbox has every program an install needs, so nothing is installed on this system. Without it, `apply` uses this system's own programs. Combine `--resume` with the same options.
+
+**Secure Boot:** when it's on, the config can only have what the distro signed: Debian, Ubuntu or Fedora with GRUB and the distro's own kernel. Otherwise the problem is `not_signed`, with the option at `path`, or `secure_boot_on`. Setting `boot.secure_boot` to `none` installs it anyway, but the system only starts after someone turns Secure Boot off. **Ask the user first.**
+
+**Without anyone there:** a computer that starts the toolbox over the network installs the config in its boot options, `tuxsculpt.config=<https URL>` and `tuxsculpt.config_sha256=<hash>`. `tuxsculpt.i_understand_data_risk` and `tuxsculpt.allow_scripts` are the flags with the same names. It runs `tuxsculpt apply --from-boot-options`, which is only for this and refuses those flags. The code `missing_boot_option` means that one is missing.
+
+## Repairing a system that doesn't start
+
+Run this as root from the live ISO, or another Linux:
+
+```sh
+tuxsculpt rescue --json
+tuxsculpt rescue --system /dev/sda2 --fix initramfs --fix bootloader --yes --json
+```
+
+- **Without `--fix`, nothing changes.** `systems` has each installed system, with its `device`, `name`, whether tuxsculpt installed it (`managed`), its `problems` and the `fixes` that can be used. `locked` lists encrypted partitions: set `tuxsculpt_disk_passphrase` to look into them.
+- **`--fix`** is `bootloader`, `initramfs`, `undo` or `open-source-graphics`. **Ask the user before you add `--yes`.**
+- **`problems` in the result** is what's still wrong after the repair. The exit code is 0 even when something is left.
+- `--shell` opens a shell inside the system. It reads commands from standard input.
+
+| Code | Meaning |
+|---|---|
+| `no_kernel`, `no_initramfs`, `no_bootloader`, `no_graphics_driver`, `fstab_disk_missing` | Why a system may not start. |
+| `several_systems` | Choose one with `--system`. |
+| `no_system` | No installed Linux was found. |
+| `fix_unavailable` | The fix can't be used on this system. |
 
 ## Changing an installed system
 

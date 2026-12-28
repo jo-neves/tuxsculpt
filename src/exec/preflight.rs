@@ -232,16 +232,31 @@ fn battery(root: &Path) -> Option<Diagnostic> {
     Some(Diagnostic::general("low_battery", message).fix("Plug in the charger, then try again."))
 }
 
+/// Finds out whether the new system would start with Secure Boot on. A config that turns it down
+/// says that the user takes care of it.
 fn secure_boot(resolved: &Resolved) -> Option<Diagnostic> {
     let hardware = resolved.hardware.as_ref()?;
-    let blocks = hardware.secure_boot == Some(true) && resolved.target.firmware == Firmware::Uefi;
-    blocks.then(|| {
-        Diagnostic::general(
-            "secure_boot_on",
-            "Secure Boot is on, so the new system wouldn't start.".to_owned(),
-        )
-        .fix("Turn off Secure Boot in this computer's firmware settings, then try again.")
-    })
+    let is_on = hardware.secure_boot == Some(true) && resolved.target.firmware == Firmware::Uefi;
+    if !is_on || resolved.secure_boot().is_some() {
+        return None;
+    }
+    let (message, other) = match resolved.unsigned() {
+        Some(unsigned) if resolved.target.distro.has_signed_files() => (
+            format!(
+                "Secure Boot is on, and it would block the new system. {} isn't signed by {}.",
+                unsigned.name, resolved.target.distro
+            ),
+            "",
+        ),
+        _ => (
+            "Secure Boot is on, and it would block the new system.".to_owned(),
+            " Debian, Ubuntu and Fedora with GRUB also start with it on.",
+        ),
+    };
+    let fix = format!(
+        "Turn off Secure Boot in this computer's firmware settings, then try again. To install first and turn it off before the new system starts, set \"boot.secure_boot\" to \"none\".{other}"
+    );
+    Some(Diagnostic::error("secure_boot_on", "boot.secure_boot", message).fix(fix))
 }
 
 /// Planning allows a disk that isn't here, because the plan may be for another computer.
@@ -357,7 +372,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::exec::testing::{plan_for, resolved};
+    use crate::{
+        detect::Hardware,
+        exec::testing::{config, plan_for, resolved, windows_computer},
+        resolve::resolve,
+    };
 
     fn battery_at(capacity: &str, status: &str, scope: &str) -> Option<Diagnostic> {
         let root = tempfile::tempdir().unwrap();
@@ -404,6 +423,40 @@ mod tests {
             .collect();
         assert_eq!(paths, ["post_install.files", "post_install.scripts"]);
         assert_eq!(files(&plan_for(&json!({}))), []);
+    }
+
+    /// Returns the Secure Boot problem of a config on a computer where it's on.
+    fn with_secure_boot(changes: &Value) -> Option<Diagnostic> {
+        let hardware = Hardware {
+            secure_boot: Some(true),
+            ..windows_computer(Firmware::Uefi)
+        };
+        secure_boot(&resolve(&config(changes), Some(&hardware)).unwrap())
+    }
+
+    #[test]
+    fn secure_boot_only_stops_a_system_that_would_not_start() {
+        let arch = with_secure_boot(&json!({})).unwrap();
+        assert_eq!(arch.code, "secure_boot_on");
+        assert!(arch.fix.unwrap().contains("Debian, Ubuntu and Fedora"));
+        assert_eq!(
+            with_secure_boot(&json!({ "distro": { "name": "debian" } })),
+            None
+        );
+        let xanmod = with_secure_boot(&json!({
+            "distro": { "name": "debian" },
+            "kernel": { "source": "xanmod" },
+        }));
+        let message = xanmod.unwrap().message;
+        assert!(
+            message.contains("This kernel isn't signed by Debian"),
+            "{message}"
+        );
+        // The user says that they'll turn it off.
+        assert_eq!(
+            with_secure_boot(&json!({ "boot": { "secure_boot": "none" } })),
+            None
+        );
     }
 
     /// Returns what to do about the leftovers on a computer with these files.

@@ -55,6 +55,12 @@ impl DistroName {
     pub fn uses_apt(self) -> bool {
         matches!(self, Self::Debian | Self::Ubuntu)
     }
+
+    /// Returns whether it signs the files that start it, so that Secure Boot allows them.
+    #[must_use]
+    pub fn has_signed_files(self) -> bool {
+        matches!(self, Self::Debian | Self::Ubuntu | Self::Fedora)
+    }
 }
 
 impl std::fmt::Display for DistroName {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare the installer
+After=systemd-random-seed.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/tuxsculpt/prepare
+
+[Install]
+WantedBy=multi-user.target

@@ -21,8 +21,17 @@ pub(crate) const LOOKS_UP_NAMES: &str =
 /// Waits until Tor can be used.
 pub(crate) const WAITS_FOR_TOR: &str = "timeout 180 sh -c 'until curl --silent --max-time 20 \
      --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip; do sleep 3; done'";
-const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
-const FIRMWARE_VARIABLES: &str = "/usr/share/OVMF/OVMF_VARS.fd";
+/// The firmware and its settings, without and with Secure Boot.
+const FIRMWARE: [&str; 2] = [
+    "/usr/share/OVMF/OVMF_CODE.fd",
+    "/usr/share/OVMF/OVMF_VARS.fd",
+];
+const SECURE_FIRMWARE: [&str; 2] = [
+    "/usr/share/OVMF/OVMF_CODE.secboot.fd",
+    "/usr/share/OVMF/OVMF_VARS.secboot.fd",
+];
+/// Opens a shell on the serial console of a live system that doesn't use it by itself.
+const SERIAL_LOGIN: &str = "type=11,value=io.systemd.credential:getty.ttys.serial=ttyS0";
 const PROCESSORS: &str = "4";
 /// Printed by the shell after each command, before its exit code.
 const DONE: &str = "e2e-exit-code:";
@@ -33,6 +42,8 @@ const PROMPT: &str = "e2e-ready>";
 pub(crate) enum Firmware {
     Bios,
     Uefi,
+    /// UEFI that only starts what Microsoft signed.
+    SecureBoot,
 }
 
 /// What a machine is made of.
@@ -44,6 +55,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) same_computer_as: Option<&'a str>,
     /// A live system to start from.
     pub(crate) iso: Option<&'a Path>,
+    /// An iPXE script to start from. Its folder is offered on the network.
+    pub(crate) network_start: Option<&'a Path>,
     /// A folder the machine sees as a disk with this label.
     pub(crate) shared: Option<(&'a Path, &'a str)>,
     /// A folder the machine sees as a USB stick.
@@ -77,11 +90,12 @@ impl Vm {
     pub(crate) fn start(folder: &Path, setup: &Setup) -> Result<Self, String> {
         let mut command = Command::new("qemu-system-x86_64");
         command
-            .args(["-machine", "q35,accel=kvm", "-cpu", "host"])
+            // Only the firmware can change its settings in this mode, which Secure Boot needs.
+            .args(["-machine", "q35,accel=kvm,smm=on", "-cpu", "host"])
             .args(["-m", setup.memory, "-smp", PROCESSORS])
             .args(["-serial", "stdio"])
-            .args(["-nic", "user,id=net,model=virtio-net-pci"])
             .arg("-no-reboot");
+        add_network(&mut command, setup.network_start);
         // The port that virtual machine managers add for the guest agent, which needs it to start.
         command
             .args(["-device", "virtio-serial", "-chardev", "null,id=agent"])
@@ -104,7 +118,7 @@ impl Vm {
         if setup.has_graphics {
             command.args(["-vga", "virtio"]);
         }
-        if setup.firmware == Firmware::Uefi {
+        if setup.firmware != Firmware::Bios {
             add_uefi(&mut command, folder, setup)?;
         }
         if let Some(iso) = setup.iso {
@@ -115,6 +129,7 @@ impl Vm {
             );
             command.args(["-drive", &drive]);
             command.args(["-device", "ide-cd,drive=cd,bus=ide.5,bootindex=0"]);
+            command.args(["-smbios", SERIAL_LOGIN]);
         }
         if let Some(stick) = setup.usb_stick {
             let drive = format!(
@@ -131,25 +146,7 @@ impl Vm {
             );
             command.args(["-drive", &drive]);
         }
-        for (index, disk) in setup.disks.iter().enumerate() {
-            let serial = disk.file_stem().unwrap_or_default().to_string_lossy();
-            let drive = format!(
-                "if=none,format=raw,discard=unmap,id={serial},file={}",
-                disk.display()
-            );
-            let kind = if setup.has_sata {
-                // Each of its ports has 1 disk. The last one is for the live system.
-                format!("ide-hd,bus=ide.{index}")
-            } else {
-                "virtio-blk-pci".to_owned()
-            };
-            let mut device = format!("{kind},drive={serial},serial={serial}");
-            if setup.has_sata && setup.iso.is_some() {
-                // The firmware forgets the systems on disks without a place in the order.
-                let _ = write!(device, ",bootindex={}", index + 1);
-            }
-            command.args(["-drive", &drive, "-device", &device]);
-        }
+        add_disks(&mut command, setup);
         let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -238,8 +235,13 @@ impl Vm {
             self.expect(&["Password: "], Duration::from_mins(1))?;
             self.send(&format!("{password}\n"))?;
         }
+        self.open_shell(Duration::from_mins(1))
+    }
+
+    /// Starts a shell that's easy to read, once someone is signed in.
+    pub(crate) fn open_shell(&mut self, timeout: Duration) -> Result<(), String> {
         // Shells turn this on when they start reading. Anything typed earlier is lost.
-        self.expect(&["\x1b[?2004h"], Duration::from_mins(1))?;
+        self.expect(&["\x1b[?2004h"], timeout)?;
         // The prompt is in 2 parts, so that the echo of this command doesn't look like it.
         self.send("exec env TERM=dumb PS1='e2e-''ready>' bash --norc --noprofile\n")?;
         self.expect(&[PROMPT], Duration::from_mins(1))?;
@@ -348,16 +350,61 @@ impl Vm {
     }
 }
 
+/// Connects a machine to the internet. With an iPXE script, it starts from the network too.
+fn add_network(command: &mut Command, script: Option<&Path>) {
+    let mut network = "user,id=net,model=virtio-net-pci".to_owned();
+    if let Some(script) = script {
+        let folder = script.parent().unwrap_or(script);
+        let name = script.file_name().unwrap_or_default();
+        let _ = write!(
+            network,
+            ",tftp={},bootfile={}",
+            folder.display(),
+            name.display()
+        );
+        command.args(["-boot", "n"]);
+    }
+    command.args(["-nic", &network]);
+}
+
+fn add_disks(command: &mut Command, setup: &Setup) {
+    for (index, disk) in setup.disks.iter().enumerate() {
+        let serial = disk.file_stem().unwrap_or_default().to_string_lossy();
+        let drive = format!(
+            "if=none,format=raw,discard=unmap,id={serial},file={}",
+            disk.display()
+        );
+        let kind = if setup.has_sata {
+            // Each of its ports has 1 disk. The last one is for the live system.
+            format!("ide-hd,bus=ide.{index}")
+        } else {
+            "virtio-blk-pci".to_owned()
+        };
+        let mut device = format!("{kind},drive={serial},serial={serial}");
+        if setup.has_sata && setup.iso.is_some() {
+            // The firmware forgets the systems on disks without a place in the order.
+            let _ = write!(device, ",bootindex={}", index + 1);
+        }
+        command.args(["-drive", &drive, "-device", &device]);
+    }
+}
+
 /// Gives a machine UEFI firmware, with its own copy of the settings.
 fn add_uefi(command: &mut Command, folder: &Path, setup: &Setup) -> Result<(), String> {
+    let is_secure = setup.firmware == Firmware::SecureBoot;
+    let [firmware, settings] = if is_secure { SECURE_FIRMWARE } else { FIRMWARE };
+    if is_secure {
+        command.args(["-global", "driver=cfi.pflash01,property=secure,value=on"]);
+        command.args(["-global", "ICH9-LPC.disable_s3=1"]);
+    }
     let settings_of = |name: &str| folder.join(format!("{name}-variables.fd"));
     let original = setup
         .same_computer_as
-        .map_or_else(|| PathBuf::from(FIRMWARE_VARIABLES), settings_of);
+        .map_or_else(|| PathBuf::from(settings), settings_of);
     let variables = settings_of(setup.name);
     std::fs::copy(&original, &variables)
         .map_err(|error| format!("Couldn't copy {}: {error}.", original.display()))?;
-    let code = format!("if=pflash,format=raw,readonly=on,file={FIRMWARE}");
+    let code = format!("if=pflash,format=raw,readonly=on,file={firmware}");
     let variables = format!("if=pflash,format=raw,file={}", variables.display());
     command.args(["-drive", &code, "-drive", &variables]);
     Ok(())

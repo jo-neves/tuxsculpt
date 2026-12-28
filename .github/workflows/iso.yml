@@ -1,0 +1,37 @@
+name: Live ISO
+
+# Builds the toolbox and the live ISO. It takes a while, so a pull request only runs it with the
+# label "e2e-iso". Each merge runs it, to notice what Debian and Alpine changed.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    branches: [master]
+  push:
+    branches: [master]
+
+concurrency:
+  # PRs share a group per PR. Each merge to master gets its own, so it's never cancelled.
+  group: iso-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'e2e-iso')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo xtask toolbox --release
+      - name: Show the sizes
+        run: ls -l target/toolbox

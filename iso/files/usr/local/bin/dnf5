@@ -1,0 +1,7 @@
+#!/bin/sh
+# Debian 13 only has dnf 4, which already uses this system's settings, so it has no option for that.
+for argument do
+    shift
+    [ "$argument" = --use-host-config ] || set -- "$@" "$argument"
+done
+exec dnf "$@"

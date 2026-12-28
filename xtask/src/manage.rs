@@ -179,8 +179,14 @@ fn share(root: &Path, systems: &[&System]) -> Result<PathBuf, String> {
 }
 
 /// Builds `tuxsculpt` for a system without glibc, in a container that has musl's tools.
-fn build_for_alpine(shared: &Path) -> Result<(), String> {
-    step("Building tuxsculpt for Alpine");
+/// Returns where it is.
+pub(crate) fn build_static(is_release: bool) -> Result<PathBuf, String> {
+    step("Building tuxsculpt without glibc");
+    let (profile, option) = if is_release {
+        ("release", " --release")
+    } else {
+        ("debug", "")
+    };
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let target = repo.join("target/musl");
     fs::create_dir_all(&target).map_err(|error| format!("Couldn't create a folder: {error}."))?;
@@ -195,13 +201,19 @@ fn build_for_alpine(shared: &Path) -> Result<(), String> {
         .arg(format!("--volume={}:/target", absolute(&target)?.display()))
         .args(["--env", "CARGO_TARGET_DIR=/target"])
         .args(["--env", "CARGO_HOME=/target/cargo"])
-        .args(["--workdir", "/src", RUST_IMAGE, "sh", "-c", BUILD])
+        .args(["--workdir", "/src", RUST_IMAGE, "sh", "-c"])
+        .arg(format!("{BUILD}{option}"))
         .status()
         .map_err(|error| format!("Couldn't start a container: {error}."))?;
     if !status.success() {
-        return Err("The build for Alpine failed.".to_owned());
+        return Err("The build without glibc failed.".to_owned());
     }
-    let binary = target.join("debug/tuxsculpt");
+    Ok(target.join(profile).join("tuxsculpt"))
+}
+
+/// Puts a `tuxsculpt` that works on Alpine in the shared folder.
+fn build_for_alpine(shared: &Path) -> Result<(), String> {
+    let binary = build_static(false)?;
     fs::copy(&binary, shared.join("tuxsculpt-musl"))
         .map_err(|error| format!("Couldn't copy {}: {error}.", binary.display()))?;
     Ok(())
@@ -271,6 +283,7 @@ fn install(root: &Path, iso: &Path, shared: &Path, system: &System) -> Result<()
         firmware: Firmware::Uefi,
         same_computer_as: None,
         iso: Some(iso),
+        network_start: None,
         shared: Some((shared, LABEL)),
         disks: &[disk],
         usb_stick: None,
@@ -305,6 +318,7 @@ fn start(root: &Path, shared: &Path, system: &System, disk: &Path) -> Result<Vm,
         firmware: Firmware::Uefi,
         same_computer_as: Some(&live_name(system)),
         iso: None,
+        network_start: None,
         shared: Some((shared, LABEL)),
         usb_stick: None,
         has_sata: false,

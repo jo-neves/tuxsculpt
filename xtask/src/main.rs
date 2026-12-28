@@ -7,6 +7,7 @@ mod dual_boot;
 mod e2e;
 mod manage;
 mod privacy;
+mod toolbox;
 mod vm;
 
 use std::{path::Path, process::ExitCode};
@@ -27,6 +28,8 @@ const USAGE: &str = "Usage:
   cargo xtask manage --check [name...]  Only change and undo what the last run installed
   cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
   cargo xtask privacy --check [name...] Only check what the last run installed
+  cargo xtask toolbox [--release]       Build the toolbox and the live ISO, with Podman
+  cargo xtask toolbox test [name...]    Try the last build without --release: install, start, rescue, direct, network
   cargo xtask drift [name...] Check that what the catalog installs still exists, with Docker or Podman
   cargo xtask drift --list    List the names, as JSON";
 
@@ -49,6 +52,9 @@ fn main() -> ExitCode {
         ["manage", iso, names @ ..] => manage::run(Path::new(iso), names),
         ["privacy", "--check", names @ ..] => privacy::check(names),
         ["privacy", iso, names @ ..] => privacy::run(Path::new(iso), names),
+        ["toolbox"] => toolbox::build(false),
+        ["toolbox", "--release"] => toolbox::build(true),
+        ["toolbox", "test", names @ ..] => toolbox::test(names),
         ["drift", "--list"] => Ok(drift::list()),
         ["drift", names @ ..] => drift::run(names),
         _ => Err(USAGE.to_owned()),

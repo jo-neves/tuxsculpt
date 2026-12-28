@@ -13,7 +13,8 @@ use crate::{
 /// Where the repos for the first packages are written, outside the new system.
 const REPOS_FOLDER: &str = "/run/tuxsculpt/dnf";
 const KEYS_FOLDER: &str = "/usr/share/distribution-gpg-keys/rpmfusion";
-const SELINUX_CONTEXTS: &str = "/etc/selinux/targeted/contexts/files/file_contexts";
+pub(in crate::exec) const SELINUX_CONTEXTS: &str =
+    "/etc/selinux/targeted/contexts/files/file_contexts";
 /// What the next steps need. Fedora labels its files for `SELinux`, so it comes with its policy.
 pub(super) const BASE_PACKAGES: [&str; 14] = [
     "bash",
@@ -215,7 +216,7 @@ pub(super) fn configure_locale(chroot: Chroot, init: Init, locale: &Locale) -> R
 /// Labels every file for `SELinux`. Packages installed from another system have no labels, and
 /// `SELinux` would block the new system. `kernels` is where the kernels' own FAT partition is mounted,
 /// if they have one.
-pub(super) fn label_files(chroot: Chroot, kernels: Option<&str>) -> Result<(), Failure> {
+pub(in crate::exec) fn label_files(chroot: Chroot, kernels: Option<&str>) -> Result<(), Failure> {
     // It can't get a label, because this computer's file covers it. SELinux would then stop
     // NetworkManager from replacing it, and the new system couldn't look up names.
     chroot.stop_sharing_dns()?;

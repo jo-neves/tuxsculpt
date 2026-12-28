@@ -138,7 +138,7 @@ fn no_kernel() -> Failure {
 }
 
 /// Builds the initramfs of each of Alpine's kernels.
-fn alpine_initramfs(chroot: Chroot) -> Result<(), Failure> {
+pub(in crate::exec) fn alpine_initramfs(chroot: Chroot) -> Result<(), Failure> {
     let kernels = kernels_in_boot(chroot)?;
     if kernels.is_empty() {
         return Err(no_kernel());
@@ -188,7 +188,7 @@ fn fedora_boot_entries(chroot: Chroot) -> Result<(), Failure> {
 }
 
 /// Returns the version of each of Fedora's kernels. At least 1, or it's a failure.
-fn fedora_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
+pub(in crate::exec) fn fedora_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
     // Only folders with a kernel: packages of extra modules can leave others behind.
     let args = [
         "/usr/lib/modules",

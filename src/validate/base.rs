@@ -251,10 +251,8 @@ impl Checker<'_> {
         let loader = self.resolved.loader;
         let is_bios = self.resolved.target.firmware == Firmware::Bios;
         let secure_boot = self
-            .config
-            .boot
-            .as_ref()
-            .and_then(|boot| boot.secure_boot)
+            .resolved
+            .secure_boot()
             .filter(|&secure_boot| secure_boot != SecureBoot::None);
         let needs_uefi = matches!(
             loader,
@@ -288,6 +286,21 @@ impl Checker<'_> {
                     "The distro's signed startup files only work with GRUB.".to_owned(),
                 )
                 .fix("Set \"loader\" to \"grub\", or \"secure_boot\" to \"sbctl\"."),
+            );
+        }
+        if secure_boot == Some(SecureBoot::Shim)
+            && let Some(unsigned) = self.resolved.unsigned()
+        {
+            self.report(
+                Diagnostic::error(
+                    "not_signed",
+                    &unsigned.field,
+                    format!(
+                        "{} isn't signed by {}, so Secure Boot would block it.",
+                        unsigned.name, self.distro
+                    ),
+                )
+                .fix("Choose something else, or set \"boot.secure_boot\" to \"none\" and turn off Secure Boot in the computer's firmware settings."),
             );
         }
         self.encrypted_boot();

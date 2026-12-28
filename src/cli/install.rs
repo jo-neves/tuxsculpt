@@ -24,7 +24,7 @@ pub(super) struct ApplyArgs {
         short,
         long = "config",
         value_name = "CONFIG",
-        required_unless_present = "resume"
+        required_unless_present_any = ["resume", "from_boot_options"]
     )]
     config: Vec<String>,
     /// Change 1 value, as in "tuxsculpt plan".
@@ -63,6 +63,19 @@ pub(super) struct ApplyArgs {
     /// Install missing programs. Only works on a live system.
     #[arg(long)]
     auto_install_tools: bool,
+    /// Install without installing anything on this system first.
+    #[arg(long, value_enum, requires = "toolbox", conflicts_with_all = ["dry_run", "auto_install_tools"])]
+    via: Option<Route>,
+    /// The toolbox to use, "toolbox.squashfs" of the same tuxsculpt version.
+    #[arg(long, value_name = "FILE", requires = "via")]
+    toolbox: Option<PathBuf>,
+    /// Read the config's address, and what you agree to, from the boot options. For installs that
+    /// start over the network.
+    #[arg(long, conflicts_with_all = [
+        "config", "set", "mode", "dry_run", "yes", "i_understand_data_risk", "allow_scripts",
+        "allow_risky_changes", "overwrite_edited_files", "resume", "via",
+    ])]
+    from_boot_options: bool,
     /// How to show progress.
     #[arg(long, value_enum, default_value_t = LogFormat::Text)]
     log_format: LogFormat,
@@ -79,6 +92,13 @@ pub(super) struct PreflightArgs {
     /// Install missing programs. Only works on a live system.
     #[arg(long)]
     auto_install_tools: bool,
+}
+
+/// Where an install gets its programs from.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum Route {
+    /// The toolbox, on a running Linux. Installs to another disk.
+    Direct,
 }
 
 /// Whether a config is for a new system or for this one.
@@ -117,7 +137,7 @@ impl From<LogFormat> for Format {
     }
 }
 
-pub(super) fn apply(args: ApplyArgs, json: bool) -> Reply {
+pub(super) fn apply(args: ApplyArgs, json: bool, verbose: bool) -> Reply {
     if args.dry_run {
         let (result, note) = plan_config(&ConfigArgs {
             config: args.config,
@@ -127,11 +147,11 @@ pub(super) fn apply(args: ApplyArgs, json: bool) -> Reply {
         });
         return with_note(planned(result, json), &note);
     }
-    run(&args, json)
+    run(&args, json, verbose)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run(_args: &ApplyArgs, json: bool) -> Reply {
+fn run(_args: &ApplyArgs, json: bool, _verbose: bool) -> Reply {
     unsupported_host(json)
 }
 
@@ -165,16 +185,22 @@ pub(super) fn not_saved(error: &std::io::Error) -> Diagnostic {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
+        ffi::OsString,
         io::{self, Write as _},
         path::Path,
+        thread,
+        time::Duration,
     };
 
     use serde_json::json;
 
-    use super::{ApplyArgs, CANCELLED, LOCKED, PreflightArgs, Reply, not_saved};
+    use super::{
+        ApplyArgs, CANCELLED, LOCKED, LogFormat, ModeArg, PreflightArgs, Reply, not_saved,
+    };
     use crate::{
         cli::{
-            FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, inputs::SystemInputs, text, to_json,
+            FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, boot_options, inputs::SystemInputs,
+            text, to_json,
         },
         config::{Config, layers, text::SecretRef},
         diagnostic::Diagnostic,
@@ -182,6 +208,9 @@ mod linux {
         plan::{CodeKind, Mode, NeedKind, Plan},
         wizard::Draft,
     };
+
+    const MAX_ATTEMPTS: u32 = 6;
+    const FIRST_DELAY: Duration = Duration::from_secs(2);
 
     /// The flags the wizard can ask for.
     const FLAGS: [&str; 5] = [
@@ -193,7 +222,16 @@ mod linux {
     ];
 
     /// Installs the config in `args`, or continues an install.
-    pub(super) fn run(args: &ApplyArgs, json: bool) -> Reply {
+    pub(super) fn run(args: &ApplyArgs, json: bool, verbose: bool) -> Reply {
+        if args.from_boot_options {
+            return from_boot_options(args, json);
+        }
+        if args.via.is_some() && matches!(args.mode, Some(ModeArg::Manage)) {
+            let message = "The toolbox can only install a system, not change this one.".to_owned();
+            let problem = Diagnostic::general("usage", message)
+                .fix("Remove \"--via\" and \"--toolbox\", or use \"--mode install\".");
+            return Reply::failure(json, &[problem], INVALID);
+        }
         let config = match load(&args.config, &args.set) {
             Ok(config) => config,
             Err(problem) => return Reply::failure(json, &[problem], INVALID),
@@ -209,10 +247,100 @@ mod linux {
             (args.allow_risky_changes, "--allow-risky-changes"),
             (args.overwrite_edited_files, "--overwrite-edited-files"),
         ];
-        let result = exec::apply(&Request {
+        let request = Request {
             config: config.as_ref(),
             mode: args.mode.map(Mode::from),
             resume: args.resume,
+            plan_id: args.plan_id.as_deref(),
+            agreed: agreed
+                .into_iter()
+                .filter_map(|(is_set, flag)| is_set.then_some(flag))
+                .collect(),
+            secrets: &secrets,
+            install_tools: args.auto_install_tools,
+            format: args.log_format.into(),
+        };
+        if let Some(toolbox) = &args.toolbox {
+            return in_toolbox(args, &request, toolbox, json, verbose);
+        }
+        match exec::apply(&request) {
+            Ok(outcome) => Reply::result(json, &outcome, text::outcome),
+            Err(stop) => stopped(&stop, json),
+        }
+    }
+
+    /// Installs inside the toolbox, which prints the results itself.
+    fn in_toolbox(
+        args: &ApplyArgs,
+        request: &Request,
+        toolbox: &Path,
+        json: bool,
+        verbose: bool,
+    ) -> Reply {
+        let mut options: Vec<OsString> = request.agreed.iter().map(OsString::from).collect();
+        if request.resume {
+            options.push("--resume".into());
+            let id = request.plan_id.map(|id| ["--plan-id".into(), id.into()]);
+            options.extend(id.into_iter().flatten());
+        }
+        if json {
+            options.push("--json".into());
+        }
+        if verbose {
+            options.push("--verbose".into());
+        }
+        if matches!(args.log_format, LogFormat::Json) {
+            options.extend(["--log-format".into(), "json".into()]);
+        }
+        let mut files = Vec::new();
+        if let Some(file) = &args.secrets_file {
+            // It was read already, so it's there.
+            let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
+            options.extend(["--secrets-file".into(), file.clone().into()]);
+            files.push(file);
+        }
+        match exec::toolbox::apply(request, toolbox, options, &files) {
+            Ok(code) => Reply {
+                stdout: String::new(),
+                stderr: String::new(),
+                code,
+            },
+            Err(stop) => stopped(&stop, json),
+        }
+    }
+
+    /// Installs what the boot options ask for. They also say what's agreed to, because nobody is
+    /// there to ask.
+    fn from_boot_options(args: &ApplyArgs, json: bool) -> Reply {
+        let options = match std::fs::read_to_string("/proc/cmdline") {
+            Ok(line) => boot_options::parse(&line),
+            Err(error) => {
+                let message = format!("Couldn't read the boot options: {error}.");
+                Err(Diagnostic::general("missing_boot_option", message))
+            }
+        };
+        let options = match options {
+            Ok(options) => options,
+            Err(problem) => return Reply::failure(json, &[problem], INVALID),
+        };
+        let secrets = match Secrets::load(args.secrets_file.as_deref()) {
+            Ok(secrets) => secrets,
+            Err(problem) => return Reply::failure(json, &[*problem], INVALID),
+        };
+        let config = match load_with_retries(&[options.config]) {
+            Ok(config) => config,
+            Err(problem) => return Reply::failure(json, &[problem], INVALID),
+        };
+        let agreed = [
+            // Asking for an install in the boot options agrees to it.
+            (true, "--yes"),
+            (options.accepts_data_risk, "--i-understand-data-risk"),
+            (options.allows_scripts, "--allow-scripts"),
+        ];
+        let result = exec::apply(&Request {
+            config: config.as_ref(),
+            mode: Some(Mode::Install),
+            resume: false,
             plan_id: args.plan_id.as_deref(),
             agreed: agreed
                 .into_iter()
@@ -409,6 +537,23 @@ mod linux {
             return Ok(None);
         }
         layers::load(config, set, &SystemInputs).map(Some)
+    }
+
+    /// Loads a config from the web. The network may need a moment after this computer started, so it
+    /// tries again, and waits twice as long each time.
+    fn load_with_retries(config: &[String]) -> Result<Option<Config>, Diagnostic> {
+        let mut delay = FIRST_DELAY;
+        for _ in 1..MAX_ATTEMPTS {
+            match load(config, &[]) {
+                Err(problem) if problem.code == "download_failed" => {
+                    eprintln!("{} Trying again…", problem.message);
+                    thread::sleep(delay);
+                    delay *= 2;
+                }
+                result => return result,
+            }
+        }
+        load(config, &[])
     }
 
     pub(in crate::cli) fn exit_code(reason: Reason) -> u8 {

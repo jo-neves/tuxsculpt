@@ -46,6 +46,7 @@ pub(crate) fn run(iso: &Path) -> Result<String, String> {
         firmware: Firmware::Uefi,
         same_computer_as: None,
         iso: Some(iso),
+        network_start: None,
         shared: Some((&shared, LABEL)),
         usb_stick: None,
         has_sata: false,
@@ -95,6 +96,7 @@ pub(crate) fn check() -> Result<String, String> {
             firmware,
             same_computer_as,
             iso: None,
+            network_start: None,
             shared: None,
             usb_stick: None,
             has_sata: false,
@@ -261,7 +263,7 @@ fn cancels_crashes_and_continues(live: &mut Vm) -> Result<(), String> {
         "timeout 300 sh -c 'until grep -q \"Arch base system\" progress.txt; do sleep 1; done'",
     )?;
     let second = live.run_with_code(&install, 9)?;
-    contains(&second, "already installing")?;
+    contains(&second, "already running")?;
     // The second signal also stops the step, in the middle of installing packages.
     live.run_with_code(
         "kill -TERM %1; sleep 1; kill -TERM %1; wait %1 2> /dev/null",

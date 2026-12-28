@@ -125,7 +125,7 @@ fn folder_versions(folders: &str) -> Vec<String> {
 }
 
 /// Returns the versions of the kernels in `/boot`, where Debian and Ubuntu keep them.
-pub(super) fn boot_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
+pub(in crate::exec) fn boot_kernels(chroot: Chroot) -> Result<Vec<String>, Failure> {
     let args = [
         "/boot",
         "-maxdepth",

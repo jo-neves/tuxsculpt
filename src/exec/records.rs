@@ -14,6 +14,7 @@ use super::{
     command::{Cmd, Runner, System},
     journal::Journal,
     needs_root, preflight,
+    rescue::mount::{Access, options},
 };
 use crate::record::{crash, log, report::Records};
 
@@ -201,14 +202,7 @@ fn look_in(
     filesystem: &str,
     mount: &Path,
 ) -> Result<Option<Records>, Failure> {
-    // Without these, even a read-only mount repairs the filesystem after a crash, or fails when the
-    // device is read-only too.
-    let options = match filesystem {
-        "ext4" => "ro,noload",
-        "xfs" | "f2fs" => "ro,norecovery",
-        "btrfs" => "ro,rescue=nologreplay",
-        _ => "ro",
-    };
+    let options = options(filesystem, Access::ReadOnly);
     let target = mount.display().to_string();
     runner.run(&Cmd::new("mkdir", ["--parents", "--", &target]))?;
     runner.run(&Cmd::new(

@@ -30,8 +30,9 @@ use crate::{
 
 /// More options that a change can't touch. They follow from the fixed ones, or need other work than
 /// `tuxsculpt` can do on a running system.
-const ALSO_FIXED: [&str; 4] = [
+const ALSO_FIXED: [&str; 5] = [
     "boot.firmware",
+    "boot.secure_boot",
     "distro.release",
     "dual_boot.linux_size",
     "dual_boot.system",
@@ -184,6 +185,12 @@ pub fn change(
     today: Date,
 ) -> Result<Change, Vec<Diagnostic>> {
     let config = with_fixed(&from.config, config);
+    // It may be on or off since the install, which decided what the system starts with.
+    let hardware = hardware.map(|hardware| Hardware {
+        secure_boot: None,
+        ..hardware.clone()
+    });
+    let hardware = hardware.as_ref();
     let found = validate(&config, hardware, today);
     let Some(resolved) = resolve(&config, hardware) else {
         return Err(found);

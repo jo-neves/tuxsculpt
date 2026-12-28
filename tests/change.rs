@@ -175,6 +175,25 @@ fn a_config_can_leave_out_what_cannot_change() {
 }
 
 #[test]
+fn turning_secure_boot_on_or_off_in_the_firmware_changes_nothing() {
+    let config = config("debian", &json!({}));
+    let with = |secure_boot: Option<bool>, hardware: Hardware| Hardware {
+        secure_boot,
+        ..hardware
+    };
+    for (before, after) in [(true, false), (false, true)] {
+        let hardware = with(Some(before), computer(&[]));
+        let first = plan(&config, Some(&hardware), TODAY).unwrap();
+        let resolved = resolve(&config, Some(&hardware)).unwrap();
+        let from = Applied::new(&first, &resolved.config);
+        let now = with(Some(after), running());
+        let change = change(&from, &config, Some(&now), &BTreeMap::new(), TODAY);
+        let change = change.unwrap_or_else(|found| panic!("{found:#?}"));
+        assert!(change.plan.steps.is_empty(), "{:#?}", change.plan.steps);
+    }
+}
+
+#[test]
 fn risky_changes_need_their_own_agreement() {
     let flags = |plan: &Plan| -> Vec<String> {
         plan.needs

@@ -55,7 +55,7 @@ use crate::{
     resolve::Resolved,
 };
 
-const EFI_VARIABLES: &str = "/sys/firmware/efi/efivars";
+pub(super) const EFI_VARIABLES: &str = "/sys/firmware/efi/efivars";
 const SCRIPT: &str = "/var/lib/tuxsculpt/script";
 
 /// Runs the steps of a plan.
@@ -283,7 +283,8 @@ impl<'a> Installer<'a> {
         }
     }
 
-    fn install_bootloader(&self) -> Result<(), Failure> {
+    /// Builds the initramfs, then installs the bootloader.
+    pub(in crate::exec) fn install_bootloader(&self) -> Result<(), Failure> {
         self.with_startup(|startup| boot::install(self.chroot, self.resolved, startup))
     }
 

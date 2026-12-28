@@ -352,15 +352,20 @@ fn prepare(command: &Cmd, variables: impl Iterator<Item = OsString>) -> Command 
         .args(&command.args)
         .env("LC_ALL", "C")
         .env("PATH", search_path());
+    hide_secrets(&mut prepared, variables);
+    prepared
+}
+
+/// Keeps the secrets among `variables` from a program.
+pub(super) fn hide_secrets(command: &mut Command, variables: impl Iterator<Item = OsString>) {
     for name in variables {
         if name
             .as_encoded_bytes()
             .starts_with(SecretRef::VARIABLE_PREFIX.as_bytes())
         {
-            prepared.env_remove(name);
+            command.env_remove(name);
         }
     }
-    prepared
 }
 
 fn contents(mut file: File) -> io::Result<String> {

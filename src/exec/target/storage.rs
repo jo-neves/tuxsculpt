@@ -370,7 +370,7 @@ impl<'a> Storage<'a> {
     pub(in crate::exec) fn open(&mut self) -> Result<(), Failure> {
         for name in self.volumes() {
             let device = self.partition_device(&name)?;
-            let volume = format!("{VOLUME_PREFIX}{name}");
+            let volume = format!("{}{name}", self.volume_prefix);
             let open = ["open", "--key-file", "-", "--", &device, &volume];
             self.runner
                 .run(&Cmd::new("cryptsetup", open).input(self.passphrase()?))?;

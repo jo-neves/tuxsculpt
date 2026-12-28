@@ -275,8 +275,8 @@ install.alpine = ["sbctl"]
 ["boot.secure_boot.shim"]
 details = "Uses the startup files your distro already signed. Nothing to change in the firmware."
 pick_if = "You want Secure Boot with the least effort."
-install.debian = ["shim-signed"]
-install.ubuntu = ["shim-signed"]
+install.debian = ["shim-signed", "grub-efi-amd64-signed"]
+install.ubuntu = ["shim-signed", "grub-efi-amd64-signed"]
 install.fedora = ["shim-x64"]
 
 ["boot.splash"]
@@ -337,7 +337,10 @@ install.alpine = ["nushell"]
 ["services.cloud_init"]
 details = "Reads settings such as the hostname, users and SSH keys from your cloud provider on first start."
 install.any = ["cloud-init"]
-services.any = ["cloud-init"]
+services.any = ["cloud-init-local", "cloud-init-main", "cloud-init-network", "cloud-config", "cloud-final"]
+# Between the first and the last 2, older releases have other names. The package turns them all on.
+services.debian = ["cloud-init-local", "cloud-config", "cloud-final"]
+services.ubuntu = ["cloud-init-local", "cloud-config", "cloud-final"]
 
 ["dotfiles.method.stow"]
 details = "The repository has 1 folder per app, and stow links the files into your home folder."
