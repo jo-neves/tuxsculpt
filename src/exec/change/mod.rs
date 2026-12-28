@@ -53,6 +53,8 @@ pub(crate) struct Managed<'a> {
     hardware: Option<Hardware>,
     today: Date,
     state: State,
+    /// Whether the state isn't saved yet, because Asahi's installer only just set the system up.
+    is_new: bool,
     /// Looks for reasons not to start.
     check: Check,
 }
@@ -157,22 +159,63 @@ pub(super) fn managed<'a>(
         let other = " To install another system instead, add \"--mode install\".";
         Stop::not_ready(problem.fix(fix + other))
     })?;
+    let hardware = || found(linux::detect());
+    let mut is_new = false;
     let state = match state {
         Some(state) if mode.is_some() || config.is_none_or(|config| is_for(&state, config)) => {
             state
         }
-        None if mode.is_some() => return Err(Stop::not_ready(not_managed())),
-        _ => return Ok(None),
+        None => {
+            let from_asahi = match config {
+                Some(config) if has_asahi(&root) => taken_over(config, &hardware()?),
+                _ => None,
+            };
+            let Some(state) = from_asahi else {
+                return if mode.is_some() {
+                    Err(Stop::not_ready(not_managed()))
+                } else {
+                    Ok(None)
+                };
+            };
+            is_new = true;
+            state
+        }
+        Some(_) => return Ok(None),
     };
-    Ok(Some(Managed {
+    let mut managed = Managed {
         root,
         runner,
         cancel: runner.cancel.clone(),
-        hardware: Some(found(linux::detect())?),
+        hardware: Some(hardware()?),
         today: Zoned::now().date(),
         state,
+        is_new,
         check: preflight::check_change,
-    }))
+    };
+    // Reading the packages and services needs no root access.
+    if is_new {
+        managed.state.software = managed.software()?;
+    }
+    Ok(Some(managed))
+}
+
+/// Returns whether the system in `root` is the one that Asahi's installer sets up.
+fn has_asahi(root: &Path) -> bool {
+    let release = fs::read_to_string(root.join("etc/os-release")).unwrap_or_default();
+    let mut ids = release.lines().filter_map(|line| line.strip_prefix("ID="));
+    ids.any(|id| id.trim_matches('"') == "fedora-asahi-remix")
+}
+
+/// Returns the state of a system that Asahi's installer set up for `config`, so the rest of the
+/// config is a change to it. `None` when the config is for another computer or disk.
+fn taken_over(config: &Config, hardware: &Hardware) -> Option<State> {
+    if !hardware.is_apple_silicon() {
+        return None;
+    }
+    // The config may name a disk of another Mac.
+    let target = config.disk.as_ref()?.target.as_ref()?;
+    hardware.disk(target.as_str())?;
+    plan::installed_by_asahi(config, hardware).map(State::from_asahi)
 }
 
 /// Returns the hardware. Without it, a change would remove what only this hardware needs.
@@ -489,6 +532,18 @@ impl Managed<'_> {
             && snapshots::is_there(chroot, after).map_err(stop)?)
     }
 
+    /// Saves the state of a system that Asahi's installer just set up. Continuing and undoing start
+    /// from it, also when the first change stops halfway.
+    fn save_first_state(&self) -> Result<(), Stop> {
+        if !self.is_new {
+            return Ok(());
+        }
+        self.state.clone().save(&self.root).map_err(|error| {
+            let message = format!("Couldn't write {STATE_FILE}: {error}.");
+            Stop::not_ready(Diagnostic::general("folder_not_usable", message))
+        })
+    }
+
     /// Checks that the change can be made and that the user agreed to it, and makes it.
     fn start(&self, job: Job, request: &Request) -> Result<Changed, Stop> {
         let Job {
@@ -526,6 +581,7 @@ impl Managed<'_> {
         let log = folder.join(log::FILE_NAME);
         let undoes = record.undoes;
         let stop = |failure: Failure| stopped(failure, &record, &log);
+        self.save_first_state()?;
         if !is_resumed {
             record.create(&self.root).map_err(|error| {
                 let message = format!("Couldn't create the folder {}: {error}.", folder.display());

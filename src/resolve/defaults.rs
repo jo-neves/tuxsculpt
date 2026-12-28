@@ -1,11 +1,12 @@
 //! What a config gets when it leaves something out.
 
+use super::{CURRENT_NVIDIA_BRANCH, apple};
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, Target},
     config::{
         Config,
         desktop::{Desktop, DesktopEnvironment, DisplayManager, DotfilesMethod},
-        hardware::GraphicsPolicy,
+        hardware::{GraphicsPolicy, NetworkManager},
         security::{Firewall, PrivilegeTool, TorLevel, Users},
         software::{GameLauncher, Gaming},
         storage::{
@@ -31,6 +32,7 @@ pub(super) fn fill_in(
     hardware: Option<&Hardware>,
 ) -> Defaults {
     let mut config = config.clone();
+    apple::keep_macos(&mut config, hardware);
 
     let release = config
         .distro
@@ -64,11 +66,34 @@ pub(super) fn fill_in(
     let kernel = config.kernel.get_or_insert_default();
     kernel.build.get_or_insert(KernelBuild::Precompiled);
 
+    if apple::is_apple_silicon(hardware) {
+        // It's what Asahi's installer uses.
+        if let Some(disk) = &mut config.disk {
+            disk.filesystem.get_or_insert(Filesystem::Btrfs);
+        }
+        // Without this, the change would remove it, and most of these Macs only have Wi-Fi.
+        let network = config.network.get_or_insert_default();
+        network
+            .manager
+            .get_or_insert(NetworkManager::Networkmanager);
+    }
     let dual_boot = config.dual_boot.as_ref();
     let filesystem = config.disk.as_mut().map_or(Filesystem::Ext4, |disk| {
         fill_in_disk(disk, dual_boot, firmware)
     });
 
+    if let Some(hardware) = hardware {
+        let target = Target {
+            distro,
+            release: release.clone(),
+            // Nothing that Macs need depends on these 2.
+            nvidia_branch: CURRENT_NVIDIA_BRANCH.to_owned(),
+            x86_level: None,
+            firmware,
+            is_apple_silicon: hardware.is_apple_silicon(),
+        };
+        apple::fill_in(&mut config, &target, init, hardware);
+    }
     if let Some(desktop) = &mut config.desktop {
         fill_in_desktop(desktop);
     }

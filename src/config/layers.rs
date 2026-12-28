@@ -425,6 +425,31 @@ fn add_app_file(config: &mut Value) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+/// Returns the options of `config` that name a file on this computer.
+pub(crate) fn local_files(config: &Config) -> Vec<String> {
+    // A config only holds text, numbers, lists and maps with text keys, which always convert.
+    let mut config = serde_json::to_value(config).expect("a config converts to JSON");
+    let mut fields = Vec::new();
+    for pattern in LOCAL_PATHS {
+        let mut paths = Vec::new();
+        strings_at(&mut config, pattern, &mut paths);
+        if !paths.is_empty() {
+            fields.push(field_name(pattern));
+        }
+    }
+    fields
+}
+
+/// Returns a pattern's field, without the positions in lists.
+fn field_name(pattern: &[&str]) -> String {
+    let names: Vec<_> = pattern
+        .iter()
+        .copied()
+        .filter(|&name| name != "*")
+        .collect();
+    names.join(".")
+}
+
 /// Makes local paths relative to the current folder instead of the file that sets them.
 fn resolve_local_paths(layer: &mut Value, source: &Source) -> Result<(), Diagnostic> {
     for pattern in LOCAL_PATHS.into_iter().chain([KERNEL_CONFIG_BASE]) {
@@ -436,12 +461,7 @@ fn resolve_local_paths(layer: &mut Value, source: &Source) -> Result<(), Diagnos
             }
             match source {
                 Source::Remote { url, .. } => {
-                    let field: Vec<_> = pattern
-                        .iter()
-                        .copied()
-                        .filter(|&name| name != "*")
-                        .collect();
-                    return Err(remote_local_path(&field.join(".")).in_file(url));
+                    return Err(remote_local_path(&field_name(pattern)).in_file(url));
                 }
                 Source::File(file) => *path = relative_to(&folder_of(file), path),
                 Source::Stdin | Source::Preset(_) => {}

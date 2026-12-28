@@ -54,6 +54,9 @@ pub(super) struct Repair<'a> {
     pub(super) distro: DistroName,
     pub(super) disk: &'a str,
     pub(super) fstab: &'a [Entry],
+    /// Whether this computer has a T2 chip, which can crash when Linux changes what the firmware
+    /// remembers.
+    pub(super) has_t2: bool,
 }
 
 impl Repair<'_> {
@@ -135,7 +138,9 @@ impl Repair<'_> {
                 ));
             };
             let esp = format!("--esp-path={esp}");
-            return chroot.run("bootctl", [&esp, "install"]).map(|_| ());
+            let no_variables = self.has_t2.then_some("--no-variables");
+            let args = no_variables.into_iter().chain([esp.as_str(), "install"]);
+            return chroot.run("bootctl", args).map(|_| ());
         }
         if self.distro == DistroName::Fedora {
             return self.fedora_grub(esp.is_some());
@@ -147,10 +152,12 @@ impl Repair<'_> {
             Some(esp) => {
                 let folder = format!("--efi-directory={esp}");
                 let args = ["--target=x86_64-efi", &folder];
-                chroot.run("grub-install", args)?;
+                let no_nvram = self.has_t2.then_some("--no-nvram");
+                chroot.run("grub-install", args.into_iter().chain(no_nvram))?;
                 let fallback = format!("{esp}/EFI/BOOT/BOOTX64.EFI");
                 // Starts the system when the firmware forgets its entry. Another system's is kept.
-                if !succeeded(chroot.run("test", ["-e", &fallback]))? {
+                // macOS doesn't use it, and it's the only way to start Linux with a T2 chip.
+                if self.has_t2 || !succeeded(chroot.run("test", ["-e", &fallback]))? {
                     let removable = ["--removable", "--no-nvram"];
                     chroot.run("grub-install", args.into_iter().chain(removable))?;
                 }

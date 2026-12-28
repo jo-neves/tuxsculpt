@@ -37,6 +37,8 @@ pub fn computer(gpus: &[&str]) -> Hardware {
         secure_boot: Some(false),
         tpm2: true,
         apple_t2: false,
+        broadcom_wifi: false,
+        facetime_camera: false,
         gpus: gpus.iter().map(|id| gpu(id)).collect(),
         disks: vec![Disk {
             path: "/dev/nvme0n1".to_owned(),
@@ -101,4 +103,39 @@ pub fn windows_computer(filesystem: &str) -> Hardware {
         partition(2, 900 * GIB, filesystem, "Windows"),
     ];
     hardware
+}
+
+/// The size of the partition with macOS on [`mac`].
+pub const MACOS_BYTES: u64 = 900 * GIB;
+
+/// An Intel Mac with macOS on its disk, and about 30 GB of free space.
+pub fn mac() -> Hardware {
+    let mut hardware = windows_computer("apfs");
+    hardware.product = Some("Apple Inc. MacBookPro11,1".to_owned());
+    hardware.cpu.vendor = Some("GenuineIntel".to_owned());
+    hardware.disks[0].partitions[1].label = None;
+    hardware
+}
+
+/// A Mac with Apple's own processor, as Linux names it.
+pub fn apple_silicon(product: &str) -> Hardware {
+    let mut hardware = mac();
+    hardware.product = Some(product.to_owned());
+    hardware.secure_boot = None;
+    hardware.cpu = Cpu {
+        vendor: None,
+        architecture: "aarch64".to_owned(),
+        threads: 8,
+        x86_level: None,
+    };
+    hardware
+}
+
+/// An Intel Mac with a T2 chip and macOS on its disk.
+pub fn t2_mac() -> Hardware {
+    Hardware {
+        product: Some("Apple Inc. MacBookPro16,1".to_owned()),
+        apple_t2: true,
+        ..mac()
+    }
 }

@@ -1,6 +1,7 @@
 //! What computer this is: processor, memory, firmware, graphics cards and disks.
 
 pub mod linux;
+pub(crate) mod macos;
 
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -10,6 +11,10 @@ use crate::config::system::Firmware;
 /// The parts of a computer that affect an install.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a separate part of the computer"
+)]
 pub struct Hardware {
     /// Manufacturer and model.
     pub product: Option<String>,
@@ -27,6 +32,12 @@ pub struct Hardware {
     pub tpm2: bool,
     /// Is an Intel Mac with Apple's T2 chip.
     pub apple_t2: bool,
+    /// Its Wi-Fi only works with Broadcom's own driver.
+    #[serde(default)]
+    pub broadcom_wifi: bool,
+    /// Has a `FaceTime` camera that Linux has no driver for.
+    #[serde(default)]
+    pub facetime_camera: bool,
     /// Graphics cards.
     pub gpus: Vec<Gpu>,
     /// Disks, without loop devices and compressed memory.
@@ -76,14 +87,44 @@ impl Hardware {
         self.disks.iter().find(|disk| disk.holds(path).is_some())
     }
 
+    /// Returns whether this is an Apple computer.
+    #[must_use]
+    pub fn is_mac(&self) -> bool {
+        let product = self.product.as_deref();
+        product.is_some_and(|product| product.contains("Apple"))
+    }
+
     /// Returns whether this is an Apple computer with Apple's own processor.
     #[must_use]
     pub fn is_apple_silicon(&self) -> bool {
-        self.cpu.architecture == "aarch64"
-            && self
-                .product
-                .as_deref()
-                .is_some_and(|product| product.contains("Apple"))
+        self.cpu.architecture == "aarch64" && self.is_mac()
+    }
+
+    /// Returns the Apple processor that the model's name has, such as the `M1 Pro` of
+    /// `Apple MacBook Pro (14-inch, M1 Pro, 2021)`.
+    #[must_use]
+    pub fn apple_chip(&self) -> Option<AppleChip> {
+        AppleChip::from_name(self.product.as_deref()?)
+    }
+}
+
+/// One of Apple's own processors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppleChip {
+    /// The 3 of `M3 Max`.
+    pub generation: u8,
+    /// The largest one of its generation, which is 2 of them in 1.
+    pub is_ultra: bool,
+}
+
+impl AppleChip {
+    fn from_name(name: &str) -> Option<Self> {
+        let mut words = name.split(|char: char| !char.is_ascii_alphanumeric());
+        let generation = words.find_map(|word| word.strip_prefix('M')?.parse().ok())?;
+        Some(Self {
+            generation,
+            is_ultra: words.next() == Some("Ultra"),
+        })
     }
 }
 
@@ -170,6 +211,22 @@ impl Disk {
         self.mounted
             || !self.volumes.is_empty()
             || self.partitions.iter().any(|partition| partition.mounted)
+    }
+
+    /// Returns the largest partition with macOS or its data. Older versions use HFS+.
+    #[must_use]
+    pub fn macos(&self) -> Option<&Partition> {
+        let partitions = self.partitions.iter();
+        partitions
+            .filter(|partition| matches!(partition.filesystem.as_deref(), Some("apfs" | "hfsplus")))
+            .max_by_key(|partition| partition.size_bytes)
+    }
+
+    /// Returns how much of the disk no partition uses, which may be in several pieces.
+    #[must_use]
+    pub fn free_bytes(&self) -> u64 {
+        let sizes = self.partitions.iter().map(|partition| partition.size_bytes);
+        self.size_bytes.saturating_sub(sizes.sum())
     }
 
     fn holds(&self, path: &str) -> Option<&Partition> {

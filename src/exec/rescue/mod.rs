@@ -611,6 +611,7 @@ fn do_fixes(
         distro,
         disk: &installation.device.disk,
         fstab: &installation.fstab,
+        has_t2: linux::detect().is_ok_and(|hardware| hardware.apple_t2),
     };
     for fix in fixes {
         cancel.check()?;
@@ -891,6 +892,15 @@ mod tests {
     }
 
     fn repairs(root: &Path, distro: DistroName, fix: impl Fn(&Repair)) -> Recorder {
+        repairs_on(root, distro, false, fix)
+    }
+
+    fn repairs_on(
+        root: &Path,
+        distro: DistroName,
+        has_t2: bool,
+        fix: impl Fn(&Repair),
+    ) -> Recorder {
         let runner = Recorder::default()
             .answer("find /boot", "vmlinuz-6.12\n")
             .answer("find /usr/lib/modules", "/usr/lib/modules/7.3\n")
@@ -902,6 +912,7 @@ mod tests {
             distro,
             disk: "/dev/sda",
             fstab: &fstab,
+            has_t2,
         });
         runner
     }
@@ -963,6 +974,26 @@ mod tests {
         });
         runner.find("dnf reinstall --assumeyes -- shim-x64 grub2-efi-x64");
         assert!(!runner.lines().concat().contains("grub2-install"));
+    }
+
+    #[test]
+    fn a_t2_chip_keeps_its_memory_when_the_bootloader_is_repaired() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("boot/efi/loader")).unwrap();
+        let repair = |repair: &Repair| repair.bootloader().unwrap();
+        let runner = repairs_on(root.path(), DistroName::Arch, true, repair);
+        runner.find("bootctl --no-variables --esp-path=/boot/efi install");
+
+        fs::create_dir_all(root.path().join("etc/default")).unwrap();
+        fs::write(root.path().join("etc/default/grub"), "GRUB_TIMEOUT=5\n").unwrap();
+        let runner = repairs_on(root.path(), DistroName::Arch, true, repair);
+        let lines = runner.lines();
+        let mut installs = lines.iter().filter(|line| line.contains("grub-install"));
+        assert!(
+            installs.all(|line| line.contains("--no-nvram")),
+            "{lines:?}"
+        );
+        runner.find("--removable --no-nvram");
     }
 
     #[test]
@@ -1074,6 +1105,7 @@ mod tests {
                 distro: DistroName::Arch,
                 disk: "/dev/sda",
                 fstab: &[],
+                has_t2: false,
             };
             let mut installer = Installer::new(&runner, &resolved, &plan, &secrets);
             let result = repair.known_bootloader(&mut installer);

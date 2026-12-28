@@ -3,7 +3,7 @@
 use super::chroot::Chroot;
 use crate::{
     config::system::DistroName,
-    exec::Failure,
+    exec::{Failure, succeeded},
     resolve::{GraphicsDriver, Resolved},
 };
 
@@ -43,8 +43,11 @@ const MODULE_SETTINGS_TEXT: &str =
 fn configure_arch(chroot: Chroot) -> Result<(), Failure> {
     chroot.write(MODULE_SETTINGS, "0644", MODULE_SETTINGS_TEXT)?;
     chroot.write(INITRAMFS_SETTINGS, "0644", NVIDIA_MODULES)?;
-    let kernels = chroot.run("find", find_kernels("pkgbase"))?;
-    check_modules(chroot, &folder_versions(&kernels), "nvidia")?;
+    check_modules(
+        chroot,
+        &kernel_versions(chroot, DistroName::Arch)?,
+        "nvidia",
+    )?;
     // The bootloader step built it before the driver was there.
     chroot.run("mkinitcpio", ["--allpresets"]).map(|_| ())
 }
@@ -69,13 +72,8 @@ fn configure_debian(chroot: Chroot) -> Result<(), Failure> {
 /// RPM Fusion's package compiles the module with `akmods`, which only does so at the next start
 /// unless it's told to. Waiting for that would leave the first start without a driver.
 fn configure_fedora(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
-    let kernels = chroot.run("find", find_kernels("vmlinuz"))?;
-    let versions = folder_versions(&kernels);
-    for version in &versions {
-        // Stopping it would leave a module package half installed.
-        let command = Chroot::command("akmods", ["--force", "--kernels", version]).must_finish();
-        chroot.runner.run(&command)?;
-    }
+    let versions = kernel_versions(chroot, DistroName::Fedora)?;
+    compile_for_fedora(chroot, &versions)?;
     chroot.write(MODULE_SETTINGS, "0644", MODULE_SETTINGS_TEXT)?;
     // NVIDIA's modules stay out of the initramfs, as RPM Fusion wants: akmods rebuilds them after
     // each update, and a copy in the initramfs would be older than the driver's libraries.
@@ -99,6 +97,27 @@ fn update_initramfs(chroot: Chroot) -> Result<(), Failure> {
     chroot
         .run("update-initramfs", ["-u", "-k", "all"])
         .map(|_| ())
+}
+
+/// Compiles the modules of `akmods`' packages for every kernel now, instead of at the next start.
+pub(super) fn compile_for_fedora(chroot: Chroot, versions: &[String]) -> Result<(), Failure> {
+    for version in versions {
+        // Stopping it would leave a module package half installed.
+        let command = Chroot::command("akmods", ["--force", "--kernels", version]).must_finish();
+        chroot.runner.run(&command)?;
+    }
+    Ok(())
+}
+
+/// Returns the versions of the installed kernels.
+pub(super) fn kernel_versions(chroot: Chroot, distro: DistroName) -> Result<Vec<String>, Failure> {
+    let marker = match distro {
+        DistroName::Debian | DistroName::Ubuntu => return boot_kernels(chroot),
+        DistroName::Arch => "pkgbase",
+        DistroName::Fedora | DistroName::Alpine => "vmlinuz",
+    };
+    let folders = chroot.run("find", find_kernels(marker))?;
+    Ok(folder_versions(&folders))
 }
 
 /// The arguments that find the folder of each kernel's modules, by a file that only kernels have.
@@ -154,16 +173,22 @@ fn check_modules(chroot: Chroot, versions: &[String], module: &str) -> Result<()
         ));
     }
     for version in versions {
-        let args = ["-k", version, "--field", "filename", module];
-        chroot.run("modinfo", args).map_err(|failure| match failure {
-            Failure::Cancelled => failure,
-            Failure::Problem(_) => Failure::in_config(
+        if !has_module(chroot, version, module)? {
+            return Err(Failure::in_config(
                 "driver_not_built",
-                format!("NVIDIA's driver wasn't installed for Linux {version}. Set the driver to \"nouveau\" in \"graphics.gpus\", or choose another kernel."),
-            ),
-        })?;
+                format!(
+                    "NVIDIA's driver wasn't installed for Linux {version}. Set the driver to \"nouveau\" in \"graphics.gpus\", or choose another kernel."
+                ),
+            ));
+        }
     }
     Ok(())
+}
+
+/// Returns whether the kernel `version` has a module.
+pub(super) fn has_module(chroot: Chroot, version: &str, module: &str) -> Result<bool, Failure> {
+    let args = ["-k", version, "--field", "filename", module];
+    succeeded(chroot.run("modinfo", args))
 }
 
 #[cfg(test)]

@@ -137,13 +137,24 @@ fn targets(today: Date) -> Vec<Target> {
                 .collect(),
             None => vec![String::new()],
         };
-        found.extend(releases.into_iter().map(|release| Target {
-            distro,
-            release,
-            nvidia_branch: CURRENT_NVIDIA_BRANCH.to_owned(),
-            firmware: Firmware::Uefi,
-            x86_level: None,
-        }));
+        // Macs with Apple's own processor only run Fedora.
+        let has_macs = distro == DistroName::Fedora;
+        for release in releases {
+            let target = Target {
+                distro,
+                release,
+                nvidia_branch: CURRENT_NVIDIA_BRANCH.to_owned(),
+                firmware: Firmware::Uefi,
+                x86_level: None,
+                is_apple_silicon: false,
+            };
+            let mac = has_macs.then(|| Target {
+                is_apple_silicon: true,
+                ..target.clone()
+            });
+            found.push(target);
+            found.extend(mac);
+        }
     }
     found
 }
@@ -159,7 +170,12 @@ fn part_name(target: &Target) -> String {
     if target.release.is_empty() {
         return distro;
     }
-    format!("{distro}-{}", target.release)
+    let suffix = if target.is_apple_silicon {
+        "-apple-silicon"
+    } else {
+        ""
+    };
+    format!("{distro}-{}{suffix}", target.release)
 }
 
 /// Returns everything an entry can install on a release, whatever the computer and other options.
@@ -200,10 +216,27 @@ fn every_source(entry: &Entry, target: &Target) -> BTreeSet<Source> {
     found
 }
 
+/// What tuxsculpt never installs on Macs with Apple's own processor, because Asahi's installer sets
+/// it up or it's for other computers.
+const NEVER_WITH_ASAHI: [&str; 9] = [
+    "apple.broadcom_wifi",
+    "apple.t2.",
+    "apple.wifi_firmware",
+    "boot.",
+    "graphics.gpus.",
+    "hardware.guest_tools",
+    "hardware.microcode",
+    "kernel.",
+    "package_management.third_party_repos.t2linux",
+];
+
 /// Returns what the catalog installs on a release.
 fn wanted(target: &Target) -> Wanted {
     let mut wanted = Wanted::new();
     for (path, entry) in Catalog::get().entries() {
+        if target.is_apple_silicon && NEVER_WITH_ASAHI.iter().any(|part| path.starts_with(part)) {
+            continue;
+        }
         let mut sources = every_source(entry, target);
         // The file of a pinned release, where the release is what gets installed.
         let pinned = Catalog::get().pinned(path);
@@ -308,6 +341,7 @@ mod tests {
             nvidia_branch: "580".to_owned(),
             firmware: Firmware::Uefi,
             x86_level: None,
+            is_apple_silicon: false,
         }
     }
 
@@ -334,6 +368,21 @@ mod tests {
         let path = BTreeSet::from(["apps.catalog.example"]);
         let sources = sources.iter().cloned();
         sources.map(|source| (source, path.clone())).collect()
+    }
+
+    #[test]
+    fn macs_are_checked_for_what_they_can_install() {
+        let mac = Target {
+            is_apple_silicon: true,
+            ..target(DistroName::Fedora, "45")
+        };
+        assert_eq!(part_name(&mac), "fedora-45-apple-silicon");
+        assert_eq!(part_name(&target(DistroName::Fedora, "45")), "fedora-45");
+        let wanted = wanted(&mac);
+        assert!(wanted.contains_key(&package("asahi-audio")));
+        for other in ["shim-x64", "microcode_ctl", "wine"] {
+            assert!(!wanted.contains_key(&package(other)), "{other}");
+        }
     }
 
     #[test]

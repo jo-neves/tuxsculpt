@@ -33,6 +33,8 @@ pub(super) struct Shared {
     bytes: u64,
     firmware: Firmware,
     shrink: Option<Shrink>,
+    /// macOS makes room itself, and its own menu starts it.
+    has_macos: bool,
 }
 
 /// A partition with NTFS that has to become smaller.
@@ -71,8 +73,7 @@ impl Shared {
         let hardware = resolved.hardware.as_ref();
         let found = target.and_then(|target| hardware?.disk(target));
         let partitions = found.map_or(&[][..], |disk| &disk.partitions);
-        let dual_boot = config.dual_boot.as_ref();
-        let free = dual_boot.and_then(|dual_boot| dual_boot.linux_size.as_ref());
+        let free = resolved.space_from_other_system();
         let shrink = free.and_then(|free| {
             let largest = found?.largest_partition()?;
             let bytes = largest.size_bytes.checked_sub(free.bytes())?;
@@ -90,6 +91,7 @@ impl Shared {
             bytes: found.map_or(0, |disk| disk.size_bytes),
             firmware: resolved.target.firmware,
             shrink,
+            has_macos: resolved.shares_disk_with_macos(),
         })
     }
 
@@ -245,7 +247,7 @@ impl Storage<'_> {
 
     /// Returns how the Windows on the same disk starts. `None` without one.
     pub(in crate::exec) fn windows(&self) -> Result<Option<Windows>, Failure> {
-        let Some(shared) = &self.shared else {
+        let Some(shared) = self.shared.as_ref().filter(|shared| !shared.has_macos) else {
             return Ok(None);
         };
         if shared.firmware == Firmware::Uefi {
@@ -267,7 +269,7 @@ impl Storage<'_> {
     /// Some bootloaders replace it, and their packages already do when they're installed.
     pub(in crate::exec) fn keep_fallback(&self) -> Result<(), Failure> {
         let (original, copy) = fallback();
-        if self.shared.is_none() || !self.exists(&original)? || self.exists(&copy)? {
+        if !self.has_other_fallback() || !self.exists(&original)? || self.exists(&copy)? {
             return Ok(());
         }
         // Half a copy must never be put back.
@@ -279,11 +281,17 @@ impl Storage<'_> {
     /// Puts back the copy that [`Self::keep_fallback`] made, also when the install is cancelled.
     pub(in crate::exec) fn restore_fallback(&self) -> Result<(), Failure> {
         let (original, copy) = fallback();
-        if self.shared.is_none() || !self.exists(&copy)? {
+        if !self.has_other_fallback() || !self.exists(&copy)? {
             return Ok(());
         }
         let put_back = Cmd::new("mv", ["--force", "--", &copy, &original]);
         self.runner.run(&put_back.must_finish()).map(|_| ())
+    }
+
+    /// Returns whether another system may need the fallback slot. macOS doesn't use it, and it's how
+    /// Linux starts on a Mac.
+    fn has_other_fallback(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| !shared.has_macos)
     }
 
     fn exists(&self, path: &str) -> Result<bool, Failure> {
@@ -361,10 +369,12 @@ impl Storage<'_> {
             );
             let problem =
                 Diagnostic::error("not_enough_free_space", "dual_boot.linux_size", message);
-            problems.push(
-                problem
-                    .fix("Shrink a partition in Windows Disk Management, or set \"linux_size\"."),
-            );
+            let fix = if shared.has_macos {
+                "In macOS, make its partition smaller with \"diskutil apfs resizeContainer\", or \"diskutil resizeVolume\" if it isn't APFS."
+            } else {
+                "Shrink a partition in Windows Disk Management, or set \"linux_size\"."
+            };
+            problems.push(problem.fix(fix));
         }
         if let Some(shrink) = shrink {
             let probe = ["--readwrite", &shrink.device];
@@ -895,6 +905,42 @@ mod tests {
             problems(&runner, &json!({}), Firmware::Bios),
             ["other_partition_table"]
         );
+    }
+
+    #[test]
+    fn macos_is_only_left_alone() {
+        let mut hardware = windows_computer(Firmware::Uefi);
+        hardware.disks[0].partitions[1].filesystem = Some("apfs".to_owned());
+        let changes = json!({ "dual_boot": { "system": "macos", "linux_size": "9G" } });
+        let (resolved, plan) = dual_boot(&changes, &hardware);
+        let runner = Recorder::default().answer("sfdisk --json", &table(WINDOWS_BYTES, &[]));
+        let storage = Storage::new(&runner, &resolved, &plan, None);
+        // GRUB can't start it. The Mac's own menu does.
+        assert_eq!(storage.windows().unwrap(), None);
+        // A Mac doesn't start macOS from here, and may need Linux to be.
+        storage.keep_fallback().unwrap();
+        storage.restore_fallback().unwrap();
+        assert_eq!(storage.shared_disk_problems().unwrap(), []);
+        let lines = runner.lines();
+        assert!(
+            lines.iter().all(|line| line.contains("sfdisk --json")),
+            "{lines:?}"
+        );
+
+        // Next to a smaller free piece, the advice is about macOS.
+        let middle = entry(3, 195 << 21, MIB, "Data");
+        let runner = Recorder::default().answer("sfdisk --json", &table(WINDOWS_BYTES, &[middle]));
+        let mut storage_hardware = hardware.clone();
+        let mut data = hardware.disks[0].partitions[1].clone();
+        data.path = "/dev/sda3".to_owned();
+        data.size_bytes = MIB << 9;
+        storage_hardware.disks[0].partitions.push(data);
+        let (resolved, plan) = dual_boot(&changes, &storage_hardware);
+        let problems = Storage::new(&runner, &resolved, &plan, None)
+            .shared_disk_problems()
+            .unwrap();
+        let fix = problems[0].fix.as_deref().unwrap();
+        assert!(fix.contains("diskutil apfs resizeContainer"), "{fix}");
     }
 
     #[test]

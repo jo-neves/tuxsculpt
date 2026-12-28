@@ -22,16 +22,24 @@ env:
 
 jobs:
   build:
-    name: Build
+    name: Build (${{ matrix.variant }})
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'e2e-iso')
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            options: ""
+          - variant: t2
+            options: --t2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo xtask toolbox --release
+      - run: cargo xtask toolbox --release ${{ matrix.options }}
       - name: Show the sizes
-        run: ls -l target/toolbox
+        run: ls -l target/toolbox*

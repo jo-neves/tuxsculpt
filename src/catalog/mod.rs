@@ -170,6 +170,9 @@ pub struct Entry {
     /// the highest one the processor runs, or the lowest when the processor is unknown.
     #[serde(default)]
     pub x86_levels: Vec<u8>,
+    /// Nobody builds it for Macs with Apple's own processor.
+    #[serde(default)]
+    pub not_on_apple_silicon: bool,
     /// The release to download on distros that don't package it.
     pinned: Option<PinnedRelease>,
     #[serde(default)]
@@ -252,6 +255,10 @@ impl Entry {
     pub fn availability(&self, target: &Target) -> Availability {
         if let Some(reason) = self.unsupported.for_target(target) {
             return Availability::Unavailable(Some(reason.clone()));
+        }
+        if target.is_apple_silicon && self.not_on_apple_silicon {
+            let reason = "There's no version for Macs with Apple's own processor.";
+            return Availability::Unavailable(Some(reason.to_owned()));
         }
         if let Some(needed) = self.needs_newer_processor(target) {
             return Availability::Unavailable(Some(format!(
@@ -377,6 +384,8 @@ pub struct Target {
     pub firmware: Firmware,
     /// The processor's x86-64 level. `None` when it's unknown, such as for a disk image.
     pub x86_level: Option<u8>,
+    /// Whether it's a Mac with Apple's own processor, which runs other packages.
+    pub is_apple_silicon: bool,
 }
 
 impl Target {
@@ -478,12 +487,24 @@ pub struct Repo {
     /// one's.
     #[serde(default)]
     pub only_missing_from: Option<String>,
+    /// For dnf: its packages win over the distro's, whatever their versions.
+    #[serde(default)]
+    pub replaces_distro_packages: bool,
+    /// Nobody signs its packages, so they can't be checked. Only pacman can add it.
+    #[serde(default)]
+    pub unsigned: bool,
     /// Where its packages are, for the distros that `tuxsculpt` adds it to with [`RepoSource`]s.
     #[serde(default)]
     sources: PerDistro<Vec<RepoSource>>,
 }
 
 impl Repo {
+    /// Returns whether the config has to allow it first.
+    #[must_use]
+    pub fn needs_consent(&self) -> bool {
+        self.owner == RepoOwner::Community
+    }
+
     /// Returns whether `tuxsculpt` adds it to `distro` from its [`RepoSource`]s.
     #[must_use]
     pub fn has_sources(&self, distro: DistroName) -> bool {
@@ -497,6 +518,7 @@ impl Repo {
         let sources = self.sources.for_target(target).into_iter().flatten();
         sources
             .map(|source| RepoSource {
+                url: target.fill_in(&source.url),
                 suite: source.suite.as_ref().map(|suite| target.fill_in(suite)),
                 ..source.clone()
             })
@@ -509,9 +531,11 @@ impl Repo {
 #[serde(deny_unknown_fields)]
 pub struct RepoSource {
     /// Its address. For dnf, the folder with `repodata`, which may use dnf's `$releasever` and
-    /// `$basearch`. For pacman, it may use `$arch` and `$repo`.
+    /// `$basearch`. For pacman, it may use `$arch` and `$repo`. For apt, it may contain
+    /// `{codename}`.
     pub url: String,
-    /// apt's suite, which may contain `{codename}`. `None` for dnf and pacman.
+    /// apt's suite, which may contain `{codename}`. One that ends with `/` is a folder, and has no
+    /// components. `None` for dnf and pacman.
     #[serde(default)]
     pub suite: Option<String>,
     /// apt's components.

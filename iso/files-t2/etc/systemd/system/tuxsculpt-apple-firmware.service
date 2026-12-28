@@ -1,0 +1,12 @@
+[Unit]
+Description=Copy the Wi-Fi and Bluetooth firmware from macOS
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+# Without macOS, there's nothing to copy. A wired network still works then.
+ExecStart=-/usr/bin/get-apple-firmware -i get_from_macos
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

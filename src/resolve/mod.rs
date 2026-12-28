@@ -1,6 +1,7 @@
 //! Turns a config into concrete choices: defaults filled in, catalog entries looked up, and a
 //! driver for each GPU. Validation and planning both start from this.
 
+mod apple;
 mod defaults;
 mod graphics;
 mod secure_boot;
@@ -12,13 +13,14 @@ use crate::{
         Config,
         hardware::NetworkManager,
         security::TorLevel,
-        storage::{Filesystem, SwapKind},
+        storage::{Filesystem, OtherSystem, SwapKind},
         system::{Bootloader, DistroName, Init, SecureBoot},
         text::Size,
     },
     detect::Hardware,
 };
 
+pub(crate) use self::apple::{T2_KERNEL, keeps_macos};
 pub use self::graphics::{CURRENT_NVIDIA_BRANCH, GraphicsDriver, NvidiaGeneration};
 pub(crate) use self::secure_boot::Unsigned;
 pub use self::selection::Selection;
@@ -57,6 +59,34 @@ impl Resolved {
     #[must_use]
     pub fn is_image(&self) -> bool {
         is_image(&self.config)
+    }
+
+    /// Returns whether it's for a Mac with a T2 chip.
+    #[must_use]
+    pub fn is_t2(&self) -> bool {
+        apple::is_t2(&self.config)
+    }
+
+    /// Returns whether it's for a Mac with Apple's own processor, where Asahi's installer sets up the
+    /// disk and what starts the system.
+    #[must_use]
+    pub fn is_apple_silicon(&self) -> bool {
+        self.target.is_apple_silicon
+    }
+
+    /// Returns whether macOS stays on the disk that Linux goes on.
+    #[must_use]
+    pub fn shares_disk_with_macos(&self) -> bool {
+        let dual_boot = self.config.dual_boot.as_ref();
+        dual_boot.is_some_and(|dual_boot| dual_boot.system == Some(OtherSystem::Macos))
+    }
+
+    /// Returns how much smaller the other system's partition gets. Only macOS can shrink its own.
+    #[must_use]
+    pub fn space_from_other_system(&self) -> Option<&Size> {
+        let dual_boot = self.config.dual_boot.as_ref()?;
+        let size = dual_boot.linux_size.as_ref()?;
+        (!self.shares_disk_with_macos()).then_some(size)
     }
 
     /// Returns how the system starts with Secure Boot on. `None` when it doesn't, or when the config
@@ -178,6 +208,7 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
         x86_level: hardware
             .as_ref()
             .and_then(|hardware| hardware.cpu.x86_level),
+        is_apple_silicon: hardware.as_ref().is_some_and(Hardware::is_apple_silicon),
     };
     Some(Resolved {
         selections: selection::select(&defaults.config, distro, &graphics, hardware.as_ref()),

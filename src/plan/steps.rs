@@ -33,7 +33,7 @@ const SECTIONS: [(&str, Phase, &str); 16] = [
     ),
     ("network", Phase::Configure, "Set up the network"),
     ("dual_boot", Phase::Configure, "Set up dual-boot"),
-    ("apple", Phase::Packages, "Set up Apple hardware"),
+    ("apple", Phase::Configure, "Set up Apple hardware"),
     ("hardware", Phase::Packages, "Set up devices"),
     ("graphics", Phase::Packages, "Set up graphics"),
     ("audio", Phase::Packages, "Set up sound"),
@@ -70,7 +70,9 @@ pub(super) fn steps(resolved: &Resolved, erases_data: bool) -> Vec<Step> {
         builder.storage(disk, erases_data);
     }
     builder.base_system();
-    builder.bootloader();
+    if !resolved.is_apple_silicon() {
+        builder.bootloader();
+    }
     builder.apps();
     builder.desktop();
     builder.groups();
@@ -150,10 +152,8 @@ impl Builder<'_> {
             }
         }
         let free = resolved
-            .config
-            .dual_boot
-            .as_ref()
-            .and_then(|dual_boot| dual_boot.linux_size.clone())
+            .space_from_other_system()
+            .cloned()
             .map(String::from);
         if let Some(free) = free.filter(|_| disk.scheme == Some(DiskScheme::DualBoot)) {
             self.add(

@@ -55,11 +55,7 @@ pub(super) fn add(
         chroot.run("rpm", ["--import", "--", file])?;
     }
     let path = format!("/etc/yum.repos.d/tuxsculpt-{id}.repo");
-    chroot.write(
-        &path,
-        "0644",
-        dnf_repos(id, &repo.name, &sources, signed_by),
-    )
+    chroot.write(&path, "0644", dnf_repos(id, repo, &sources, signed_by))
 }
 
 /// Removes the apt settings and key that [`add`] wrote for a repo whose package has since added
@@ -242,10 +238,14 @@ fn apt_sources(sources: &[RepoSource], signed_by: Option<&str>) -> String {
         let suite = source.suite.as_deref().unwrap_or_default();
         let _ = write!(
             text,
-            "\nTypes: deb\nURIs: {}\nSuites: {suite}\nComponents: {}\nArchitectures: amd64\n",
-            source.url,
-            source.components.join(" ")
+            "\nTypes: deb\nURIs: {}\nSuites: {suite}\n",
+            source.url
         );
+        // apt refuses components for a suite that's a folder.
+        if !source.components.is_empty() {
+            let _ = writeln!(text, "Components: {}", source.components.join(" "));
+        }
+        text.push_str("Architectures: amd64\n");
         if let Some(file) = signed_by.filter(|_| source.key.is_some()) {
             let _ = writeln!(text, "Signed-By: {file}");
         }
@@ -278,10 +278,13 @@ fn add_to_pacman(
         signed?;
         stopped?;
     }
+    // Only for this repo. The others stay checked.
+    let check = repo.unsigned.then(|| "SigLevel = Never\n".to_owned());
     let servers = sources
         .iter()
         .map(|source| format!("Server = {}\n", source.url));
-    packages::add_pacman_repo(chroot, id, &servers.collect::<String>())
+    let settings: String = check.into_iter().chain(servers).collect();
+    packages::add_pacman_repo(chroot, id, &settings)
 }
 
 /// Makes pacman accept packages signed with the keys in `file`.
@@ -294,7 +297,7 @@ fn trust(chroot: Chroot, repo: &Repo, file: &str) -> Result<(), Failure> {
 }
 
 /// Returns `sources` in dnf's format, 1 section each.
-fn dnf_repos(id: &str, name: &str, sources: &[RepoSource], signed_by: Option<&str>) -> String {
+fn dnf_repos(id: &str, repo: &Repo, sources: &[RepoSource], signed_by: Option<&str>) -> String {
     let mut text = "# Written by tuxsculpt.\n".to_owned();
     for (index, source) in sources.iter().enumerate() {
         let section = if index == 0 {
@@ -304,9 +307,13 @@ fn dnf_repos(id: &str, name: &str, sources: &[RepoSource], signed_by: Option<&st
         };
         let _ = write!(
             text,
-            "\n[{section}]\nname={name}\nbaseurl={}\nenabled=1\ngpgcheck=1\n",
-            source.url
+            "\n[{section}]\nname={}\nbaseurl={}\nenabled=1\ngpgcheck=1\n",
+            repo.name, source.url
         );
+        if repo.replaces_distro_packages {
+            // Lower than the 99 of every other repo, so dnf ignores their packages with these names.
+            text.push_str("priority=50\n");
+        }
         if let Some(file) = signed_by.filter(|_| source.key.is_some()) {
             let _ = writeln!(text, "gpgkey=file://{file}");
         }
@@ -373,6 +380,52 @@ mod tests {
         ));
         // Otherwise the disk couldn't be unmounted.
         runner.find("gpgconf --homedir /etc/pacman.d/gnupg --kill all");
+    }
+
+    const T2: &str = "9F9873A566A73E27CFF0294FE2E496114ACDBFD4";
+    const T2_FEDORA: &str = "937770F16FB68B65F0B9198577E63132F6BB1CC1";
+
+    #[test]
+    fn an_unsigned_repo_is_only_trusted_by_itself() {
+        let repo = Catalog::get().repo("arch-mact2").unwrap();
+        let runner = Recorder::default().answer("/etc/pacman.conf", "[options]\n\n[core]\n");
+        add(
+            Chroot { runner: &runner },
+            &resolved(&json!({})),
+            "arch-mact2",
+            repo,
+        )
+        .unwrap();
+        let settings = runner.find("/dev/stdin /etc/pacman.conf");
+        assert!(settings.has_input(
+            "[core]\n\n[arch-mact2]\nSigLevel = Never\nServer = https://mirror.funami.tech/arch-mact2/os/x86_64\n"
+        ));
+    }
+
+    #[test]
+    fn a_repo_without_suites_has_no_components() {
+        let repo = Catalog::get().repo("t2linux").unwrap();
+        let runner = recorder(T2);
+        let resolved = resolved(&json!({ "distro": { "name": "debian" } }));
+        add(Chroot { runner: &runner }, &resolved, "t2linux", repo).unwrap();
+        let sources = runner.find("sources.list.d/tuxsculpt-t2linux.sources");
+        assert!(sources.has_input(
+            "URIs: https://adityagarg8.github.io/t2-ubuntu-repo\nSuites: ./\nArchitectures: amd64\n"
+        ));
+        assert!(sources.has_input("URIs: https://github.com/AdityaGarg8/t2-ubuntu-repo/releases/download/trixie\nSuites: ./\nArchitectures: amd64\n"));
+    }
+
+    #[test]
+    fn dnf_takes_the_t2_kernel_even_when_fedora_s_is_newer() {
+        let repo = Catalog::get().repo("t2linux").unwrap();
+        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
+        let runner = recorder(T2_FEDORA);
+        add(Chroot { runner: &runner }, &resolved, "t2linux", repo).unwrap();
+        let settings = runner.find("/etc/yum.repos.d/tuxsculpt-t2linux.repo");
+        assert!(settings.has_input("gpgcheck=1\npriority=50\n"));
+        let docker = recorder(DOCKER);
+        add_docker(&docker, &resolved).unwrap();
+        assert!(!docker.find("tuxsculpt-docker.repo").has_input("priority"));
     }
 
     #[test]

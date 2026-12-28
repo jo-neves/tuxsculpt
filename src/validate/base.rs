@@ -12,6 +12,7 @@ use crate::{
         system::{Bootloader, DistroName, Firmware, Init, KernelBuild, Libc, SecureBoot},
     },
     diagnostic::Diagnostic,
+    resolve::T2_KERNEL,
 };
 
 const KERNEL_CONFIG_BASES: [&str; 3] = ["distro", "defconfig", "localmodconfig"];
@@ -359,10 +360,6 @@ impl Checker<'_> {
             return;
         };
         if hardware.is_apple_silicon() {
-            self.report(mac_not_supported(
-                "Apple's own processor",
-                "https://asahilinux.org",
-            ));
             if self.distro != DistroName::Fedora {
                 self.report(
                     Diagnostic::error(
@@ -386,9 +383,6 @@ impl Checker<'_> {
                 .fix("Use a computer with an Intel or AMD processor."),
             );
         }
-        if hardware.apple_t2 {
-            self.report(mac_not_supported("a T2 chip", "https://t2linux.org"));
-        }
         if hardware.apple_t2 && self.distro == DistroName::Alpine {
             self.report(
                 Diagnostic::error(
@@ -397,6 +391,22 @@ impl Checker<'_> {
                     "Alpine has no kernel for Macs with a T2 chip, so the keyboard and trackpad wouldn't work.".to_owned(),
                 )
                 .fix("Use \"arch\", \"debian\", \"ubuntu\", or \"fedora\"."),
+            );
+        } else if hardware.apple_t2 && !self.resolved.is_t2() {
+            let kernel = self.config.kernel.as_ref();
+            let compiles = kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source));
+            let field = if compiles {
+                "kernel.build"
+            } else {
+                "kernel.source"
+            };
+            self.report(
+                Diagnostic::error(
+                    "needs_t2_kernel",
+                    field,
+                    "This Mac has a T2 chip, so the keyboard and trackpad only work with t2linux's kernel.".to_owned(),
+                )
+                .fix(format!("Remove \"{field}\", or set \"kernel.source\" to \"{T2_KERNEL}\".")),
             );
         }
         let (needed, system) = if self.has_desktop() {
@@ -436,13 +446,4 @@ impl Checker<'_> {
             .and_then(|gaming| gaming.launchers.as_deref())
             .unwrap_or_default()
     }
-}
-
-/// Reports a Mac that needs a kernel and bootloader the catalog doesn't have yet.
-fn mac_not_supported(kind: &str, project: &str) -> Diagnostic {
-    Diagnostic::general(
-        "not_supported_yet",
-        format!("tuxsculpt can't install on Macs with {kind} yet."),
-    )
-    .fix(format!("For now, follow the instructions at {project}."))
 }

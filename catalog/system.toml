@@ -89,6 +89,28 @@ install.ubuntu = ["release:https://kernel.ubuntu.com/mainline/"]
 # The headers are in the same place.
 headers.ubuntu = ["release:https://kernel.ubuntu.com/mainline/"]
 
+["kernel.t2linux.default"]
+summary = "A kernel for Intel Macs with a T2 chip, which need it for the keyboard, trackpad and sound. It's unofficial."
+pick_if = "Your Mac is from 2018 to 2020 and has a T2 chip."
+install.arch = ["repo:arch-mact2/linux-t2"]
+install.debian = ["repo:t2linux/linux-t2"]
+install.ubuntu = ["repo:t2linux/linux-t2"]
+install.fedora = ["repo:t2linux/kernel"]
+headers.arch = ["repo:arch-mact2/linux-t2-headers"]
+# The kernel package brings its headers. Naming it again keeps that explicit.
+headers.debian = ["repo:t2linux/linux-t2"]
+headers.ubuntu = ["repo:t2linux/linux-t2"]
+headers.fedora = ["repo:t2linux/kernel-devel"]
+
+["kernel.t2linux.lts"]
+summary = "A long-term support kernel for Intel Macs with a T2 chip. It's unofficial."
+install.arch = ["repo:arch-mact2/linux-lts-t2"]
+install.debian = ["repo:t2linux/linux-t2-lts"]
+install.ubuntu = ["repo:t2linux/linux-t2-lts"]
+headers.arch = ["repo:arch-mact2/linux-lts-t2-headers"]
+headers.debian = ["repo:t2linux/linux-t2-lts"]
+headers.ubuntu = ["repo:t2linux/linux-t2-lts"]
+
 # --- Init systems ---
 ["init.systemd"]
 details = "The default on Arch, Debian, Ubuntu and Fedora. Alpine doesn't support it."

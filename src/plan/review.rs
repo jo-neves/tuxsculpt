@@ -146,11 +146,7 @@ pub(super) fn affected_disks(resolved: &Resolved) -> Vec<AffectedDisk> {
     let (Some(hardware), Some(config)) = (&resolved.hardware, &resolved.config.disk) else {
         return Vec::new();
     };
-    let shrinks = resolved
-        .config
-        .dual_boot
-        .as_ref()
-        .is_some_and(|dual_boot| dual_boot.linux_size.is_some());
+    let shrinks = resolved.space_from_other_system().is_some();
     layout::changed_disks(resolved, config)
         .into_iter()
         .filter_map(|path| {
@@ -247,9 +243,8 @@ pub(super) fn erases_data(resolved: &Resolved, disks: &[AffectedDisk]) -> bool {
                 });
     }
     if resolved.hardware.is_none() {
-        let dual_boot = resolved.config.dual_boot.as_ref();
         return config.scheme != Some(DiskScheme::DualBoot)
-            || dual_boot.is_some_and(|dual_boot| dual_boot.linux_size.is_some());
+            || resolved.space_from_other_system().is_some();
     }
     let expected = config
         .raid

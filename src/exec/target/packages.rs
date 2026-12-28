@@ -59,7 +59,7 @@ fn change_pacman_settings(chroot: Chroot, change: impl Fn(&str) -> String) -> Re
     chroot.write(PACMAN_SETTINGS, "0644", change(&settings))
 }
 
-/// Adds a repo to pacman's config, after Arch's own. `servers` has the lines with its addresses.
+/// Adds a repo to pacman's config, after Arch's own. `servers` has the lines of its section.
 pub(super) fn add_pacman_repo(chroot: Chroot, id: &str, servers: &str) -> Result<(), Failure> {
     change_pacman_settings(chroot, |settings| with_repo(settings, id, servers))
 }

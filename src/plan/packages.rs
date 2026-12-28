@@ -21,7 +21,12 @@ const AUR_BUILD_TOOLS: [&str; 2] = ["base-devel", "git"];
 /// Brings a kernel of its own.
 const SURFACE_KERNEL: &str = "hardware.surface";
 /// What each phase installs, by the start of the entry's path. Anything else is an app.
-const PHASES: [(&str, Phase); 17] = [
+const PHASES: [(&str, Phase); 20] = [
+    // Checked by the section, together with the kernels.
+    ("apple.broadcom_wifi", Phase::Configure),
+    ("apple.firmware", Phase::Configure),
+    // The section starts it with the rest of the system.
+    ("apple.wifi_firmware", Phase::Configure),
     ("boot.", Phase::Bootloader),
     ("desktop.", Phase::Desktop),
     ("disk.", Phase::Configure),

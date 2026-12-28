@@ -20,7 +20,7 @@ use crate::{
         session::Work,
         state::{State, with_digests},
         target::{
-            self, Installer,
+            self, Installer, apple,
             chroot::Chroot,
             graphics::NVIDIA_FILES,
             init::{self, is_enabled},
@@ -130,16 +130,18 @@ impl Changer<'_> {
         self.turn_off(&services)
     }
 
-    /// Removes the settings of NVIDIA's driver once it's gone. The initramfs is built next, which
-    /// would fail for the modules that aren't there, or keep blocking the open driver.
+    /// Removes the settings of drivers that nothing needs anymore: NVIDIA's once it's gone, and the
+    /// ones of a Mac's keys. The initramfs is built next, which would fail for the modules that aren't
+    /// there, or keep a copy of the old settings.
     fn remove_driver_settings(&mut self) -> Result<(), Failure> {
-        let mut drivers = self.change.resolved.graphics.iter();
-        if drivers.any(GraphicsDriver::is_nvidia) {
-            return Ok(());
-        }
+        let resolved = &self.change.resolved;
+        let has_nvidia = resolved.graphics.iter().any(GraphicsDriver::is_nvidia);
+        let apple = resolved.config.apple.as_ref();
+        let has_keys = apple.is_some_and(|apple| apple.fn_keys.is_some());
         let files = &self.record.before.files;
-        let unused = NVIDIA_FILES
-            .into_iter()
+        let nvidia = NVIDIA_FILES.into_iter().filter(|_| !has_nvidia);
+        let unused = nvidia
+            .chain((!has_keys).then_some(apple::KEYS_FILE))
             .filter(|path| files.contains_key(*path) && !self.is_in_goal(path))
             .map(str::to_owned)
             .collect();
@@ -279,9 +281,14 @@ impl Changer<'_> {
         let has_dconf = unused
             .iter()
             .any(|path| path.starts_with(theme::DCONF_FOLDER));
+        let has_keys = unused.iter().any(|path| path == apple::KEYS_FILE);
         self.remove_settings(unused)?;
         if has_dconf {
             theme::update_dconf(self.chroot())?;
+        }
+        // On other computers, the step for the bootloader did it.
+        if has_keys && self.change.resolved.is_apple_silicon() {
+            apple::update_asahi_initramfs(self.chroot())?;
         }
         Ok(())
     }

@@ -206,7 +206,7 @@ pub enum PowerTool {
 
 /// Apple computers.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Apple {
     /// Allow Macs with experimental support, such as M3.
@@ -217,8 +217,10 @@ pub struct Apple {
     pub broadcom_wifi: Option<bool>,
     /// Fan control.
     pub fan_control: Option<bool>,
-    /// `FaceTime` camera firmware.
+    /// `FaceTime` camera driver.
     pub facetime_camera: Option<bool>,
+    /// Copy the Wi-Fi and Bluetooth firmware of a Mac with a T2 chip from macOS.
+    pub wifi_firmware: Option<bool>,
 }
 
 /// What the function keys do first.
@@ -256,7 +258,7 @@ pub enum AudioServer {
 
 /// Network.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
     /// The computer's name.

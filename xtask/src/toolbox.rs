@@ -21,8 +21,6 @@ use crate::{
 };
 
 const IMAGE: &str = "docker.io/library/debian:trixie";
-/// Keeps downloads between builds.
-const CACHE: &str = "tuxsculpt-toolbox";
 const LIVE: &str = "live-iso";
 const DISK_BYTES: u64 = 16 << 30;
 const MEMORY: &str = "4G";
@@ -61,6 +59,50 @@ find /mnt/esp -type f \( -iname '*.efi' -o -name 'init*' \) -print -delete
 umount /mnt/broken /mnt/esp
 [ ! -e /dev/mapper/broken ] || cryptsetup close broken
 "#;
+
+/// Which computers a build is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Variant {
+    Standard,
+    /// Macs with a T2 chip, whose keyboard needs another kernel.
+    T2,
+}
+
+impl Variant {
+    /// The name that `iso/build.sh` knows it by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::T2 => "t2",
+        }
+    }
+
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Standard => "toolbox",
+            Self::T2 => "toolbox-t2",
+        }
+    }
+}
+
+/// Reads the options of `cargo xtask toolbox`: whether to build a release, and for what.
+pub(crate) fn build_options(options: &[&str]) -> Result<(bool, Variant), String> {
+    let known = ["--release", "--t2"];
+    if let Some(option) = options.iter().find(|option| !known.contains(option)) {
+        return Err(format!(
+            "There's no option \"{option}\". Use --release or --t2."
+        ));
+    }
+    let variant = if options.contains(&"--t2") {
+        Variant::T2
+    } else {
+        Variant::Standard
+    };
+    Ok((options.contains(&"--release"), variant))
+}
+
+/// The test of the build for Macs.
+const T2: &str = "t2";
 
 /// A test's name, and what runs it.
 type Test = (&'static str, fn() -> Result<(), String>);
@@ -179,10 +221,11 @@ impl System {
     }
 }
 
-/// Builds the toolbox, its kernel and the live ISO in `target/toolbox`.
-pub(crate) fn build(is_release: bool) -> Result<String, String> {
+/// Builds the toolbox, its kernel and the live ISO in `target/toolbox`, or `target/toolbox-t2`.
+pub(crate) fn build(options: &[&str]) -> Result<String, String> {
+    let (is_release, variant) = build_options(options)?;
     let program = build_static(is_release)?;
-    let results = results();
+    let results = results(variant);
     fs::create_dir_all(&results).map_err(|error| format!("Couldn't create a folder: {error}."))?;
     step("Building the toolbox");
     let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../iso");
@@ -199,7 +242,9 @@ pub(crate) fn build(is_release: bool) -> Result<String, String> {
         .arg(volume(&recipe, "/recipe:ro")?)
         .arg(volume(&program, "/tuxsculpt:ro")?)
         .arg(volume(&results, "/out")?)
-        .arg(format!("--volume={CACHE}:/work"))
+        // Each keeps its own, because live-build would mix up their packages.
+        .arg(format!("--volume=tuxsculpt-{}:/work", variant.folder()))
+        .arg(format!("--env=VARIANT={}", variant.name()))
         .args([IMAGE, "sh", "/recipe/build.sh"])
         .status()
         .map_err(|error| format!("Couldn't start Podman: {error}."))?;
@@ -209,29 +254,32 @@ pub(crate) fn build(is_release: bool) -> Result<String, String> {
     Ok(format!("The toolbox is in {}.", results.display()))
 }
 
-/// Tries the last build in every way, or only in the ones in `names`.
+/// Tries the last build in every way, or only in the ones in `names`. "t2" tries the other build, so
+/// it only runs when it's named.
 pub(crate) fn test(names: &[&str]) -> Result<String, String> {
-    let all: [Test; 5] = [
+    let all: [Test; 6] = [
         ("install", install),
         ("start", start_all),
         ("rescue", rescue),
         ("direct", direct),
         ("network", network),
+        (T2, start_t2),
     ];
     let is_known = |name: &&str| all.iter().any(|(known, _)| known == name);
     if let Some(name) = names.iter().find(|name| !is_known(name)) {
         return Err(format!("There's no test named \"{name}\"."));
     }
     for (name, run) in all {
-        if names.is_empty() || names.contains(&name) {
+        if names.contains(&name) || names.is_empty() && name != T2 {
             run()?;
         }
     }
     Ok("The toolbox works.".to_owned())
 }
 
-fn results() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/toolbox")
+fn results(variant: Variant) -> PathBuf {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    target.join(variant.folder())
 }
 
 fn disk(name: &str) -> PathBuf {
@@ -278,7 +326,7 @@ fn setup<'a>(
 /// Starts the ISO with Secure Boot on, with the disks of all systems.
 fn start_iso(name: &str, computer: Option<&str>, shared: &Path) -> Result<Vm, String> {
     let disks: Vec<_> = SYSTEMS.iter().map(|system| disk(system.name)).collect();
-    let iso = results().join("tuxsculpt.iso");
+    let iso = results(Variant::Standard).join("tuxsculpt.iso");
     let setup = Setup {
         iso: Some(&iso),
         shared: Some((shared, LABEL)),
@@ -296,6 +344,41 @@ fn start_iso(name: &str, computer: Option<&str>, shared: &Path) -> Result<Vm, St
     ))?;
     live.run(LOOKS_UP_NAMES)?;
     Ok(live)
+}
+
+/// Starts the ISO for Macs with a T2 chip. The virtual machine has no such chip, so this only shows
+/// that the image starts and has the kernel and drivers.
+fn start_t2() -> Result<(), String> {
+    let iso = results(Variant::T2).join("tuxsculpt.iso");
+    let setup = Setup {
+        iso: Some(&iso),
+        ..setup("live-t2", Firmware::Uefi, None, &[])
+    };
+    step("Starting the ISO for Macs with a T2 chip");
+    let mut live = Vm::start(&folder(), &setup)?;
+    live.open_shell(Duration::from_mins(5))?;
+    // Without the chip, the last driver waits for it (error 517). Nothing else may fail.
+    live.run("systemctl is-system-running --wait || true")?;
+    let failed = live.run("systemctl list-units --failed --plain --no-legend")?;
+    if failed
+        .lines()
+        .any(|unit| !unit.starts_with("systemd-modules-load.service"))
+    {
+        return Err(format!("Some services failed:\n{failed}"));
+    }
+    let loaded = live.run("journalctl --boot --no-pager --unit systemd-modules-load")?;
+    contains(&loaded, "'t2bce_vhci': Unknown error 517")?;
+    contains(&live.run("uname -r")?, "-t2-")?;
+    contains(
+        &live.run("cat /proc/cmdline")?,
+        "intel_iommu=on iommu=pt pm_async=off",
+    )?;
+    for driver in ["t2bce_vhci", "hid-appletb-kbd", "brcmfmac", "apfs"] {
+        live.run(&format!("modinfo {driver} > /dev/null"))?;
+    }
+    live.run("lsmod | grep -q t2bce_core && test -x /usr/bin/get-apple-firmware")?;
+    live.run(LOOKS_UP_NAMES)?;
+    live.power_off()
 }
 
 /// Shows the end of the log when something failed.
@@ -490,8 +573,11 @@ fn direct() -> Result<(), String> {
         .map_err(|error| format!("Couldn't copy tuxsculpt: {error}."))?;
     // Too large for the shared folder, so it's a disk.
     let toolbox = disk("toolbox");
-    fs::copy(results().join("toolbox.squashfs"), &toolbox)
-        .map_err(|error| format!("Couldn't copy the toolbox: {error}."))?;
+    fs::copy(
+        results(Variant::Standard).join("toolbox.squashfs"),
+        &toolbox,
+    )
+    .map_err(|error| format!("Couldn't copy the toolbox: {error}."))?;
     new_disk(&disk(DIRECT.name), DISK_BYTES)?;
     let disks = [disk(DIRECT.name), toolbox];
     let mut vm = starts(host, "direct", Some((&disks, &shared)))?;
@@ -545,7 +631,7 @@ fn network() -> Result<(), String> {
     let hash = hash.split_whitespace().next().unwrap_or_default();
     let certificate = certificate(&web)?;
     let (files, configs) = (port()?, port()?);
-    let toolbox = results();
+    let toolbox = results(Variant::Standard);
     let _files = Server::start(
         Command::new("python3")
             .args(["-I", "-m", "http.server", "--bind", "127.0.0.1"])
@@ -720,6 +806,15 @@ mod tests {
             let result = tuxsculpt::plan::plan(&parsed, None, jiff::Zoned::now().date());
             assert!(result.is_ok(), "{config:#}\n{result:?}");
         }
+    }
+
+    #[test]
+    fn each_variant_has_its_own_folder() {
+        assert_eq!(build_options(&[]), Ok((false, Variant::Standard)));
+        let options = build_options(&["--release", "--t2"]);
+        assert_eq!(options, Ok((true, Variant::T2)));
+        assert!(results(Variant::T2).ends_with("target/toolbox-t2"));
+        assert!(build_options(&["--t3"]).unwrap_err().contains("--t3"));
     }
 
     #[test]

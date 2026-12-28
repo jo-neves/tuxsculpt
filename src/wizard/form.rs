@@ -1,7 +1,10 @@
 //! What the wizard asks, in order. Choices and help texts come from the schema and the catalog, so
 //! only the order and the kind of each question are listed here.
 
-use crate::catalog::{Catalog, ValueHelp, explain};
+use crate::{
+    catalog::{Catalog, ValueHelp, explain},
+    detect::Hardware,
+};
 
 /// How a question is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +266,22 @@ pub(super) const PAGES: &[Page] = &[
     },
 ];
 
+/// The page for Macs, after the one about hardware. Each kind only has the options that fit it.
+static INTEL_MAC: Page = Page {
+    id: "apple",
+    fields: &[
+        f("apple.fn_keys", Choice),
+        f("apple.broadcom_wifi", Toggle),
+        f("apple.wifi_firmware", Toggle),
+        f("apple.fan_control", Toggle),
+        f("apple.facetime_camera", Toggle),
+    ],
+};
+static APPLE_SILICON: Page = Page {
+    id: "apple",
+    fields: &[f("apple.experimental", Toggle), f("apple.fn_keys", Choice)],
+};
+
 /// The first page for an installed system. It says how that system is.
 static OVERVIEW: Page = Page {
     id: "overview",
@@ -271,12 +290,25 @@ static OVERVIEW: Page = Page {
 
 /// Returns the pages to install a system, or to change one. That one has no preset to start from,
 /// because it already has a config.
-pub(super) fn pages(is_change: bool) -> Vec<&'static Page> {
-    if !is_change {
-        return PAGES.iter().collect();
+pub(super) fn pages(is_change: bool, hardware: Option<&Hardware>) -> Vec<&'static Page> {
+    let mac = hardware
+        .filter(|hardware| hardware.is_mac())
+        .map(|hardware| {
+            if hardware.is_apple_silicon() {
+                &APPLE_SILICON
+            } else {
+                &INTEL_MAC
+            }
+        });
+    let mut pages: Vec<_> = is_change.then_some(&OVERVIEW).into_iter().collect();
+    for page in PAGES
+        .iter()
+        .filter(|page| !is_change || page.id != "preset")
+    {
+        pages.push(page);
+        pages.extend(mac.filter(|_| page.id == "hardware"));
     }
-    let others = PAGES.iter().filter(|page| page.id != "preset");
-    std::iter::once(&OVERVIEW).chain(others).collect()
+    pages
 }
 
 /// Returns the path that explains a field, without list positions. Problems write a position as
@@ -349,12 +381,46 @@ mod tests {
     use crate::wizard::text::Text;
 
     fn fields() -> impl Iterator<Item = &'static Field> {
-        PAGES.iter().flat_map(|page| page.fields)
+        let macs = [&INTEL_MAC, &APPLE_SILICON];
+        PAGES.iter().chain(macs).flat_map(|page| page.fields)
     }
 
     /// Returns the Fluent key of a field's label.
     fn label(path: &str) -> String {
         format!("field-{}", help_path(path).replace('.', "-"))
+    }
+
+    fn mac() -> Hardware {
+        let disk = "Disk Size: 500 GB (500000000000 Bytes)";
+        crate::detect::macos::apple_silicon("Apple M2", "1", disk, "/dev/nvme0n1").unwrap()
+    }
+
+    #[test]
+    fn only_macs_have_their_page() {
+        let apple = |hardware: &Hardware| {
+            let pages = pages(false, Some(hardware));
+            let place = pages.iter().position(|page| page.id == "apple")?;
+            assert_eq!(pages[place - 1].id, "hardware");
+            Some(
+                pages[place]
+                    .fields
+                    .iter()
+                    .map(|field| field.path)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut computer = mac();
+        assert_eq!(
+            apple(&computer),
+            Some(vec!["apple.experimental", "apple.fn_keys"])
+        );
+        computer.product = Some("Apple Inc. MacBookPro14,1".to_owned());
+        computer.cpu.architecture = "x86_64".to_owned();
+        let fields = apple(&computer).unwrap();
+        assert!(fields.contains(&"apple.fan_control") && !fields.contains(&"apple.experimental"));
+        computer.product = Some("Example PC".to_owned());
+        assert_eq!(apple(&computer), None);
+        assert_eq!(pages(false, None).len(), PAGES.len());
     }
 
     #[test]
@@ -366,7 +432,7 @@ mod tests {
         for field in fields() {
             assert!(text.has(&label(field.path)), "{}", field.path);
         }
-        for page in pages(true) {
+        for page in pages(true, Some(&mac())).into_iter().chain([&INTEL_MAC]) {
             assert!(text.has(&format!("page-{}", page.id)), "{}", page.id);
         }
         for outside in crate::wizard::Outside::ALL {

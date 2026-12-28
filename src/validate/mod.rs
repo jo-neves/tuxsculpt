@@ -1,6 +1,8 @@
 //! Checks that a config is complete, and that its choices work together, on the distro and on the
 //! computer.
 
+mod apple;
+pub(crate) use apple::is_set_by_asahi;
 mod base;
 mod graphics;
 mod partitions;
@@ -42,6 +44,8 @@ pub fn validate(config: &Config, hardware: Option<&Hardware>, today: Date) -> Ve
     checker.encryption();
     checker.boot();
     checker.computer();
+    checker.apple();
+    checker.apple_silicon(config);
     checker.graphics();
     checker.catalog_choices();
     checker.packages();

@@ -732,3 +732,10 @@ fn the_session_user_stays_and_this_is_said() {
         plan.warnings
     );
 }
+
+#[test]
+fn other_function_keys_are_also_set_before_the_disk_is_unlocked() {
+    let keys = |keys: &str| json!({ "apple": { "fn_keys": keys } });
+    let plan = changed("arch", &keys("media"), &keys("function"));
+    assert!(position(&plan, "configure.apple") < position(&plan, "boot.install"));
+}

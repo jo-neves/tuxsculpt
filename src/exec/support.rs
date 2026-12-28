@@ -9,7 +9,7 @@ use crate::{
         desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
         security::{AccessControl, Firewall},
-        storage::{DiskScheme, Filesystem, OtherSystem, SwapKind, UnlockMethod},
+        storage::{DiskScheme, Filesystem, SwapKind, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, SecureBoot, SnapshotTool},
     },
     diagnostic::Diagnostic,
@@ -19,7 +19,13 @@ use crate::{
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 71] = [
+const SUPPORTED: [&str; 77] = [
+    "apple.broadcom_wifi",
+    "apple.experimental",
+    "apple.facetime_camera",
+    "apple.fan_control",
+    "apple.fn_keys",
+    "apple.wifi_firmware",
     "distro",
     "kernel.build",
     "kernel.source",
@@ -121,7 +127,9 @@ const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
 
 /// The fields of [`SUPPORTED`] that don't work on Debian without systemd yet. Desktops and sound
 /// start through systemd's user services.
-const NOT_WITHOUT_SYSTEMD: [&str; 12] = [
+const NOT_WITHOUT_SYSTEMD: [&str; 14] = [
+    "apple.fan_control",
+    "apple.wifi_firmware",
     "audio",
     "config_management.nix",
     "desktop",
@@ -245,8 +253,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .as_ref()
         .and_then(|graphics| graphics.hybrid);
     let scheme = config.disk.as_ref().and_then(|disk| disk.scheme);
-    let dual_boot = config.dual_boot.as_ref();
-    let keeps = dual_boot.and_then(|dual_boot| dual_boot.system);
     let console_keymap = config
         .locale
         .as_ref()
@@ -262,11 +268,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             scheme != Some(DiskScheme::Manual),
             "disk.scheme",
             "Only the \"auto\" and \"dual-boot\" layouts can be installed so far.",
-        ),
-        (
-            keeps != Some(OtherSystem::Macos),
-            "dual_boot.system",
-            "Only Windows can be kept next to Linux so far.",
         ),
         (
             resolved.filesystem != Filesystem::Zfs,
@@ -449,12 +450,12 @@ fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 5]
         ),
         (
             // Their package runs `bootctl install`, which would add the image to the firmware of
-            // the computer that builds it.
-            !(resolved.is_image()
+            // the computer that builds it, and can crash a T2 chip.
+            !((resolved.is_image() || resolved.is_t2())
                 && resolved.loader == Bootloader::SystemdBoot
                 && resolved.target.distro.uses_apt()),
             "boot.loader",
-            "systemd-boot can't be installed on a Debian or Ubuntu disk image yet. Use GRUB.",
+            "With Debian or Ubuntu, systemd-boot can't be installed on a disk image or a Mac with a T2 chip yet. Use GRUB.",
         ),
     ]
 }
@@ -636,7 +637,8 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
-                "audio"
+                "apple"
+                    | "audio"
                     | "boot"
                     | "config_management"
                     | "desktop"
@@ -743,10 +745,20 @@ mod tests {
                 "encryption.recovery_key",
             ),
             (
-                json!({ "disk": { "scheme": "dual-boot" }, "dual_boot": { "system": "macos" } }),
-                "dual_boot.system",
+                json!({ "distro": { "name": "debian" }, "init": "openrc", "apple": { "fan_control": true } }),
+                "apple.fan_control",
             ),
             (json!({ "boot": { "splash": true } }), "boot.splash"),
+            // Their package writes to the memory of the T2 chip.
+            (
+                json!({
+                    "distro": { "name": "debian" },
+                    "boot": { "loader": "systemd-boot" },
+                    "kernel": { "source": "t2linux" },
+                    "package_management": { "third_party_repos": ["t2linux"] },
+                }),
+                "boot.loader",
+            ),
             (
                 json!({ "security": { "usbguard": true } }),
                 "security.usbguard",

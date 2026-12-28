@@ -216,7 +216,7 @@
           ]
         },
         "facetime_camera": {
-          "description": "`FaceTime` camera firmware.",
+          "description": "`FaceTime` camera driver.",
           "type": [
             "boolean",
             "null"
@@ -239,6 +239,13 @@
             }
           ],
           "description": "What the function keys do first."
+        },
+        "wifi_firmware": {
+          "description": "Copy the Wi-Fi and Bluetooth firmware of a Mac with a T2 chip from macOS.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"

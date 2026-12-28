@@ -180,11 +180,17 @@ fn configure_nix(chroot: Chroot, resolved: &Resolved, nix: &Nix) -> Result<(), F
         let settings = format!("{}\n{NIX_FEATURES}\n", settings.trim_end());
         chroot.write(NIX_SETTINGS, "0644", settings.trim_start())?;
     }
+    let processor = if resolved.is_apple_silicon() {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
     for user in &users {
         let home = Home { chroot, user };
         for (file, template) in [("flake.nix", FLAKE), ("home.nix", HOME)] {
             let text = template
                 .replace("{{user}}", user)
+                .replace("{{processor}}", processor)
                 .replace("{{release}}", RELEASE);
             home.start_file(&format!(".config/home-manager/{file}"), text)?;
         }
@@ -199,7 +205,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::exec::testing::{Recorder, plan_for, resolved};
+    use crate::{
+        config::system::Firmware,
+        exec::testing::{self, Recorder, config, plan_for, resolved},
+        resolve::resolve,
+    };
 
     fn run(changes: &Value, runner: &Recorder) {
         configure(Chroot { runner }, &resolved(changes), &plan_for(changes)).unwrap();
@@ -292,6 +302,25 @@ mod tests {
                 .find("sh -s -- 26.11 ana")
                 .has_input("switch --flake")
         );
+    }
+
+    #[test]
+    fn home_manager_gets_packages_for_the_processor() {
+        let changes = json!({
+            "distro": { "name": "fedora" },
+            "config_management": { "nix": { "install": true, "home_manager": true } },
+        });
+        let config = config(&changes);
+        for (hardware, processor) in [
+            (testing::apple_silicon(), "aarch64-linux;"),
+            (testing::windows_computer(Firmware::Uefi), "x86_64-linux;"),
+        ] {
+            let resolved = resolve(&config, Some(&hardware)).unwrap();
+            let runner = Recorder::default().fail("test -e");
+            configure(Chroot { runner: &runner }, &resolved, &plan_for(&changes)).unwrap();
+            let flake = runner.find("/dev/stdin /home/ana/.config/home-manager/flake.nix");
+            assert!(flake.has_input(processor), "{processor}");
+        }
     }
 
     #[test]

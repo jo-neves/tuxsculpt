@@ -1,0 +1,4 @@
+# What Macs with a T2 chip need, in addition to "packages" and its kernel.
+apple-firmware-script
+# The script calls it, also when it already runs as root.
+sudo

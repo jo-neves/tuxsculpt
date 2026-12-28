@@ -7,7 +7,7 @@ use crate::exec::{
     Format, Secrets,
     command::Cmd,
     command::Files,
-    testing::{TODAY, config, plan_for, resolved},
+    testing::{TODAY, apple_silicon, config, plan_for, resolved},
 };
 
 /// An Arch computer with real files in a temporary folder, and pretended packages and services.
@@ -55,6 +55,7 @@ impl Computer {
             hardware: None,
             today: TODAY,
             state: State::read(self.root.path()).unwrap().unwrap(),
+            is_new: false,
             check: |_, _, _| Ok(Vec::new()),
         }
     }
@@ -598,6 +599,57 @@ fn the_settings_of_a_removed_driver_go_before_the_initramfs_is_built() {
 }
 
 #[test]
+fn the_settings_of_a_macs_keys_go_before_the_initramfs_is_built() {
+    let computer = Computer::new(&json!({ "apple": { "fn_keys": "function" } }));
+    let path = "/etc/modprobe.d/tuxsculpt-apple.conf";
+    let file = computer.root.path().join(&path[1..]);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "options hid_apple fnmode=2\n").unwrap();
+    let mut state = computer.state();
+    let written = crate::exec::command::Written {
+        steps: BTreeSet::from(["configure.apple".to_owned()]),
+        is_new: true,
+        digest: crate::exec::tracked::digest(&file).unwrap(),
+    };
+    state.files.insert(path.to_owned(), written);
+    state.save(computer.root.path()).unwrap();
+    // Reading the disk fails here, right before the initramfs is built.
+    let stop = computer.try_apply(&json!({})).unwrap_err();
+    assert_eq!(stop.reason, Reason::Failed, "{stop:#?}");
+    assert!(!file.exists());
+}
+
+#[test]
+fn apple_silicon_forgets_the_keys_in_its_initramfs_too() {
+    let computer = asahi();
+    let config = fedora(&json!({ "apple": { "fn_keys": "function" } }));
+    let state = taken_over(&config, &apple_silicon()).unwrap();
+    let apply = |config: &Config, state: State, is_new: bool| {
+        let request = Request {
+            config: Some(config),
+            ..request(&NO_SECRETS)
+        };
+        on_mac(&computer, state, is_new).apply(&request).unwrap();
+    };
+    apply(&config, state, true);
+    computer.lines.borrow_mut().clear();
+    let saved = State::read(computer.root.path()).unwrap().unwrap();
+    apply(&fedora(&json!({})), saved, false);
+    let file = computer
+        .root
+        .path()
+        .join("etc/modprobe.d/tuxsculpt-apple.conf");
+    assert!(!file.exists());
+    let lines = computer.lines.borrow();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("dracut --force --regenerate-all")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn asking_for_this_system_never_continues_an_install() {
     let computer = Computer::new(&json!({}));
     let resume = Request {
@@ -638,4 +690,81 @@ fn forgetting_deletes_only_the_records() {
         code(&forget_in(root, &["--yes"]).unwrap_err()),
         "not_managed"
     );
+}
+
+const ASAHI: &str = "NAME=\"Fedora Linux Asahi Remix\"\nID=fedora-asahi-remix\nID_LIKE=fedora\n";
+
+/// Returns a computer that Asahi's installer just set up, with the system as `apply` sees it.
+fn asahi() -> Computer {
+    let computer = Computer::new(&json!({}));
+    fs::remove_file(computer.root.path().join("var/lib/tuxsculpt/state.json")).unwrap();
+    fs::write(computer.root.path().join("etc/os-release"), ASAHI).unwrap();
+    computer
+}
+
+fn fedora(changes: &Value) -> Config {
+    // Without a password, nothing has to be typed.
+    let users = json!([{ "name": "ana", "admin": true }]);
+    let mut setup = json!({ "distro": { "name": "fedora" }, "users": { "accounts": users } });
+    json_patch::merge(&mut setup, changes);
+    config(&setup)
+}
+
+fn on_mac(computer: &Computer, state: State, is_new: bool) -> Managed<'_> {
+    Managed {
+        root: computer.root.path().to_owned(),
+        runner: computer,
+        cancel: Cancel::default(),
+        hardware: Some(apple_silicon()),
+        today: TODAY,
+        state,
+        is_new,
+        check: |_, _, _| Ok(Vec::new()),
+    }
+}
+
+#[test]
+fn only_a_system_from_asahi_is_taken_over() {
+    let computer = asahi();
+    let root = computer.root.path();
+    let config = fedora(&json!({}));
+    let mac = apple_silicon();
+    assert!(has_asahi(root) && taken_over(&config, &mac).is_some());
+
+    let mut pc = mac.clone();
+    pc.product = Some("Example PC".to_owned());
+    assert!(taken_over(&config, &pc).is_none());
+    // Another Linux on the same Mac.
+    fs::write(root.join("etc/os-release"), "ID=debian\nID_LIKE=\n").unwrap();
+    assert!(!has_asahi(root));
+}
+
+#[test]
+fn the_first_setup_after_asahi_can_be_continued_and_undone() {
+    let computer = asahi();
+    let config = fedora(&json!({ "network": { "hostname": "mac" } }));
+    let state = taken_over(&config, &apple_silicon()).unwrap();
+    let first = Request {
+        config: Some(&config),
+        ..request(&NO_SECRETS)
+    };
+    *computer.broken.borrow_mut() = Some("etc/hostname");
+    let stop = on_mac(&computer, state, true).apply(&first).unwrap_err();
+    assert_eq!(stop.reason, Reason::Failed, "{:#?}", stop.problems);
+
+    // The next command finds what the first one started from.
+    *computer.broken.borrow_mut() = None;
+    let saved = || State::read(computer.root.path()).unwrap().unwrap();
+    let resumed = Request {
+        resume: true,
+        ..request(&NO_SECRETS)
+    };
+    let changed = on_mac(&computer, saved(), false).apply(&resumed).unwrap();
+    assert!(changed.unwrap().did_change);
+    assert_eq!(computer.files()["etc/hostname"], "mac\n");
+    assert_eq!(saved().changes, [1]);
+
+    let undo = request(&NO_SECRETS);
+    on_mac(&computer, saved(), false).undo(None, &undo).unwrap();
+    assert!(!computer.files().contains_key("etc/hostname"));
 }

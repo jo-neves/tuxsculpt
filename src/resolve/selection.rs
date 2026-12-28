@@ -5,11 +5,12 @@
 
 use serde_json::Value;
 
-use super::GraphicsDriver;
+use super::{GraphicsDriver, apple};
 use crate::{
     catalog::{Availability, Catalog, Target},
     config::{
         Config,
+        hardware::AudioServer,
         software::{CredentialHelper, DevEnvManager, PackageManager, VersionManager},
         system::{DistroName, Firmware, InputFramework, KernelBuild},
     },
@@ -29,7 +30,12 @@ const DEV_ENVS: &str = "dev_envs.envs.";
 /// Environments that always use the distro's packages. No version manager covers them well.
 const DISTRO_ONLY_ENVS: [&str; 3] = ["cpp", "lua", "php"];
 /// Sections with their own rules, handled separately.
-const NOT_WALKED: [&str; 3] = ["graphics.gpus", "kernel", "locale.input_method.engines"];
+const NOT_WALKED: [&str; 4] = [
+    "apple",
+    "graphics.gpus",
+    "kernel",
+    "locale.input_method.engines",
+];
 
 /// A catalog entry chosen by a config.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,14 +54,26 @@ pub(super) fn select(
     graphics: &[GraphicsDriver],
     hardware: Option<&Hardware>,
 ) -> Vec<Selection> {
-    let mut selector = Selector { found: Vec::new() };
-    selector.kernel(config, distro);
-    if !super::is_image(config) {
+    // Asahi's installer brings the kernel, the firmware and the bootloader of these.
+    let has_asahi = apple::is_apple_silicon(hardware);
+    let mut selector = Selector {
+        found: Vec::new(),
+        skips_boot: has_asahi,
+    };
+    if !has_asahi {
+        selector.kernel(config, distro);
+    }
+    if !super::is_image(config) && !has_asahi {
         selector.computer(config, distro, hardware);
     }
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     let json = serde_json::to_value(config).expect("a config converts to JSON");
     selector.walk(&json, "", "");
+    if has_asahi {
+        selector.apple_silicon(config);
+    } else {
+        selector.apple(config);
+    }
     selector.input_engines(config);
     selector.git_tools(config);
     selector.version_managers(config);
@@ -72,6 +90,7 @@ pub(super) fn select(
 
 struct Selector {
     found: Vec<Selection>,
+    skips_boot: bool,
 }
 
 impl Selector {
@@ -95,7 +114,7 @@ impl Selector {
     /// Visits a value at `path`, which is the same for every item in a list, and at `field`, which
     /// includes list positions.
     fn walk(&mut self, value: &Value, path: &str, field: &str) {
-        if NOT_WALKED.contains(&path) {
+        if NOT_WALKED.contains(&path) || self.skips_boot && path == "boot" {
             return;
         }
         match value {
@@ -162,6 +181,9 @@ impl Selector {
             return;
         }
         self.add("hardware.firmware", "hardware");
+        if apple::is_t2(config) || hardware.is_some_and(Hardware::is_mac) {
+            self.add("apple.firmware", "hardware");
+        }
         if options.is_some_and(|options| options.microcode == Some(false)) {
             return;
         }
@@ -170,6 +192,56 @@ impl Selector {
             // An unknown processor gets both. Each one ignores the other's processors.
             if hardware.is_none() || vendor == Some(id) {
                 self.add(&format!("hardware.microcode.{name}"), "hardware.microcode");
+            }
+        }
+    }
+
+    /// Adds what the smallest system of Asahi's installer leaves out.
+    fn apple_silicon(&mut self, config: &Config) {
+        if config.graphics.is_some() {
+            self.add("apple.silicon.graphics", "graphics");
+        }
+        let audio = config.audio.as_ref().and_then(|audio| audio.server);
+        if audio == Some(AudioServer::Pipewire) {
+            self.add("apple.silicon.sound", "audio.server");
+        }
+    }
+
+    /// Adds the drivers of a Mac. The ones with a T2 chip have other fans and speakers.
+    fn apple(&mut self, config: &Config) {
+        let is_t2 = apple::is_t2(config);
+        let audio = config.audio.as_ref().and_then(|audio| audio.server);
+        if is_t2 && !matches!(audio, None | Some(AudioServer::None)) {
+            self.add("apple.t2.sound", "audio.server");
+        }
+        let Some(options) = &config.apple else {
+            return;
+        };
+        let fans = if is_t2 {
+            "apple.t2.fan_control"
+        } else {
+            "apple.fan_control"
+        };
+        for (option, key, field) in [
+            (
+                options.broadcom_wifi,
+                "apple.broadcom_wifi",
+                "apple.broadcom_wifi",
+            ),
+            (options.fan_control, fans, "apple.fan_control"),
+            (
+                options.facetime_camera,
+                "apple.facetime_camera",
+                "apple.facetime_camera",
+            ),
+            (
+                options.wifi_firmware,
+                "apple.wifi_firmware",
+                "apple.wifi_firmware",
+            ),
+        ] {
+            if option == Some(true) {
+                self.add(key, field);
             }
         }
     }
@@ -306,6 +378,8 @@ fn is_available(key: &str, distro: DistroName) -> bool {
         firmware: Firmware::Uefi,
         // Only decides which build of a package to install.
         x86_level: None,
+        // Checked with the rest of the config.
+        is_apple_silicon: false,
     };
     Catalog::get()
         .entry(key)

@@ -6,7 +6,7 @@ use crate::{
     config::{
         desktop::{DesktopEnvironment, Theme},
         security::Account,
-        software::{AurHelper, GitSigning, PackageManager},
+        software::{AurHelper, GitSigning, PackageManagement, PackageManager},
         system::DistroName,
         text::UserName,
     },
@@ -165,7 +165,12 @@ impl Checker<'_> {
     }
 
     fn availability(&mut self, selection: &Selection, entry: &Entry) {
-        let name = selection.key.rsplit('.').next().unwrap_or_default();
+        let mut names = selection.key.split('.');
+        // A kernel's source says more than its variant, which is often "default".
+        let name = match (names.next(), names.next()) {
+            (Some("kernel"), Some(source)) if source != "official" => source,
+            _ => selection.key.rsplit('.').next().unwrap_or_default(),
+        };
         match entry.availability(&self.resolved.target) {
             Availability::Unavailable(reason) => {
                 let distros: Vec<_> = entry.distros().iter().map(ToString::to_string).collect();
@@ -192,6 +197,28 @@ impl Checker<'_> {
                     self.repo(&repo, name, &selection.field);
                 }
             }
+        }
+    }
+
+    /// Points out the repos whose packages can't be checked.
+    fn unsigned_repos(&mut self, packages: &PackageManagement) {
+        for id in packages.third_party_repos.iter().flatten() {
+            let repo = Catalog::get().repo(id.as_str());
+            let Some(repo) = repo.filter(|repo| repo.unsigned && repo.has_sources(self.distro))
+            else {
+                continue;
+            };
+            self.report(
+                Diagnostic::warning(
+                    "unsigned_repo",
+                    "package_management.third_party_repos",
+                    format!(
+                        "The packages of {} aren't signed, so your computer can't check that nobody changed them.",
+                        repo.name
+                    ),
+                )
+                .fix("Nothing to change if you trust the server they come from."),
+            );
         }
     }
 
@@ -361,6 +388,7 @@ impl Checker<'_> {
                     );
                 }
             }
+            self.unsigned_repos(packages);
         }
         let custom = self
             .config

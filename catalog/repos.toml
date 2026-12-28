@@ -9,6 +9,8 @@
 # only these keys are kept from it. A source without "key" is signed with the distro's own keys.
 # "only_missing_from" is for apt repos of other distros, whose packages would replace this one's. It's the
 # "Origin" in the repo's Release file.
+# A "suite" that ends with "/" is a folder without components. "unsigned" repos can only be added on Arch.
+# "replaces_distro_packages" is for dnf: its packages win over Fedora's, whatever their versions.
 # Checked on 2026-12-22. Where the vendor's install guide publishes a fingerprint, it's the same.
 
 [multilib]
@@ -168,3 +170,30 @@ homepage = "https://artixlinux.org"
 name = "linux-surface"
 owner = "community"
 homepage = "https://github.com/linux-surface/linux-surface"
+
+[arch-mact2]
+name = "arch-mact2"
+owner = "community"
+homepage = "https://wiki.t2linux.org/distributions/arch/installation/"
+# Its packages aren't signed, and the project's own guide turns the check off.
+unsigned = true
+sources.arch = [{ url = "https://mirror.funami.tech/arch-mact2/os/x86_64" }]
+
+[t2linux]
+name = "t2linux"
+owner = "community"
+homepage = "https://t2linux.org"
+# Fedora's kernel has the same name, and doesn't start the keyboard of these Macs.
+replaces_distro_packages = true
+# The first signs the packages for Debian and Ubuntu, and the second the ones for Fedora.
+keys = ["9F9873A566A73E27CFF0294FE2E496114ACDBFD4", "937770F16FB68B65F0B9198577E63132F6BB1CC1"]
+# The second address has the kernels, which are built for each release.
+sources.debian = [
+    { url = "https://adityagarg8.github.io/t2-ubuntu-repo", suite = "./", key = "https://adityagarg8.github.io/t2-ubuntu-repo/KEY.gpg" },
+    { url = "https://github.com/AdityaGarg8/t2-ubuntu-repo/releases/download/{codename}", suite = "./", key = "https://adityagarg8.github.io/t2-ubuntu-repo/KEY.gpg" },
+]
+sources.ubuntu = [
+    { url = "https://adityagarg8.github.io/t2-ubuntu-repo", suite = "./", key = "https://adityagarg8.github.io/t2-ubuntu-repo/KEY.gpg" },
+    { url = "https://github.com/AdityaGarg8/t2-ubuntu-repo/releases/download/{codename}", suite = "./", key = "https://adityagarg8.github.io/t2-ubuntu-repo/KEY.gpg" },
+]
+sources.fedora = [{ url = "https://download.copr.fedorainfracloud.org/results/sharpenedblade/t2linux/fedora-$releasever-$basearch/", key = "https://download.copr.fedorainfracloud.org/results/sharpenedblade/t2linux/pubkey.gpg" }]

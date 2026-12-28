@@ -4,7 +4,7 @@ mod common;
 
 use std::{collections::BTreeSet, fmt::Write as _};
 
-use common::{DISK, add_disk, computer, config, manual, windows_computer};
+use common::{DISK, add_disk, computer, config, mac, manual, t2_mac, windows_computer};
 use jiff::civil::{Date, date};
 use serde_json::{Value, json};
 use tuxsculpt::{
@@ -89,6 +89,47 @@ fn endeavouros_like_preset() {
     let plan = plan_on(
         &preset_config("endeavouros-like"),
         Some(&computer(&[RTX_4090])),
+    );
+    insta::assert_snapshot!(steps(&plan));
+}
+
+#[test]
+fn a_mac_with_a_t2_chip_on_each_distro() {
+    for distro in ["arch", "debian", "ubuntu", "fedora"] {
+        let repo = if distro == "arch" {
+            "arch-mact2"
+        } else {
+            "t2linux"
+        };
+        let changes = json!({
+            "package_management": { "third_party_repos": [repo] },
+            "audio": { "server": "pipewire" },
+            "apple": { "fn_keys": "media" },
+        });
+        let plan = plan_on(&config(distro, &changes), Some(&t2_mac()));
+        // macOS stays as it is.
+        assert!(!plan.erases_data, "{distro}");
+        assert!(plan.needs.iter().all(|need| need.kind == NeedKind::Secret));
+        let start = ids(&plan).iter().position(|id| *id == "boot.install");
+        let settings = ids(&plan).iter().position(|id| *id == "configure.apple");
+        assert!(settings < start, "{distro}");
+        insta::assert_snapshot!(format!("t2_{distro}"), steps(&plan));
+    }
+}
+
+#[test]
+fn an_intel_mac_without_a_t2_chip() {
+    let mut hardware = mac();
+    hardware.broadcom_wifi = true;
+    let changes = json!({ "dual_boot": { "system": "macos", "linux_size": "20G" } });
+    let plan = plan_on(&config("debian", &changes), Some(&hardware));
+    assert!(!plan.erases_data);
+    assert!(!ids(&plan).contains(&"disk.shrink"));
+    let fates = plan.disks[0].partitions.iter();
+    assert!(
+        fates
+            .map(|partition| partition.fate)
+            .all(|fate| fate == PartitionFate::Keep)
     );
     insta::assert_snapshot!(steps(&plan));
 }
@@ -1361,4 +1402,19 @@ fn every_preset_that_names_a_distro_makes_a_plan() {
             plan_on(&config, Some(&computer(&["1002:744c"])));
         }
     }
+}
+
+#[test]
+fn apple_silicon_only_adds_to_what_asahi_installed() {
+    let hardware = common::apple_silicon("Apple MacBook Air (13-inch, M2, 2022)");
+    let changes = json!({
+        "locale": { "language": "en_US", "timezone": "Europe/Lisbon" },
+        "desktop": { "environments": ["kde"] },
+        "audio": { "server": "pipewire" },
+        "apps": { "catalog": ["firefox"] },
+        "apple": { "fn_keys": "function" },
+    });
+    let plan = plan_on(&config("fedora", &changes), Some(&hardware));
+    assert!(!plan.erases_data && plan.disks.is_empty());
+    insta::assert_snapshot!(steps(&plan));
 }

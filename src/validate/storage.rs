@@ -99,7 +99,8 @@ impl Checker<'_> {
         let is_stable = ["/dev/disk/", "/dev/mapper/"]
             .iter()
             .any(|prefix| target.starts_with(prefix));
-        if !is_stable {
+        // The disk inside these Macs is always the first one.
+        if !is_stable && !self.resolved.is_apple_silicon() {
             let stable = found
                 .and_then(|disk| disk.ids.first())
                 .map_or("a name from \"/dev/disk/by-id/\"".to_owned(), |id| {
@@ -141,7 +142,8 @@ impl Checker<'_> {
             (image_size.map(Size::bytes), "disk.image.size")
         } else if linux_size.is_some() {
             (linux_size.map(Size::bytes), "dual_boot.linux_size")
-        } else if disk.scheme == Some(DiskScheme::DualBoot) {
+        // Asahi's installer makes room by itself.
+        } else if disk.scheme == Some(DiskScheme::DualBoot) && !self.resolved.is_apple_silicon() {
             let free = self.target_disk().map(|disk| {
                 let used: u64 = disk
                     .partitions
@@ -444,7 +446,9 @@ impl Checker<'_> {
         if dual_boot.system == Some(OtherSystem::Windows) {
             self.windows_changes(dual_boot, has_bitlocker);
         }
+        // Asahi's installer makes room by itself, and adds an EFI partition for Linux.
         if disk.scheme == Some(DiskScheme::DualBoot)
+            && !self.resolved.is_apple_silicon()
             && let Some(target) = self.target_disk()
         {
             self.shared_disk(dual_boot, target);
@@ -506,6 +510,10 @@ impl Checker<'_> {
                 .fix("Start the live system in UEFI mode, and try again."),
             );
         }
+        if dual_boot.system == Some(OtherSystem::Macos) {
+            self.space_next_to_macos(dual_boot, target);
+            return;
+        }
         let largest = target.largest_partition();
         let shrinks_mounted =
             dual_boot.linux_size.is_some() && largest.is_some_and(|partition| partition.mounted);
@@ -550,6 +558,36 @@ impl Checker<'_> {
         if let Some(partition) = largest.filter(|partition| partition.mounted) {
             self.in_use(&partition.path, PATH);
         }
+    }
+
+    /// Checks that macOS already made room. Nothing in Linux can shrink its partition safely.
+    fn space_next_to_macos(&mut self, dual_boot: &DualBoot, target: &detect::Disk) {
+        if target.is_in_use() {
+            self.in_use(&target.path, "disk.target");
+        }
+        let missing = dual_boot
+            .linux_size
+            .as_ref()
+            .map(|wanted| wanted.bytes().saturating_sub(target.free_bytes()))
+            .filter(|missing| *missing > 0);
+        let Some(missing) = missing else {
+            return;
+        };
+        let fix = target.macos().map_or_else(
+            || "Make room on the disk in macOS, with Disk Utility.".to_owned(),
+            |macos| shrink_macos(macos, missing),
+        );
+        self.report(
+            Diagnostic::error(
+                "macos_needs_shrinking",
+                "dual_boot.linux_size",
+                format!(
+                    "The disk has {} of free space, and only macOS can make its own partition smaller.",
+                    size(target.free_bytes())
+                ),
+            )
+            .fix(fix),
+        );
     }
 
     pub(super) fn encryption(&mut self) {
@@ -700,4 +738,21 @@ fn can_be_image(path: &str) -> bool {
     let is_device = plain.has_root()
         && plain.components().nth(1).map(Component::as_os_str) == Some(OsStr::new("dev"));
     !is_device && fs::metadata(path).map_or(true, |found| found.is_file())
+}
+
+/// Says how to free `missing` bytes of macOS's partition.
+fn shrink_macos(macos: &detect::Partition, missing: u64) -> String {
+    // The partition's number is the same in macOS, where the disk inside a Mac is the first one.
+    let digits = |char: char| char.is_ascii_digit();
+    let start = macos.path.trim_end_matches(digits).len();
+    let number = &macos.path[start..];
+    let left = macos.size_bytes.saturating_sub(missing);
+    let command = if macos.filesystem.as_deref() == Some("hfsplus") {
+        "resizeVolume"
+    } else {
+        "apfs resizeContainer"
+    };
+    format!(
+        "In macOS, run \"diskutil {command} disk0s{number} {left}b\". Check the name with \"diskutil list\" first."
+    )
 }

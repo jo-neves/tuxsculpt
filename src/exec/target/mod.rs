@@ -1,6 +1,7 @@
 //! Turns each step of a plan into work on the new system.
 
 pub(super) mod alpine;
+pub(super) mod apple;
 pub(super) mod apt;
 pub(super) mod boot;
 pub(super) mod chroot;
@@ -187,6 +188,7 @@ impl<'a> Installer<'a> {
                 .package_management
                 .as_ref()
                 .map_or(Ok(()), |options| packages::configure(chroot, options)),
+            "apple" => apple::configure(chroot, self.resolved),
             "graphics" => graphics::configure(chroot, self.resolved),
             // Its packages and services are all it needs.
             "hardware" => Ok(()),
@@ -308,7 +310,10 @@ impl<'a> Installer<'a> {
             root_id: &storage.root_id()?,
             luks_id: luks_id.as_deref(),
             subvolume: storage.root_subvolume(),
-            has_firmware_access: !self.resolved.is_image() && Path::new(EFI_VARIABLES).exists(),
+            // A T2 chip can crash when Linux changes what it remembers.
+            has_firmware_access: !self.resolved.is_image()
+                && !self.resolved.is_t2()
+                && Path::new(EFI_VARIABLES).exists(),
             esp: esp_mount,
             esp_number: esp.as_ref().and_then(|esp| esp.number),
             esp_id: esp.map(|esp| esp.id),

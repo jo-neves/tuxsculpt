@@ -318,11 +318,16 @@ mkdir -p /etc/apt/keyrings
         let key_file = format!("/etc/apt/keyrings/{id}.asc");
         write_file(script, &key_file, keys);
         for (index, source) in sources.iter().enumerate() {
+            // apt refuses components for a suite that's a folder.
+            let components = if source.components.is_empty() {
+                String::new()
+            } else {
+                format!("Components: {}\n", source.components.join(" "))
+            };
             let settings = format!(
-                "Types: deb\nURIs: {}\nSuites: {}\nComponents: {}\nArchitectures: amd64\nSigned-By: {key_file}",
+                "Types: deb\nURIs: {}\nSuites: {}\n{components}Architectures: amd64\nSigned-By: {key_file}",
                 source.url,
                 source.suite.as_deref().unwrap_or_default(),
-                source.components.join(" ")
             );
             let file = format!("/etc/apt/sources.list.d/{id}-{index}.sources");
             write_file(script, &file, &settings);
@@ -350,18 +355,24 @@ fn dnf_script(script: &mut String, target: &Target, added: &[Added], wanted: &[&
             write_file(script, &file, &settings);
         }
     }
+    // Reading the lists works on any computer.
+    let architecture = if target.is_apple_silicon {
+        "--forcearch=aarch64"
+    } else {
+        ""
+    };
     let _ = write!(
         script,
         "for part in free nonfree; do
   dnf install --assumeyes \"https://mirrors.rpmfusion.org/$part/fedora/rpmfusion-$part-release-{}.noarch.rpm\" >&2
 done
-dnf --quiet repoquery --queryformat '%{{repoid}} %{{name}} %{{arch}}\\n' | sort -u |
+dnf --quiet {architecture} repoquery --queryformat '%{{repoid}} %{{name}} %{{arch}}\\n' | sort -u |
 awk '$1 != repo {{ repo = $1; print \"# \" repo }} {{ print $2; print $2 \".\" $3 }}'
 echo '# provided'
 for name in {}; do
   set -- \"$@\" --whatprovides \"$name\"
 done
-dnf --quiet repoquery --repo=fedora,updates --queryformat '%{{provides}}\\n' \"$@\"
+dnf --quiet {architecture} repoquery --repo=fedora,updates --queryformat '%{{provides}}\\n' \"$@\"
 ",
         target.release,
         wanted.join(" ")
@@ -479,6 +490,17 @@ mod tests {
         ] {
             assert_eq!(listing[repo], BTreeSet::from([name.to_owned()]), "{repo}");
         }
+    }
+
+    #[test]
+    fn a_repo_without_suites_is_added_without_components() {
+        let debian = target(DistroName::Debian, "13");
+        let mut text = String::new();
+        apt_script(&mut text, &debian, &[added("t2linux", &debian)]);
+        assert!(
+            text.contains("/download/trixie\nSuites: ./\nArchitectures: amd64\n"),
+            "{text}"
+        );
     }
 
     #[test]

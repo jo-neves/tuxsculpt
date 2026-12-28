@@ -1,0 +1,24 @@
+---
+source: tests/plan.rs
+expression: steps(&plan)
+---
+  preflight.check: Check the computer, the tools, and the network
+  disk.partition: Create 1 partition on /dev/disk/by-id/nvme-Example
+  disk.format: Format 1 partition
+  disk.mount: Mount the new system
+  system.bootstrap: Install the Ubuntu 26.04 base system
+  configure.package_management: Set up the package managers
+  repo.t2linux: Add the t2linux repo
+  system.packages: Install 5 packages [linux-firmware intel-microcode e2fsprogs systemd-sysv sudo]
+  system.repo.t2linux: Install 2 packages from t2linux [linux-t2 apple-firmware-script]
+  configure.dual_boot: Set up dual-boot
+  configure.apple: Set up Apple hardware
+  boot.packages: Install 3 packages [grub2-common grub-efi-amd64 efibootmgr]
+  boot.install: Install the bootloader
+  users.me: Create the user me
+  packages.native: Install 3 packages [pipewire wireplumber pipewire-pulse]
+  packages.repo.t2linux: Install 2 packages from t2linux [apple-t2-audio-config t2fanrd]
+  configure.audio: Set up sound
+  services.enable: Turn on 2 services: t2fanrd, tuxsculpt-apple-firmware
+  state.write: Record what was installed
+  disk.unmount: Unmount the new system

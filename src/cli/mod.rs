@@ -1,6 +1,7 @@
 //! The command line. Results go to standard output and notes to standard error. With `--json`,
 //! results and problems are JSON on standard output.
 
+mod asahi;
 #[cfg(target_os = "linux")]
 mod boot_options;
 mod inputs;
@@ -23,6 +24,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use self::{
+    asahi::PrepareArgs,
     inputs::SystemInputs,
     install::{ApplyArgs, ModeArg, PreflightArgs},
     manage::{ForgetArgs, ManageArgs, UndoArgs},
@@ -90,6 +92,9 @@ enum Command {
     Preflight(PreflightArgs),
     /// Install a system, or change this one. Never asks anything.
     Apply(ApplyArgs),
+    /// Install Linux on this Mac with Apple's own processor. Runs Asahi's installer, which asks its
+    /// own questions, and leaves the config on the new system.
+    AppleSiliconPrepare(PrepareArgs),
     /// Compare this system with what tuxsculpt applied last. Changes nothing.
     Status,
     /// Go back to how this system was before a change.
@@ -344,6 +349,7 @@ fn execute(cli: Cli) -> Reply {
         }
         Command::Preflight(args) => install::preflight(&args, json),
         Command::Apply(args) => install::apply(args, json, cli.verbose),
+        Command::AppleSiliconPrepare(args) => asahi::prepare(&args, json),
         Command::Status => manage::status(json),
         Command::Undo(args) => manage::undo(&args, json),
         Command::Forget(args) => manage::forget(&args, json),

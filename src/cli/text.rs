@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use super::asahi::Prepared;
 use crate::{
     catalog::Explanation,
     detect::{Disk, Hardware},
@@ -417,6 +418,26 @@ fn need_line(need: &Need) -> String {
     }
 }
 
+/// Says what to do after Asahi's installer, which turns the Mac off when it's done.
+pub(super) fn prepared(prepared: &Prepared) -> String {
+    let mut text = format!(
+        "Asahi's installer starts now, and asks its own questions. Choose to make macOS smaller, then to install Fedora.\n\n\
+         Write this down, because the Mac turns off at the end:\n\
+         1. Do what the installer says about holding the power button. Linux doesn't start without it.\n\
+         2. On the first start, Fedora asks a few questions. Only set a root password.\n\
+         3. Sign in as root, connect to the internet with \"nmtui\", and run:\n     {}\n",
+        prepared.then_run
+    );
+    if !prepared.needs.is_empty() {
+        text.push_str("\nWhat that command needs:\n");
+        for need in &prepared.needs {
+            let _ = writeln!(text, "  {}", need_line(need));
+        }
+    }
+    text.push('\n');
+    text
+}
+
 pub(super) fn explanation(help: &Explanation) -> String {
     let mut text = format!("{}\n{}\n", help.path, help.summary);
     if let Some(details) = &help.details {
@@ -625,6 +646,8 @@ mod tests {
             secure_boot: Some(true),
             tpm2: false,
             apple_t2: false,
+            broadcom_wifi: false,
+            facetime_camera: false,
             gpus: vec![Gpu {
                 vendor: GpuVendor::Amd,
                 pci_id: "1002:744c".to_owned(),

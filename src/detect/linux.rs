@@ -13,6 +13,13 @@ const SECURE_BOOT_VARIABLE: &str =
 const DISPLAY_CLASS: &str = "0x03";
 /// PCI ID of the controller in Apple's T2 chip.
 const APPLE_T2: (&str, &str) = ("106b", "1801");
+/// Broadcom's PCI ID.
+const BROADCOM: &str = "14e4";
+/// Broadcom's Wi-Fi chips in Macs that no driver in Linux works with, or only one that needs
+/// firmware that distros can't ship.
+const CLOSED_WIFI: [&str; 4] = ["4328", "432b", "4331", "43a0"];
+/// The `FaceTime` HD camera, which isn't connected over USB like the older ones.
+const FACETIME_CAMERA: &str = "1570";
 /// The processor flags that each x86-64 level adds, from the x86-64 psABI. `lm` is 64-bit mode;
 /// `pni` is SSE3 and `abm` is LZCNT.
 const X86_LEVELS: [&[&str]; 4] = [
@@ -71,6 +78,7 @@ pub fn read(root: &Path, lsblk: &str) -> Result<Hardware, String> {
     let ids = stable_names(root);
     let (vendor, model) = (dmi(root, "sys_vendor"), dmi(root, "product_name"));
     let pci = pci_devices(root);
+    let broadcom = || pci.iter().filter(|pci| pci.vendor == BROADCOM);
     let is_uefi = root.join("sys/firmware/efi").exists();
     Ok(Hardware {
         virtual_machine: virtual_machine(vendor.as_deref(), model.as_deref()).map(str::to_owned),
@@ -90,6 +98,8 @@ pub fn read(root: &Path, lsblk: &str) -> Result<Hardware, String> {
         apple_t2: pci
             .iter()
             .any(|pci| (pci.vendor.as_str(), pci.device.as_str()) == APPLE_T2),
+        broadcom_wifi: broadcom().any(|pci| CLOSED_WIFI.contains(&pci.device.as_str())),
+        facetime_camera: broadcom().any(|pci| pci.device == FACETIME_CAMERA),
         gpus: pci
             .iter()
             .filter(|pci| pci.class.starts_with(DISPLAY_CLASS))

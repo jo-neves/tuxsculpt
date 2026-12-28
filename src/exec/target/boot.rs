@@ -5,7 +5,7 @@ mod windows;
 
 use std::fmt::Write as _;
 
-use super::{chroot::Chroot, graphics, storage::Windows};
+use super::{apple, chroot::Chroot, graphics, storage::Windows};
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
     exec::{Failure, succeeded},
@@ -53,6 +53,7 @@ pub(in crate::exec) fn install(
     resolved: &Resolved,
     startup: &Startup,
 ) -> Result<(), Failure> {
+    apple::prepare_start(chroot, resolved)?;
     if resolved.uses_kernel_install() {
         return match resolved.loader {
             Bootloader::Limine => limine::install(chroot, resolved, startup),
@@ -94,6 +95,7 @@ fn parameters(resolved: &Resolved, startup: &Startup) -> Vec<String> {
     let boot = resolved.config.boot.as_ref();
     let chosen = boot.and_then(|boot| boot.kernel_parameters.clone());
     find.into_iter()
+        .chain(apple::parameters(resolved))
         .chain(chosen.into_iter().flatten())
         .collect()
 }
@@ -415,13 +417,14 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
             // The firmware forgets its entry when the disk moves to another computer, when its
             // settings are reset, or when the same distro is installed on another disk. Another
             // system's copy here is kept, so that it still starts.
-            !succeeded(chroot.run("test", ["-e", FALLBACK]))?
+            // macOS doesn't use this one, but the start menu of a Mac looks for it.
+            resolved.shares_disk_with_macos() || !succeeded(chroot.run("test", ["-e", FALLBACK]))?
         } else {
             true
         };
         if has_fallback {
             chroot.run("grub-install", fallback)?;
-            keep_fallback_updated(chroot, resolved.target.distro)?;
+            keep_fallback_updated(chroot, resolved)?;
         }
     }
     let parameters = parameters(resolved, startup).join(" ");
@@ -443,12 +446,20 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
 
 /// Debian's and Ubuntu's GRUB packages reinstall GRUB when they're updated, but leave the copy in
 /// the fallback slot as it was, older than the modules it loads, unless they're told otherwise.
-fn keep_fallback_updated(chroot: Chroot, distro: DistroName) -> Result<(), Failure> {
-    if !matches!(distro, DistroName::Debian | DistroName::Ubuntu) {
+fn keep_fallback_updated(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    if !resolved.target.distro.uses_apt() {
         return Ok(());
     }
-    let answer = "echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections";
-    chroot.run("sh", ["-c", answer]).map(|_| ())
+    // A T2 chip can crash when an update changes what the firmware remembers.
+    let keeps_firmware = if resolved.is_t2() {
+        "'grub-efi-amd64 grub2/update_nvram boolean false' "
+    } else {
+        ""
+    };
+    let answers = format!(
+        "printf '%s\\n' {keeps_firmware}'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections"
+    );
+    chroot.run("sh", ["-c", &answers]).map(|_| ())
 }
 
 /// Removes the menu entries of kernels that aren't there anymore. Only the ones that this run wrote,
@@ -575,6 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_always_gets_grub_where_its_menu_looks() {
+        let macos =
+            json!({ "dual_boot": { "system": "macos" }, "disk": { "scheme": "dual-boot" } });
+        let runner = Recorder::default();
+        install(Chroot { runner: &runner }, &resolved(&macos), &start()).unwrap();
+        runner.find("--bootloader-id=Arch --removable --no-nvram");
+    }
+
+    #[test]
+    fn a_t2_chip_gets_its_drivers_and_parameters() {
+        let runner = Recorder::default();
+        let t2 = resolved(&json!({ "kernel": { "source": "t2linux" } }));
+        install(Chroot { runner: &runner }, &t2, &start()).unwrap();
+        let settings = runner.find("/etc/default/grub");
+        assert!(settings.has_input("intel_iommu=on iommu=pt pm_async=off"));
+        let lines = runner.lines();
+        let at = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+        assert!(at("mkinitcpio.conf.d/tuxsculpt-apple.conf") < at("mkinitcpio --allpresets"));
+    }
+
+    #[test]
     fn debian_and_ubuntu_keep_their_fallback_copy_updated() {
         for distro in ["debian", "ubuntu"] {
             let runner = Recorder::default().fail("test -e /boot/efi/EFI/BOOT/BOOTX64.EFI");
@@ -582,6 +614,22 @@ mod tests {
             install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
             runner.find("--removable --no-nvram");
             runner.find("grub2/force_efi_extra_removable boolean true' | debconf-set-selections");
+        }
+    }
+
+    #[test]
+    fn grub_updates_never_write_to_a_t2_chip() {
+        let startup = Startup {
+            has_firmware_access: false,
+            ..start()
+        };
+        for (source, is_t2) in [("t2linux", true), ("official", false)] {
+            let runner = Recorder::default();
+            let changes = json!({ "distro": { "name": "debian" }, "kernel": { "source": source } });
+            install(Chroot { runner: &runner }, &resolved(&changes), &startup).unwrap();
+            let lines = runner.lines().concat();
+            let is_off = lines.contains("grub2/update_nvram boolean false");
+            assert_eq!(is_off, is_t2, "{source}: {lines}");
         }
     }
 

@@ -18,7 +18,9 @@ use crate::{
     catalog::{CATALOG_VERSION, FIXED_AFTER_INSTALL, RISKY_TO_CHANGE, is_below},
     config::{
         Config,
+        hardware::{Network, NetworkManager},
         security::{Account, AmnesicHome, SESSION_USER},
+        storage::DualBoot,
         system::SnapshotTool,
     },
     detect::Hardware,
@@ -39,7 +41,8 @@ const ALSO_FIXED: [&str; 5] = [
 ];
 
 /// The options that each step reads besides its own section. It runs again when one changes.
-const READS: [(&str, &[&str]); 11] = [
+const READS: [(&str, &[&str]); 12] = [
+    ("configure.apple", &["kernel"]),
     ("configure.audio", &[NEW_USERS]),
     ("configure.graphics", &["kernel"]),
     (
@@ -72,6 +75,7 @@ const READS: [(&str, &[&str]); 11] = [
     (
         "boot.install",
         &[
+            "apple.fn_keys",
             "kernel",
             "hardware.microcode",
             "locale.console_keymap",
@@ -102,6 +106,38 @@ pub(crate) const THEMED_APPS: [&str; 7] = [
     "neovim",
     "slick-greeter",
 ];
+
+/// Returns what Asahi's installer leaves on a Mac with Apple's own processor, as if `config` had
+/// only asked for that. Setting up the rest is then a change like any other. `None` when the config
+/// doesn't name a distro.
+#[must_use]
+pub fn installed_by_asahi(config: &Config, hardware: &Hardware) -> Option<Applied> {
+    let config = resolve(config, Some(hardware))?.config;
+    let config = Config {
+        distro: config.distro,
+        init: config.init,
+        disk: config.disk,
+        dual_boot: config.dual_boot.map(|dual_boot| DualBoot {
+            clock: None,
+            ..dual_boot
+        }),
+        boot: config.boot,
+        network: Some(Network {
+            manager: Some(NetworkManager::Networkmanager),
+            ..Network::default()
+        }),
+        ..Config::default()
+    };
+    let resolved = resolve(&config, Some(hardware))?;
+    let steps = steps::steps(&resolved, false);
+    let plan_id = plan_id(&resolved.config, &[], &steps);
+    Some(Applied {
+        plan_id,
+        config: resolved.config,
+        password_digests: BTreeMap::new(),
+        steps,
+    })
+}
 
 /// What was applied to a system last. Changes start from it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -826,6 +862,11 @@ fn with_fixed(installed: &Config, config: &Config) -> Config {
 fn to_json(config: &Config) -> Value {
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     serde_json::to_value(config).expect("a config converts to JSON")
+}
+
+/// Returns every option that a config sets, with its value. Lists count as 1 value.
+pub(crate) fn options(config: &Config) -> BTreeMap<String, Value> {
+    leaves(config)
 }
 
 /// Returns every value in a config by its path. Lists count as 1 value, and password hashes are left

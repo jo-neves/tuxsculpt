@@ -20,6 +20,7 @@ use crate::{
     detect::{Disk, Gpu, Hardware},
     diagnostic::Diagnostic,
     plan::{Plan, is_fixed, plan},
+    validate::is_set_by_asahi,
 };
 
 /// Where the config is saved when no other file was opened. Relative paths in a new config are
@@ -95,12 +96,20 @@ impl Draft {
 
     /// Returns the pages to ask about.
     pub(super) fn pages(&self) -> Vec<&'static Page> {
-        form::pages(self.is_change())
+        form::pages(self.is_change(), self.hardware.as_ref())
     }
 
-    /// Returns whether a question can't be answered, because only a new install could change it.
+    /// Returns whether a question can't be answered, because only a new install could change it, or
+    /// because Asahi's installer decides it.
     pub(super) fn is_read_only(&self, field: &Field) -> bool {
-        self.is_change() && is_fixed(&form::help_path(field.path))
+        let path = form::help_path(field.path);
+        let has_asahi = self
+            .hardware
+            .as_ref()
+            .is_some_and(Hardware::is_apple_silicon);
+        // What a config already has there is a mistake, and has to be removable.
+        let is_asahi_s = has_asahi && is_set_by_asahi(&path) && self.value(field.path).is_none();
+        is_asahi_s || (self.is_change() && is_fixed(&path))
     }
 
     /// Returns whether an answer is the one that the installed system already has.
@@ -401,6 +410,38 @@ mod tests {
 
     fn draft(document: Value) -> Draft {
         Draft::new(document, None, Date::constant(2026, 12, 21))
+    }
+
+    #[test]
+    fn what_asahi_decides_can_only_be_removed() {
+        let disk = "Disk Size: 500 GB (500000000000 Bytes)";
+        let mac = crate::detect::macos::apple_silicon("Apple M2", "1", disk, "/dev/nvme0n1");
+        let today = Date::constant(2026, 12, 21);
+        let mut draft = Draft::new(json!({}), mac, today);
+        let is_fixed = |draft: &Draft, path| {
+            let mut fields = draft.pages().into_iter().flat_map(|page| page.fields);
+            draft.is_read_only(fields.find(|field| field.path == path).unwrap())
+        };
+        for path in [
+            "graphics.policy",
+            "graphics.video_acceleration",
+            "boot.loader",
+            "kernel.variant",
+        ] {
+            assert!(is_fixed(&draft, path), "{path}");
+        }
+        for path in [
+            "apple.fn_keys",
+            "desktop.environments",
+            "distro.name",
+            "disk.target",
+        ] {
+            assert!(!is_fixed(&draft, path), "{path}");
+        }
+        draft.set("boot.loader", Some(json!("limine")));
+        assert!(!is_fixed(&draft, "boot.loader"));
+        let pc = Draft::new(json!({}), None, today);
+        assert!(!is_fixed(&pc, "graphics.policy"));
     }
 
     #[test]

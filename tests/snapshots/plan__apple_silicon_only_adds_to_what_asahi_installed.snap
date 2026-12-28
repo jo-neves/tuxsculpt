@@ -1,0 +1,17 @@
+---
+source: tests/plan.rs
+expression: steps(&plan)
+---
+  preflight.check: Check the computer
+  system.packages: Install 1 package [sudo]
+  configure.locale: Set the language, time zone, and keyboard
+  configure.apple: Set up Apple hardware
+  users.me: Create the user me
+  packages.native: Install 7 packages [firefox pipewire wireplumber pipewire-pulseaudio mesa-dri-drivers mesa-vulkan-drivers asahi-audio]
+  configure.graphics: Set up graphics
+  configure.audio: Set up sound
+  desktop.packages: Install 12 packages [sddm plasma-desktop plasma-workspace konsole sddm-breeze libglvnd-gles dolphin plasma-discover plasma-nm plasma-pa kscreen bluedevil]
+  configure.desktop: Set up the desktop
+  services.enable: Turn on 1 service: sddm
+  settings.remove: Remove settings that nothing uses anymore
+  state.write: Record what was changed

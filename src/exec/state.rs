@@ -89,6 +89,22 @@ impl State {
         }
     }
 
+    /// Describes a system that Asahi's installer set up. Its `software` isn't known yet.
+    pub(super) fn from_asahi(applied: Applied) -> Self {
+        Self {
+            format: FORMAT,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            catalog_version: CATALOG_VERSION,
+            installed: Timestamp::now(),
+            changed: None,
+            applied,
+            files: Files::new(),
+            software: Software::default(),
+            changes: Vec::new(),
+            last_change: 0,
+        }
+    }
+
     /// Reads the state of the system in `root`. Returns `None` when `tuxsculpt` didn't set it up.
     pub(super) fn read(root: &Path) -> Result<Option<Self>, Diagnostic> {
         #[derive(Deserialize)]

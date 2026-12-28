@@ -193,6 +193,13 @@ impl Job {
             let problem = Diagnostic::general("invalid_config", message);
             Stop::new(Reason::InvalidConfig, vec![problem])
         })?;
+        if resolved.is_apple_silicon() {
+            let message = "On Macs with Apple's own processor, only Asahi's installer can install Linux, and it runs in macOS.";
+            let problem = Diagnostic::general("needs_asahi", message.to_owned());
+            return Err(Stop::not_ready(problem.fix(
+                "In macOS, run \"tuxsculpt apple-silicon-prepare\" with this config.",
+            )));
+        }
         let journal = Journal::new(&plan.plan_id, date, config, hardware);
         Ok(Self {
             plan,
@@ -643,6 +650,23 @@ mod tests {
             install_tools: false,
             format: Format::Text,
         }
+    }
+
+    #[test]
+    fn apple_silicon_is_left_to_asahi() {
+        let changes = json!({ "distro": { "name": "fedora" } });
+        let stop = Job::new(
+            &testing::config(&changes),
+            Some(testing::apple_silicon()),
+            testing::TODAY,
+        );
+        let Err(stop) = stop else {
+            panic!("it was planned");
+        };
+        assert_eq!(
+            (stop.reason, stop.problems[0].code),
+            (Reason::NotReady, "needs_asahi")
+        );
     }
 
     #[test]

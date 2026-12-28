@@ -100,6 +100,7 @@ install.fedora = []
 unsupported.alpine = "CUDA needs glibc, and Alpine uses musl."
 
 ["graphics.compute.rocm"]
+not_on_apple_silicon = true
 details = "Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL. Add \"opencl\" to use Mesa's instead."
 install.arch = ["rocm-hip-runtime"]
 install.debian = ["libamdhip64-5", "rocm-opencl-icd"]
@@ -109,6 +110,7 @@ install."ubuntu@24.04" = ["libamdhip64-5"]
 install.fedora = ["rocm-hip", "rocm-opencl"]
 
 ["graphics.compute.oneapi"]
+not_on_apple_silicon = true
 install.arch = ["intel-oneapi-toolkit"]
 install.ubuntu = ["intel-opencl-icd", "libze-intel-gpu1", "libze1"]
 install.fedora = ["intel-compute-runtime", "oneapi-level-zero"]
@@ -380,6 +382,7 @@ install.any = ["usbguard"]
 services.any = ["usbguard"]
 
 ["gaming.launchers.steam"]
+not_on_apple_silicon = true
 details = "Also needs 32-bit graphics libraries, which are added for you."
 install.arch = ["repo:multilib/steam"]
 install.debian = ["repo:debian-contrib/steam-installer"]
@@ -388,6 +391,7 @@ install.fedora = ["repo:rpmfusion/steam"]
 install.alpine = ["flatpak:com.valvesoftware.Steam"]
 
 ["gaming.launchers.lutris"]
+not_on_apple_silicon = true
 install.any = ["lutris"]
 install.debian = ["repo:debian-contrib/lutris"]
 install.alpine = ["flatpak:net.lutris.Lutris"]
@@ -397,9 +401,11 @@ details = "Plays games from Epic, GOG and Amazon."
 install.any = ["flatpak:com.heroicgameslauncher.hgl"]
 
 ["gaming.wine"]
+not_on_apple_silicon = true
 install.any = ["wine"]
 
 ["gaming.proton_ge"]
+not_on_apple_silicon = true
 install.any = ["release:https://github.com/GloriousEggroll/proton-ge-custom"]
 # Steam is a Flatpak there, which can't see the rest of the system.
 install.alpine = ["flatpak:com.valvesoftware.Steam.CompatibilityTool.Proton-GE"]
@@ -437,6 +443,7 @@ install.fedora = ["nix", "nix-daemon", "nix-legacy"]
 services.any = ["nix-daemon"]
 
 ["privacy.tor.tor-available"]
+not_on_apple_silicon = true
 pick_if = "You want to use Tor sometimes."
 install.arch = ["tor", "torbrowser-launcher"]
 install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher"]
@@ -446,6 +453,7 @@ install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher"]
 services.any = ["tor"]
 
 ["privacy.tor.tor-apps"]
+not_on_apple_silicon = true
 pick_if = "You want certain apps to always use Tor."
 install.arch = ["tor", "torbrowser-launcher", "torsocks"]
 install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher", "torsocks"]
@@ -455,6 +463,7 @@ install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher", "torsocks
 services.any = ["tor"]
 
 ["privacy.tor.tor-system"]
+not_on_apple_silicon = true
 details = "Apps that need UDP stop working, including games and many video calls, and updates are slower. This isn't the same as Tails, which leaves no trace on the computer. If your safety depends on anonymity, use Tails."
 pick_if = "You need every connection to go through Tor and accept that some apps won't work."
 install.arch = ["tor", "torbrowser-launcher", "torsocks", "nftables"]
@@ -481,3 +490,72 @@ install.arch = ["aur:snowflake-pt-client"]
 ["privacy.amnesic.swap.random-key"]
 pick_if = "You want swap, and nobody to read it after the computer turns off."
 install.any = ["cryptsetup"]
+
+# --- Apple ---
+["apple.broadcom_wifi"]
+details = "Broadcom's own driver, for the Wi-Fi of Intel Macs from before 2016. It isn't open source, and gets no more updates."
+pick_if = "Wi-Fi doesn't work without it."
+install.arch = ["broadcom-wl-dkms"]
+install.debian = ["repo:debian-non-free/broadcom-sta-dkms"]
+install.ubuntu = ["broadcom-sta-dkms"]
+install.fedora = ["repo:rpmfusion/akmod-wl", "repo:rpmfusion/broadcom-wl"]
+unsupported.alpine = "Alpine doesn't package Broadcom's Wi-Fi driver."
+builds_modules = ["arch", "debian", "ubuntu", "fedora"]
+
+# Chosen from the detected hardware, not from a config value.
+["apple.firmware"]
+summary = "Firmware for the Wi-Fi of Macs, which isn't part of every distro's standard firmware."
+install.arch = []
+install.debian = ["repo:debian-non-free-firmware/firmware-brcm80211"]
+install.ubuntu = []
+install.fedora = ["brcmfmac-firmware"]
+install.alpine = []
+
+["apple.fan_control"]
+details = "Speeds the fans up earlier than the Mac does on its own."
+install.arch = ["aur:mbpfan"]
+install.debian = ["mbpfan"]
+install.ubuntu = ["mbpfan"]
+services.any = ["mbpfan"]
+
+# Chosen instead of the one above for a Mac with a T2 chip.
+["apple.t2.fan_control"]
+summary = "Fan control for Macs with a T2 chip."
+install.arch = ["repo:arch-mact2/t2fanrd"]
+install.debian = ["repo:t2linux/t2fanrd"]
+install.ubuntu = ["repo:t2linux/t2fanrd"]
+install.fedora = ["repo:t2linux/t2fanrd"]
+services.any = ["t2fanrd"]
+
+# On Asahi's system, these come from its own repo.
+["apple.silicon.graphics"]
+summary = "Graphics drivers for Macs with Apple's own processor."
+install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
+
+["apple.silicon.sound"]
+summary = "Sound for the speakers of Macs with Apple's own processor, without damaging them."
+install.fedora = ["asahi-audio"]
+
+# Chosen with a sound server.
+["apple.t2.sound"]
+summary = "Sound settings for the speakers and microphones of Macs with a T2 chip."
+install.arch = ["repo:arch-mact2/apple-t2-audio-config"]
+install.debian = ["repo:t2linux/apple-t2-audio-config"]
+install.ubuntu = ["repo:t2linux/apple-t2-audio-config"]
+install.fedora = ["repo:t2linux/t2linux-audio"]
+
+["apple.facetime_camera"]
+details = "Compiles a driver from the AUR, and downloads the camera's firmware from Apple."
+install.arch = ["aur:facetimehd-dkms", "aur:facetimehd-firmware"]
+builds_modules = ["arch"]
+
+["apple.wifi_firmware"]
+details = "Copies it from macOS the first time Linux starts. Apple doesn't allow anyone else to distribute it."
+install.arch = ["repo:arch-mact2/apple-bcm-firmware-fetcher"]
+# The script calls sudo, also when it already runs as root.
+install.debian = ["repo:t2linux/apple-firmware-script", "sudo"]
+install.ubuntu = ["repo:t2linux/apple-firmware-script", "sudo"]
+install.fedora = ["repo:t2linux/t2linux-scripts", "sudo"]
+# tuxsculpt writes this one, because only Fedora's package has a service.
+services.any = ["tuxsculpt-apple-firmware"]
+services.fedora = ["get-apple-firmware"]

@@ -119,7 +119,22 @@ fn recognizes_virtual_machines() {
 fn recognizes_the_apple_t2_chip() {
     let dir = TempDir::new().unwrap();
     pci_device(dir.path(), "0000:02:00.1", "0x088000", "0x106b", "0x1801");
-    assert!(read(dir.path(), NO_DISKS).unwrap().apple_t2);
+    let hardware = read(dir.path(), NO_DISKS).unwrap();
+    assert!(hardware.apple_t2 && !hardware.broadcom_wifi && !hardware.facetime_camera);
+}
+
+#[test]
+fn recognizes_what_older_macs_have_no_driver_for() {
+    let has = |device: &str| {
+        let dir = TempDir::new().unwrap();
+        pci_device(dir.path(), "0000:03:00.0", "0x028000", "0x14e4", device);
+        let hardware = read(dir.path(), NO_DISKS).unwrap();
+        (hardware.broadcom_wifi, hardware.facetime_camera)
+    };
+    assert_eq!(has("0x43a0"), (true, false));
+    assert_eq!(has("0x1570"), (false, true));
+    // Linux's own driver works with this one.
+    assert_eq!(has("0x43ba"), (false, false));
 }
 
 #[test]

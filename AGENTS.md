@@ -2,12 +2,12 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
-- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, or `tuxsculpt` without a command, which opens one of them in a terminal.
+- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, or `tuxsculpt` without a command, which opens one of them in a terminal. `tuxsculpt apple-silicon-prepare` starts Asahi's installer, which asks questions too.
 - **Only `apply` needs root access**, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, `rescue`, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
@@ -134,6 +134,35 @@ For a disk image, set `disk.target` to `image`. The result has its path in `imag
 **Secure Boot:** when it's on, the config can only have what the distro signed: Debian, Ubuntu or Fedora with GRUB and the distro's own kernel. Otherwise the problem is `not_signed`, with the option at `path`, or `secure_boot_on`. Setting `boot.secure_boot` to `none` installs it anyway, but the system only starts after someone turns Secure Boot off. **Ask the user first.**
 
 **Without anyone there:** a computer that starts the toolbox over the network installs the config in its boot options, `tuxsculpt.config=<https URL>` and `tuxsculpt.config_sha256=<hash>`. `tuxsculpt.i_understand_data_risk` and `tuxsculpt.allow_scripts` are the flags with the same names. It runs `tuxsculpt apply --from-boot-options`, which is only for this and refuses those flags. The code `missing_boot_option` means that one is missing.
+
+## Macs
+
+**Intel:** the same as other computers. `detect` reports `apple_t2`, `broadcom_wifi` and `facetime_camera`, and the plan adds the drivers that the config's repos allow.
+
+**Apple's own processor:** `apply` can't install there. Only Asahi's installer can, and it runs in macOS and needs a person:
+
+```sh
+tuxsculpt apple-silicon-prepare -c my.json --linux-program tuxsculpt-linux-aarch64 --json
+```
+
+- **Without `--yes`, nothing starts.** It checks the config, and exits with 5 and what the user has to agree to. **Ask the user before you add `--yes` or `--allow-experimental-mac`.**
+- **Let the user run it with `--yes`,** in a terminal, because the installer asks for a password and turns the Mac off.
+- `then_run` in the result is the command that finishes the setup on the new system, as root. `needs` lists what it needs, as in a plan. After that, the system can be changed like any other.
+- To plan for such a Mac, add its `--hardware`. `mode` is `manage`, because the plan only adds to what Asahi installed.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `macos_needs_shrinking` | 2 | There isn't enough room next to macOS. `fix` has the command to run in macOS. |
+| `no_t2_support` | 2 | The distro has no kernel for Macs with a T2 chip. |
+| `needs_fedora` | 2 | Macs with Apple's own processor only run Fedora. |
+| `unsupported_computer` | 2 | Linux doesn't run on this processor yet. |
+| `experimental_mac` | 2 | The user has to agree to `apple.experimental`. As a warning, they did. |
+| `set_by_asahi` | 2 | Asahi's installer decides the option at `path`. Remove it. |
+| `local_file` | 2 | The option at `path` names a file that the new system won't have. |
+| `wrong_program` | 2 | `--linux-program` isn't a program for Linux on ARM. |
+| `needs_asahi` | 3 | Run `apple-silicon-prepare` in macOS instead of `apply`. |
+| `wrong_mac` | 3 | This Mac has an Intel processor. |
+| `download_failed`, `asahi_changed`, `asahi_failed` | 4 | Asahi's installer couldn't be downloaded, isn't the one that `tuxsculpt` knows, or stopped. |
 
 ## Repairing a system that doesn't start
 

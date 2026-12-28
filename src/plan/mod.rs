@@ -8,6 +8,8 @@ mod packages;
 mod review;
 mod steps;
 
+use std::collections::BTreeMap;
+
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,11 +21,11 @@ use crate::{
 };
 
 pub use self::action::{Action, Manager, PartitionChange, PasswordSource, Phase, PlannedPartition};
-pub use self::change::{Applied, Change, Recorded, change, restore, undo};
+pub use self::change::{Applied, Change, Recorded, change, installed_by_asahi, restore, undo};
 pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };
-pub(crate) use change::{changed_options, is_fixed};
+pub(crate) use change::{changed_options, is_fixed, options};
 #[cfg(target_os = "linux")]
 pub(crate) use change::{takes_snapshots, uses_timeshift};
 
@@ -76,7 +78,8 @@ pub struct Step {
     pub action: Action,
 }
 
-/// Plans an install. Hardware only counts when the config's target disk is in it.
+/// Plans an install. Hardware only counts when the config's target disk is in it. For a Mac with
+/// Apple's own processor, it's what follows after Asahi's installer.
 ///
 /// # Errors
 ///
@@ -92,6 +95,13 @@ pub fn plan(
     let (false, Some(resolved)) = (found.iter().any(Diagnostic::is_error), resolved) else {
         return Err(found);
     };
+    if let Some(hardware) = hardware.filter(|_| resolved.is_apple_silicon())
+        && let Some(installed) = installed_by_asahi(config, hardware)
+    {
+        let edited = BTreeMap::new();
+        return change(&installed, config, Some(hardware), &edited, today)
+            .map(|change| change.plan);
+    }
     let disks = review::affected_disks(&resolved);
     let erases_data = review::erases_data(&resolved, &disks);
     let steps = steps::steps(&resolved, erases_data);

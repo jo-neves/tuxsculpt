@@ -12,7 +12,7 @@ use super::text::{AbsolutePath, DevicePath, DiskTarget, SecretRef, Size};
 
 /// Where and how to install. The layout can't be changed after install.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Disk {
     /// The disk to install to, or `image` to build a disk image.
@@ -376,7 +376,7 @@ pub enum HomeEncryption {
 
 /// Installing next to another system.
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DualBoot {
     /// The system to keep.

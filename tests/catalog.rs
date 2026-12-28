@@ -17,6 +17,7 @@ fn target(distro: DistroName) -> Target {
         nvidia_branch: "580".to_owned(),
         firmware: Firmware::Uefi,
         x86_level: None,
+        is_apple_silicon: false,
     }
 }
 
@@ -132,7 +133,10 @@ fn repo_sources_are_complete_and_their_keys_pinned() {
                 if distro.uses_apt() {
                     let suite = source.suite.as_deref().unwrap_or_default();
                     assert!(!suite.is_empty() && !suite.contains('{'), "{id}: {suite}");
-                    assert!(!source.components.is_empty(), "{id}");
+                    assert!(!source.url.contains('{'), "{id}: {}", source.url);
+                    // Only a repo without suites, whose path ends with "/", has no components.
+                    let is_flat = suite.ends_with('/');
+                    assert_eq!(source.components.is_empty(), is_flat, "{id}");
                 } else {
                     assert!(
                         source.suite.is_none() && source.components.is_empty(),

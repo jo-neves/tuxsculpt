@@ -140,6 +140,15 @@ pub(super) fn windows_computer(firmware: Firmware) -> Hardware {
     .unwrap()
 }
 
+/// Returns a Mac with Apple's own processor, on the disk that the configs of these tests use.
+pub(super) fn apple_silicon() -> Hardware {
+    let mut hardware = windows_computer(Firmware::Uefi);
+    hardware.product = Some("Apple MacBook Air (13-inch, M2, 2022)".to_owned());
+    hardware.cpu.architecture = "aarch64".to_owned();
+    hardware.disks[0].partitions[1].filesystem = Some("apfs".to_owned());
+    hardware
+}
+
 /// The size of the partition with Windows on [`windows_computer`].
 pub(super) const WINDOWS_BYTES: u64 = 190 << 30;
 
