@@ -21,6 +21,8 @@ use ratatui::crossterm::{
     execute,
 };
 
+#[cfg(target_os = "linux")]
+pub(crate) use self::system::{Outside, System};
 use self::{
     app::App,
     theme::{Depth, Theme},
@@ -28,7 +30,6 @@ use self::{
 pub(crate) use self::{
     app::End,
     draft::{DEFAULT_FILE, Draft},
-    system::{Outside, System},
 };
 
 /// Puts the terminal back when dropped, so it's put back after a crash too. Ratatui's own panic

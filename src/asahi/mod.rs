@@ -18,6 +18,7 @@ use crate::{
     config::{Config, text::DiskTarget},
     detect::{Hardware, macos},
     diagnostic::Diagnostic,
+    release::Release,
 };
 
 /// The only internal disk of these Macs, as Linux names it.
@@ -48,7 +49,7 @@ pub(crate) struct Handover {
     /// The config, as JSON.
     pub(crate) config: String,
     /// `tuxsculpt` for Linux on this Mac.
-    pub(crate) program: Option<Vec<u8>>,
+    pub(crate) program: Vec<u8>,
 }
 
 /// Returns this Mac's hardware as Linux would see it.
@@ -92,20 +93,32 @@ pub(crate) fn for_this_mac(mut config: Config) -> Result<Config, Diagnostic> {
     Ok(config)
 }
 
-/// Reads the program to put on the new system, and checks that it can run there.
+/// Reads the program to put on the new system.
 pub(crate) fn read_program(path: &Path) -> Result<Vec<u8>, Diagnostic> {
-    /// ELF's number for 64-bit ARM.
-    const ARM: [u8; 2] = [183, 0];
+    let name = path.display().to_string();
     let bytes = fs::read(path).map_err(|error| {
-        let message = format!("Couldn't read {}: {error}.", path.display());
+        let message = format!("Couldn't read {name}: {error}.");
         Diagnostic::general("wrong_program", message)
     })?;
+    check_program(bytes, &name)
+}
+
+/// Downloads the program to put on the new system.
+pub(crate) fn download_program() -> Result<Vec<u8>, Diagnostic> {
+    let bytes = Release::this_one("--linux-program").linux_arm_program()?;
+    check_program(bytes, "The downloaded tuxsculpt")
+}
+
+/// Returns a program if it can run on the new system. `name` is what to call it.
+fn check_program(bytes: Vec<u8>, name: &str) -> Result<Vec<u8>, Diagnostic> {
+    /// ELF's number for 64-bit ARM.
+    const ARM: [u8; 2] = [183, 0];
     if bytes.starts_with(b"\x7fELF") && bytes.get(18..20) == Some(&ARM[..]) {
         return Ok(bytes);
     }
-    let message = format!("{} isn't a program for Linux on ARM.", path.display());
+    let message = format!("{name} isn't a program for Linux on ARM.");
     Err(Diagnostic::general("wrong_program", message)
-        .fix("Use the \"aarch64\" version of tuxsculpt for Linux."))
+        .fix("Use \"--linux-program\" with the \"aarch64\" version of tuxsculpt for Linux."))
 }
 
 /// Downloads Asahi's installer and runs it in this terminal, where it asks its own questions.
@@ -140,8 +153,10 @@ pub(crate) fn install(handover: Handover) -> Result<(), Diagnostic> {
         .fix("Try again.")
     })?;
 
-    let mut files = vec![(CONFIG_FILE, handover.config.into_bytes())];
-    files.extend(handover.program.map(|program| (PROGRAM_FILE, program)));
+    let files = vec![
+        (CONFIG_FILE, handover.config.into_bytes()),
+        (PROGRAM_FILE, handover.program),
+    ];
     let server = Server::start(files).map_err(|error| {
         let message = format!("Couldn't offer the config to Asahi's installer: {error}.");
         Diagnostic::general("folder_not_usable", message)

@@ -1,0 +1,70 @@
+name: Build the packages for PyPI
+
+# A part of release.yml.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: What dist is going to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: Wheel (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Without a C library, 1 program works on every Linux.
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            options: --compatibility manylinux2014 musllinux_1_2
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            options: --compatibility manylinux2014 musllinux_1_2
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Install Rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - name: Install a C compiler for musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          OPTIONS: ${{ matrix.options }}
+        # OPTIONS is several words.
+        run: |
+          # shellcheck disable=SC2086
+          uvx maturin@1.17.2 build --release --target "$TARGET" --out wheels $OPTIONS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.target }}
+          path: wheels/*.whl
+          if-no-files-found: error

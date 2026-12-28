@@ -228,22 +228,16 @@ pub(crate) fn build(options: &[&str]) -> Result<String, String> {
     let results = results(variant);
     fs::create_dir_all(&results).map_err(|error| format!("Couldn't create a folder: {error}."))?;
     step("Building the toolbox");
-    let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../iso");
-    let volume = |from: &Path, to: &str| {
-        let from = from.canonicalize();
-        from.map(|from| format!("--volume={}:{to}", from.display()))
-            .map_err(|error| format!("Couldn't find a file: {error}."))
-    };
     // It mounts filesystems, so it needs more rights than other containers. With Podman, they end at
     // the rights of whoever runs this. With Docker, they would be root's.
     let status = Command::new("podman")
         .args(["run", "--rm", "--privileged"])
         .args(["--security-opt", "label=disable"])
-        .arg(volume(&recipe, "/recipe:ro")?)
+        .arg(volume(&recipe(), "/recipe:ro")?)
         .arg(volume(&program, "/tuxsculpt:ro")?)
         .arg(volume(&results, "/out")?)
         // Each keeps its own, because live-build would mix up their packages.
-        .arg(format!("--volume=tuxsculpt-{}:/work", variant.folder()))
+        .arg(format!("--volume={}:/work", work(variant)))
         .arg(format!("--env=VARIANT={}", variant.name()))
         .args([IMAGE, "sh", "/recipe/build.sh"])
         .status()
@@ -252,6 +246,55 @@ pub(crate) fn build(options: &[&str]) -> Result<String, String> {
         return Err("Building the toolbox failed.".to_owned());
     }
     Ok(format!("The toolbox is in {}.", results.display()))
+}
+
+fn recipe() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../iso")
+}
+
+/// Returns the name of the volume that keeps a variant's downloads and packages.
+fn work(variant: Variant) -> String {
+    format!("tuxsculpt-{}", variant.folder())
+}
+
+/// Returns the option that shows a file or folder to a container.
+fn volume(from: &Path, to: &str) -> Result<String, String> {
+    let from = from.canonicalize();
+    from.map(|from| format!("--volume={}:{to}", from.display()))
+        .map_err(|error| format!("Couldn't find a file: {error}."))
+}
+
+/// Downloads the source code of everything in the last build. Publishing the toolbox needs it. With
+/// `only_check`, it only checks that all of it can still be downloaded.
+pub(crate) fn sources(options: &[&str], only_check: bool) -> Result<String, String> {
+    let (_, variant) = build_options(options)?;
+    let folder = results(variant).join("sources");
+    fs::create_dir_all(&folder).map_err(|error| format!("Couldn't create a folder: {error}."))?;
+    step(if only_check {
+        "Checking the source code"
+    } else {
+        "Downloading the source code"
+    });
+    let status = Command::new("podman")
+        .args(["run", "--rm", "--security-opt", "label=disable"])
+        .arg(volume(&recipe(), "/recipe:ro")?)
+        .arg(volume(&folder, "/out")?)
+        .arg(format!("--volume={}:/work:ro", work(variant)))
+        .args(only_check.then_some("--env=LIST_ONLY=yes"))
+        .args([IMAGE, "bash", "/recipe/sources.sh"])
+        .status()
+        .map_err(|error| format!("Couldn't start Podman: {error}."))?;
+    if !status.success() {
+        return Err(if only_check {
+            "Some source code can't be downloaded. The reason is above.".to_owned()
+        } else {
+            "Downloading the source code failed.".to_owned()
+        });
+    }
+    if only_check {
+        return Ok("All source code can be downloaded.".to_owned());
+    }
+    Ok(format!("The source code is in {}.", folder.display()))
 }
 
 /// Tries the last build in every way, or only in the ones in `names`. "t2" tries the other build, so

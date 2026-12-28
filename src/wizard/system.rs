@@ -24,6 +24,7 @@ pub(crate) struct System {
 }
 
 /// Something that changed outside `tuxsculpt`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outside {
     PackagesAdded,

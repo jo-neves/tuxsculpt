@@ -1,13 +1,22 @@
 //! Development tasks. Run them with `cargo xtask <task>`.
 
+#[cfg(unix)]
 mod desktops;
+#[cfg(unix)]
 mod distros;
 mod drift;
+#[cfg(unix)]
 mod dual_boot;
+#[cfg(unix)]
 mod e2e;
+#[cfg(unix)]
 mod manage;
+#[cfg(unix)]
 mod privacy;
+mod release;
+#[cfg(unix)]
 mod toolbox;
+#[cfg(unix)]
 mod vm;
 
 use std::{path::Path, process::ExitCode};
@@ -29,7 +38,13 @@ const USAGE: &str = "Usage:
   cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
   cargo xtask privacy --check [name...] Only check what the last run installed
   cargo xtask toolbox [--release] [--t2]  Build the toolbox and the live ISO, with Podman. --t2 is for Macs with a T2 chip
+  cargo xtask toolbox sources [--t2]    Download the source code of everything in the last build
+  cargo xtask toolbox sources --check [--t2]  Only check that it can still be downloaded
   cargo xtask toolbox test [name...]    Try the last build without --release: install, start, rescue, direct, network, t2
+  cargo xtask release key <file>        Make the key that signs releases, once. Its secret half goes to <file>
+  cargo xtask release check <tag>       Check that a version is ready to release
+  cargo xtask release npm <archives> <folder>    Write the npm packages, from what dist built
+  cargo xtask release sign [--throwaway] <folder>  Sign a list of the files' hashes
   cargo xtask drift [name...] Check that what the catalog installs still exists, with Docker or Podman
   cargo xtask drift --list    List the names, as JSON";
 
@@ -39,6 +54,31 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["schema"] => write_schema(Path::new(SCHEMA_PATH)),
         ["schema", "--check"] => check_schema(Path::new(SCHEMA_PATH)),
+        ["release", "key", secret] => release::key(Path::new(secret)),
+        ["release", "check", tag] => release::check(tag),
+        ["release", "npm", archives, to] => release::npm(Path::new(archives), Path::new(to)),
+        ["release", "sign", "--throwaway", folder] => release::sign(Path::new(folder), true),
+        ["release", "sign", folder] => release::sign(Path::new(folder), false),
+        ["drift", "--list"] => Ok(drift::list()),
+        ["drift", names @ ..] => drift::run(names),
+        args => machine_task(args),
+    };
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs a task that uses virtual machines or builds the toolbox.
+#[cfg(unix)]
+fn machine_task(args: &[&str]) -> Result<String, String> {
+    match args {
         ["e2e", "--check"] => e2e::check(),
         ["e2e", iso] => e2e::run(Path::new(iso)),
         ["desktops", "--check", names @ ..] => desktops::check(names),
@@ -53,21 +93,19 @@ fn main() -> ExitCode {
         ["privacy", "--check", names @ ..] => privacy::check(names),
         ["privacy", iso, names @ ..] => privacy::run(Path::new(iso), names),
         ["toolbox", "test", names @ ..] => toolbox::test(names),
+        ["toolbox", "sources", "--check", options @ ..] => toolbox::sources(options, true),
+        ["toolbox", "sources", options @ ..] => toolbox::sources(options, false),
         ["toolbox", options @ ..] => toolbox::build(options),
-        ["drift", "--list"] => Ok(drift::list()),
-        ["drift", names @ ..] => drift::run(names),
         _ => Err(USAGE.to_owned()),
-    };
-    match result {
-        Ok(message) => {
-            println!("{message}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
     }
+}
+
+/// These tasks talk to QEMU over Unix sockets, which Rust doesn't have on Windows.
+#[cfg(not(unix))]
+fn machine_task(_args: &[&str]) -> Result<String, String> {
+    Err(format!(
+        "{USAGE}\n\nThe tasks for virtual machines and the toolbox only work on Linux."
+    ))
 }
 
 /// Writes the generated schema to `path`.

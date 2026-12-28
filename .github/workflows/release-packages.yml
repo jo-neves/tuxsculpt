@@ -1,0 +1,131 @@
+name: Package and try the release
+
+# A part of release.yml. Makes the npm packages and the signed list of hashes, and installs the
+# packages on every system before anything is published.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: What dist is going to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    name: Make the npm packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-build-local-*
+          path: archives
+          merge-multiple: true
+      - run: |
+          # Otherwise only the exit code of "tee" counts.
+          set -o pipefail
+          cargo xtask release npm archives folders | tee folders.txt
+          mkdir packages
+          while read -r folder; do
+            npm pack "./$folder" --pack-destination packages
+          done < folders.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: packages/*.tgz
+          if-no-files-found: error
+
+  sign:
+    name: Sign the list of hashes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The secret key belongs to it. Pull requests can't use it, so they sign with a throwaway key.
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-{build-local,toolbox}*
+          path: files
+          merge-multiple: true
+      - name: Keep only what people download
+        run: find files -type f \( -name '*.json' -o -name '*.sha256' \) -delete
+      - name: Try to sign
+        if: github.event_name != 'push'
+        run: cargo xtask release sign --throwaway files
+      # Without the key, because the build scripts of dependencies could read it.
+      - name: Build what signs
+        if: github.event_name == 'push'
+        run: cargo build --locked --package xtask
+      - name: Sign
+        if: github.event_name == 'push'
+        env:
+          TUXSCULPT_RELEASE_KEY: ${{ secrets.TUXSCULPT_RELEASE_KEY }}
+        run: target/debug/xtask release sign files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-checksums
+          path: files/checksums.txt*
+          if-no-files-found: error
+
+  try:
+    name: Try (${{ matrix.runner }})
+    needs: npm
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          path: wheels
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crate
+          path: crate
+      - name: npx tuxsculpt
+        run: .github/scripts/try-npm.sh packages
+      - name: uvx tuxsculpt
+        run: uvx --no-index --find-links wheels tuxsculpt --version
+      - name: cargo install tuxsculpt
+        run: |
+          rustup toolchain install
+          # Inside the repo, it would count as a part of its workspace.
+          folder=$(mktemp -d)
+          tar -xzf crate/*.crate -C "$folder"
+          # What's tested is that the crate has everything, so it doesn't have to be fast.
+          cargo install --debug --locked --root installed --path "$folder"/tuxsculpt-*/
+          installed/bin/tuxsculpt --version
+          installed/bin/tuxsculpt schema > schema.json
+          git diff --no-index --ignore-space-at-eol schema/tuxsculpt.schema.json schema.json

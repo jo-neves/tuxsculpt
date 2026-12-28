@@ -5,8 +5,7 @@
 # a T2 chip, which isn't signed for Secure Boot.
 set -eu
 
-RELEASE=trixie
-APK_VERSION=3.0.15
+. /recipe/versions
 APK_SHA256=77d2ce97f739b54eb82162b34c66275df37add1c02c2c6a51c0a130d8f198c41
 APK_URL="https://gitlab.alpinelinux.org/api/v4/projects/5/packages/generic/v$APK_VERSION/x86_64/apk.static"
 T2_REPO=https://adityagarg8.github.io/t2-ubuntu-repo
@@ -110,7 +109,8 @@ fi
 lb build
 
 # The same system starts from a USB stick, over the network, and in a folder of a running Linux.
-rm -f /out/*
+# "sources.sh" leaves a folder here, which belongs to the last build.
+rm -rf /out/*
 cp binary/live/filesystem.squashfs /out/toolbox.squashfs
 cp binary/live/vmlinuz-* /out/vmlinuz
 cp binary/live/initrd.img-* /out/initrd.img

@@ -1,0 +1,43 @@
+name: Check the release
+
+# A part of release.yml. Nothing is published when this fails.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: What dist is going to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # To see whether the tag is on master.
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - name: Check the tag
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::$GITHUB_REF_NAME isn't on master."
+            exit 1
+          fi
+          cargo xtask release check "$GITHUB_REF_NAME"
+      - name: Try to publish to crates.io
+        run: cargo publish --locked --package tuxsculpt --dry-run
+      # "cargo publish" doesn't keep the file.
+      - run: cargo package --locked --package tuxsculpt --no-verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crate
+          path: target/package/*.crate
+          if-no-files-found: error

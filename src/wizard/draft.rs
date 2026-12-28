@@ -73,6 +73,7 @@ impl Draft {
     }
 
     /// Starts from the config of an installed system, to change it.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn of_system(system: System, hardware: Option<Hardware>, today: Date) -> Self {
         // A config only holds text, numbers, lists and maps with text keys, which always convert.
         let document = serde_json::to_value(&system.config).expect("a config converts to JSON");

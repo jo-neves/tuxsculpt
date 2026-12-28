@@ -1,0 +1,71 @@
+name: Build the toolbox
+
+# A part of release.yml. A pull request builds it in iso.yml instead, when it has the label "e2e-iso".
+# The conditions are on the steps, because dist doesn't continue after a job that was skipped.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: What dist is going to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  toolbox:
+    name: Toolbox (${{ matrix.variant }})
+    strategy:
+      matrix:
+        include:
+          - variant: standard
+            folder: toolbox
+            options: ""
+          - variant: t2
+            folder: toolbox-t2
+            options: --t2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - name: Build
+        if: github.event_name == 'push'
+        env:
+          OPTIONS: ${{ matrix.options }}
+        # OPTIONS can be empty.
+        run: |
+          rustup toolchain install
+          # shellcheck disable=SC2086
+          cargo xtask toolbox --release $OPTIONS
+          # shellcheck disable=SC2086
+          cargo xtask toolbox sources $OPTIONS
+      - name: Name the files
+        if: github.event_name == 'push'
+        env:
+          FOLDER: ${{ matrix.folder }}
+        run: |
+          mkdir release
+          cd "target/$FOLDER"
+          mv packages.txt "$GITHUB_WORKSPACE/release/$FOLDER-packages.txt"
+          for part in sources/toolbox-source.tar.*; do
+            mv "$part" "$GITHUB_WORKSPACE/release/$FOLDER-source.tar.${part##*.}"
+          done
+          if [ "$FOLDER" = toolbox ]; then
+            mv tuxsculpt.iso toolbox.squashfs vmlinuz initrd.img "$GITHUB_WORKSPACE/release/"
+          else
+            mv tuxsculpt.iso "$GITHUB_WORKSPACE/release/tuxsculpt-t2.iso"
+          fi
+          ls -l "$GITHUB_WORKSPACE/release"
+      # dist adds everything in artifacts named "artifacts-*" to the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: artifacts-${{ matrix.folder }}
+          path: release/*
+          if-no-files-found: error
+          # They're compressed already.
+          compression-level: 0

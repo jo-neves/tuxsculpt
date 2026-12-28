@@ -64,9 +64,9 @@ pub(super) struct ApplyArgs {
     #[arg(long)]
     auto_install_tools: bool,
     /// Install without installing anything on this system first.
-    #[arg(long, value_enum, requires = "toolbox", conflicts_with_all = ["dry_run", "auto_install_tools"])]
+    #[arg(long, value_enum, conflicts_with_all = ["dry_run", "auto_install_tools"])]
     via: Option<Route>,
-    /// The toolbox to use, "toolbox.squashfs" of the same tuxsculpt version.
+    /// The toolbox to use, "toolbox.squashfs" of the same tuxsculpt version. Downloaded when left out.
     #[arg(long, value_name = "FILE", requires = "via")]
     toolbox: Option<PathBuf>,
     /// Read the config's address, and what you agree to, from the boot options. For installs that
@@ -260,8 +260,8 @@ mod linux {
             install_tools: args.auto_install_tools,
             format: args.log_format.into(),
         };
-        if let Some(toolbox) = &args.toolbox {
-            return in_toolbox(args, &request, toolbox, json, verbose);
+        if args.via.is_some() {
+            return in_toolbox(args, &request, json, verbose);
         }
         match exec::apply(&request) {
             Ok(outcome) => Reply::result(json, &outcome, text::outcome),
@@ -270,13 +270,7 @@ mod linux {
     }
 
     /// Installs inside the toolbox, which prints the results itself.
-    fn in_toolbox(
-        args: &ApplyArgs,
-        request: &Request,
-        toolbox: &Path,
-        json: bool,
-        verbose: bool,
-    ) -> Reply {
+    fn in_toolbox(args: &ApplyArgs, request: &Request, json: bool, verbose: bool) -> Reply {
         let mut options: Vec<OsString> = request.agreed.iter().map(OsString::from).collect();
         if request.resume {
             options.push("--resume".into());
@@ -299,7 +293,7 @@ mod linux {
             options.extend(["--secrets-file".into(), file.clone().into()]);
             files.push(file);
         }
-        match exec::toolbox::apply(request, toolbox, options, &files) {
+        match exec::toolbox::apply(request, args.toolbox.as_deref(), options, &files) {
             Ok(code) => Reply {
                 stdout: String::new(),
                 stderr: String::new(),

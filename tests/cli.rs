@@ -470,28 +470,28 @@ fn a_hardware_report_is_never_about_this_system() {
 }
 
 #[test]
-fn the_direct_route_needs_the_toolbox() {
-    for args in [
-        &["apply", "-c", "a.json", "--via", "direct", "--json"][..],
-        &["apply", "-c", "a.json", "--toolbox", "b.squashfs", "--json"],
-    ] {
-        let output = run(args);
-        assert_eq!(output.code, 2, "{args:?}");
-        assert_eq!(output.json()["problems"][0]["code"], "usage");
-    }
+fn a_toolbox_is_only_for_the_direct_route() {
+    let toolbox = ["--toolbox", "b.squashfs", "--json"];
+    let output = run(&[&["apply", "-c", "a.json"][..], &toolbox].concat());
+    assert_eq!(output.code, 2);
+    assert_eq!(output.json()["problems"][0]["code"], "usage");
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn the_direct_route_never_installs_when_asked_to_change_this_system() {
-    let route = ["--via", "direct", "--toolbox", "b.squashfs", "--json"];
     let change = ["apply", "-c", "a.json", "--mode", "manage"];
-    let output = run(&[&change[..], &route].concat());
-    assert_eq!(output.code, 2);
-    let problem = &output.json()["problems"][0];
-    assert_eq!(problem["code"], "usage");
-    let fix = problem["fix"].as_str().unwrap();
-    assert!(fix.contains("--mode install"), "{fix}");
+    for route in [
+        &["--via", "direct", "--json"][..],
+        &["--via", "direct", "--toolbox", "b.squashfs", "--json"],
+    ] {
+        let output = run(&[&change[..], route].concat());
+        assert_eq!(output.code, 2);
+        let problem = &output.json()["problems"][0];
+        assert_eq!(problem["code"], "usage");
+        let fix = problem["fix"].as_str().unwrap();
+        assert!(fix.contains("--mode install"), "{fix}");
+    }
 }
 
 #[test]

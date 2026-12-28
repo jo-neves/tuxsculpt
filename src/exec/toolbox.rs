@@ -15,7 +15,7 @@ use std::{
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use super::{
-    FOLDER, Failure, INSTALL_NEEDS_ROOT, Job, Request, Stop,
+    FOLDER, Failure, Format, INSTALL_NEEDS_ROOT, Job, Request, Stop,
     cancel::Cancel,
     command::{Cmd, Runner, System},
     job_to_recover,
@@ -27,6 +27,7 @@ use crate::{
     detect::linux,
     diagnostic::Diagnostic,
     plan::{Action, Plan},
+    release::Release,
 };
 
 /// Mounts the toolbox and starts a program in it.
@@ -37,14 +38,18 @@ const MOUNT: &str = "/run/tuxsculpt/toolbox";
 const CONFIG: &str = "/run/tuxsculpt/config.json";
 /// How the script ends when `tuxsculpt` didn't start: it failed, or there was nothing to run.
 const NOT_STARTED: [u8; 3] = [1, 126, 127];
+/// Where a downloaded toolbox is kept, for the next install and for "--resume".
+const CACHE: &str = "/var/cache/tuxsculpt";
+/// The toolbox's name in a release.
+const NAME: &str = "toolbox.squashfs";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Does what `request` asks for inside the toolbox at `toolbox`. `options` are the options of
-/// "tuxsculpt apply" that don't depend on the route, and `files` the paths in them. Returns its exit
-/// code. It prints the results itself.
+/// Does what `request` asks for inside the toolbox at `toolbox`, or in the one of this version's
+/// release when it's `None`. `options` are the options of "tuxsculpt apply" that don't depend on the
+/// route, and `files` the paths in them. Returns its exit code. It prints the results itself.
 pub(crate) fn apply(
     request: &Request,
-    toolbox: &Path,
+    toolbox: Option<&Path>,
     options: Vec<OsString>,
     files: &[PathBuf],
 ) -> Result<u8, Stop> {
@@ -75,11 +80,16 @@ pub(crate) fn apply(
     if !preflight::is_root() {
         return Err(Stop::not_ready(needs_root(INSTALL_NEEDS_ROOT)));
     }
-    let toolbox = std::path::absolute(toolbox).unwrap_or_else(|_| toolbox.to_owned());
+    // Before the download, which takes long.
+    check_shared(&shared)?;
+    let lock = prepare()?;
+    let toolbox = match toolbox {
+        Some(path) => std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+        None => download(request.format)?,
+    };
     check_toolbox(&toolbox)?;
     // The install in the toolbox takes the lock again, because it uses the same folder.
-    drop(prepare()?);
-    check_shared(&shared)?;
+    drop(lock);
     shared.push(FOLDER.into());
     shared.extend(files.iter().cloned());
     let input = request.config.map(save_config).transpose()?;
@@ -96,6 +106,21 @@ pub(crate) fn apply(
         tracing::warn!(%error, "Couldn't remove the merged config");
     }
     result
+}
+
+/// Returns where the toolbox of this version's release is, after downloading it if needed.
+fn download(format: Format) -> Result<PathBuf, Stop> {
+    let path = PathBuf::from(CACHE).join(NAME);
+    if format == Format::Text {
+        eprintln!(
+            "Downloading the toolbox to {}, unless it's already there. It has about 700 MB.",
+            path.display()
+        );
+    }
+    Release::this_one("--toolbox")
+        .save(NAME, &path)
+        .map_err(Stop::not_ready)?;
+    Ok(path)
 }
 
 /// Returns the paths that the steps of an interrupted install need. None when its plan can't be made

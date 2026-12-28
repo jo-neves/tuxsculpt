@@ -129,7 +129,15 @@ tuxsculpt apply -c my.json --plan-id <id> --yes --json
 
 For a disk image, set `disk.target` to `image`. The result has its path in `image`.
 
-**From an installed Linux** to another disk, add `--via direct --toolbox toolbox.squashfs`. The toolbox has every program an install needs, so nothing is installed on this system. Without it, `apply` uses this system's own programs. Combine `--resume` with the same options.
+**From an installed Linux** to another disk, add `--via direct`. It downloads the toolbox of this version, about 700 MB, and checks its signature. The toolbox has every program an install needs, so nothing is installed on this system. To use a file instead, add `--toolbox toolbox.squashfs`. Without `--via direct`, `apply` uses this system's own programs. Combine `--resume` with the same options.
+
+When one of these downloads fails, the exit code is 3 for `apply`, because no disk was changed, and 4 for `apple-silicon-prepare`:
+
+| Code | Meaning |
+|---|---|
+| `download_failed` | A file of the release couldn't be downloaded. |
+| `wrong_signature` | A downloaded file isn't the one that was released. **Don't work around it.** Tell the user. |
+| `no_release` | This `tuxsculpt` isn't from a release, so there's nothing to download. Use `--toolbox`, or `--linux-program` on a Mac. |
 
 **Secure Boot:** when it's on, the config can only have what the distro signed: Debian, Ubuntu or Fedora with GRUB and the distro's own kernel. Otherwise the problem is `not_signed`, with the option at `path`, or `secure_boot_on`. Setting `boot.secure_boot` to `none` installs it anyway, but the system only starts after someone turns Secure Boot off. **Ask the user first.**
 
@@ -142,11 +150,12 @@ For a disk image, set `disk.target` to `image`. The result has its path in `imag
 **Apple's own processor:** `apply` can't install there. Only Asahi's installer can, and it runs in macOS and needs a person:
 
 ```sh
-tuxsculpt apple-silicon-prepare -c my.json --linux-program tuxsculpt-linux-aarch64 --json
+tuxsculpt apple-silicon-prepare -c my.json --json
 ```
 
 - **Without `--yes`, nothing starts.** It checks the config, and exits with 5 and what the user has to agree to. **Ask the user before you add `--yes` or `--allow-experimental-mac`.**
 - **Let the user run it with `--yes`,** in a terminal, because the installer asks for a password and turns the Mac off.
+- It also downloads `tuxsculpt` for Linux on ARM, for the new system. To use a file instead, add `--linux-program <file>`.
 - `then_run` in the result is the command that finishes the setup on the new system, as root. `needs` lists what it needs, as in a plan. After that, the system can be changed like any other.
 - To plan for such a Mac, add its `--hardware`. `mode` is `manage`, because the plan only adds to what Asahi installed.
 

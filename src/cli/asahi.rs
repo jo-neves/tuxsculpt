@@ -27,7 +27,8 @@ pub(super) struct PrepareArgs {
     /// Change 1 value, as in "tuxsculpt plan".
     #[arg(long, value_name = "FIELD=VALUE")]
     set: Vec<String>,
-    /// Put this tuxsculpt on the new system. It has to be the one for Linux on ARM ("aarch64").
+    /// Put this tuxsculpt on the new system, instead of downloading it. It has to be the one for Linux
+    /// on ARM ("aarch64").
     #[arg(long, value_name = "FILE")]
     linux_program: Option<PathBuf>,
     /// Agree to download Asahi's installer and run it as root.
@@ -129,17 +130,15 @@ fn check(args: &PrepareArgs) -> Result<Checked, (Vec<Diagnostic>, u8)> {
         return Err((missing, NEEDS_CONFIRMATION));
     }
 
-    // tuxsculpt has to be installed there first when it isn't next to the config.
-    let command = if program.is_some() {
-        format!("{EXTRAS}/{PROGRAM_FILE}")
-    } else {
-        PROGRAM_FILE.to_owned()
+    let program = match program {
+        Some(program) => program,
+        None => asahi::download_program().map_err(|problem| (vec![problem], FAILED))?,
     };
     let is_agreed = |need: &Need| {
         need.kind == NeedKind::Confirmation && need.provide_with.as_deref() == Some(AGREE)
     };
     let prepared = Prepared {
-        then_run: format!("{command} apply -c {EXTRAS}/{CONFIG_FILE} {AGREE}"),
+        then_run: format!("{EXTRAS}/{PROGRAM_FILE} apply -c {EXTRAS}/{CONFIG_FILE} {AGREE}"),
         needs: plan
             .needs
             .into_iter()

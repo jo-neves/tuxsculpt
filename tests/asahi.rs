@@ -13,17 +13,28 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use self::release::Release;
+
+#[path = "common/release.rs"]
+mod release;
+
+const ARCHIVE: &str = "tuxsculpt-aarch64-unknown-linux-musl.tar.gz";
 const LINUX_NAME: &str = "Fedora Asahi Remix 45 Minimal";
 
 /// A Mac with pretended programs. The installer downloads the extra files as Asahi's does.
 struct Mac {
     folder: TempDir,
+    release: Release,
 }
 
 impl Mac {
     fn new(processor: &str) -> Self {
         let mac = Self {
             folder: TempDir::new().unwrap(),
+            release: Release::new(
+                env!("CARGO_PKG_VERSION"),
+                &[(ARCHIVE, &archive(&program(183)))],
+            ),
         };
         let data = json!({ "os_list": [
             { "name": "Fedora Asahi Remix 45 with KDE Plasma", "extras": ["https://example.com/a.rpm"] },
@@ -87,6 +98,8 @@ exit "${INSTALLER_CODE:-0}""#,
             .env("PATH", path)
             .env("MAC", self.folder.path())
             .env("TUXSCULPT_TEST_MACOS", "1")
+            .env("TUXSCULPT_TEST_RELEASE", &self.release.address)
+            .env("TUXSCULPT_TEST_RELEASE_KEY", &self.release.key)
             // The extra files come from this computer, which a proxy can't reach.
             .env("http_proxy", "http://127.0.0.1:1");
         command
@@ -136,6 +149,54 @@ fn program(processor: u8) -> Vec<u8> {
     bytes
 }
 
+/// Packs a program as a release does.
+fn archive(program: &[u8]) -> Vec<u8> {
+    let zip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut archive = tar::Builder::new(zip);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(program.len() as u64);
+    header.set_cksum();
+    let name = "tuxsculpt-aarch64-unknown-linux-musl/tuxsculpt";
+    archive.append_data(&mut header, name, program).unwrap();
+    archive.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn the_program_for_linux_comes_from_the_release() {
+    let mac = Mac::new("Apple M1");
+    let (code, reply) = mac.run(&config(&json!({})), &["--yes"]);
+    assert_eq!(code, 0, "{reply:#}");
+    let sent = fs::read(mac.path("received/tuxsculpt")).unwrap();
+    assert_eq!(sent, program(183)[..1 << 20]);
+    let command = reply["then_run"].as_str().unwrap();
+    assert!(
+        command.starts_with("/boot/efi/asahi/extras/tuxsculpt "),
+        "{command}"
+    );
+}
+
+#[test]
+fn nothing_starts_without_the_right_program_for_linux() {
+    for (bytes, expected) in [
+        (b"changed".to_vec(), "wrong_signature"),
+        (archive(&program(62)), "wrong_program"),
+    ] {
+        let mut mac = Mac::new("Apple M1");
+        if expected == "wrong_signature" {
+            mac.release.replace(ARCHIVE, &bytes);
+        } else {
+            mac.release = Release::new(env!("CARGO_PKG_VERSION"), &[(ARCHIVE, &bytes)]);
+        }
+        let (code, reply) = mac.run(&config(&json!({})), &["--yes"]);
+        assert_eq!((code, codes(&reply)), (4, vec![expected]));
+        assert!(!mac.started() && !mac.path("downloads").exists());
+        // A changed file isn't something to work around.
+        let fix = reply["problems"][0]["fix"].as_str().unwrap();
+        let has_option = fix.contains("--linux-program");
+        assert_eq!(has_option, expected == "wrong_program", "{fix}");
+    }
+}
+
 #[test]
 fn asahi_s_installer_gets_the_config_and_the_program() {
     let mac = Mac::new("Apple M2 Pro");
@@ -162,6 +223,7 @@ fn asahi_s_installer_gets_the_config_and_the_program() {
     assert_eq!(handed["apps"]["catalog"], json!(["firefox"]));
     let sent = fs::read(mac.path("received/tuxsculpt")).unwrap();
     assert_eq!(sent, program(183)[..1 << 20]);
+    assert_eq!(mac.release.asked_for(), [] as [&str; 0]);
 
     let folder = "/boot/efi/asahi/extras";
     let command = format!("{folder}/tuxsculpt apply -c {folder}/tuxsculpt.json --yes");
@@ -182,6 +244,7 @@ fn nothing_starts_without_consent() {
     let fix = reply["problems"][0]["fix"].as_str().unwrap();
     assert!(fix.contains("--allow-experimental-mac"), "{fix}");
     assert!(!mac.started() && !m3.started() && !m3.path("downloads").exists());
+    assert!(mac.release.asked_for().is_empty() && m3.release.asked_for().is_empty());
 
     let (code, reply) = m3.run(&experimental, &["--yes", "--allow-experimental-mac"]);
     assert_eq!(code, 0, "{reply:#}");

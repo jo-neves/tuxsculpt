@@ -435,7 +435,7 @@ mod tests {
         for page in pages(true, Some(&mac())).into_iter().chain([&INTEL_MAC]) {
             assert!(text.has(&format!("page-{}", page.id)), "{}", page.id);
         }
-        for outside in crate::wizard::Outside::ALL {
+        for outside in super::super::system::Outside::ALL {
             assert!(text.has(outside.key()), "{outside:?}");
         }
         for name in crate::config::layers::preset_names() {

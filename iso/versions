@@ -1,0 +1,3 @@
+# What the toolbox is made of. "build.sh" and "sources.sh" read it.
+RELEASE=trixie
+APK_VERSION=3.0.15

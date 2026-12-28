@@ -1,0 +1,15 @@
+# The package on PyPI only has the program, so "uvx tuxsculpt" and "pip install tuxsculpt" work
+# without Rust. Its version and description come from Cargo.toml.
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tuxsculpt"
+dynamic = ["version", "description", "readme", "license", "license-files", "urls"]
+requires-python = ">=3.8"
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+locked = true
