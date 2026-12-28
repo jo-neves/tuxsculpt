@@ -26,7 +26,7 @@ use super::{
     session::{Awake, Session},
     state::{STATE_FILE, Software, State},
     support,
-    target::{Installer, init::is_enabled, inventory, snapshots, system::Chroot},
+    target::{Installer, chroot::Chroot, init::is_enabled, inventory, snapshots},
     tracked::Tracked,
 };
 use crate::{

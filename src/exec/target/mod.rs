@@ -3,21 +3,26 @@
 pub(super) mod alpine;
 pub(super) mod apt;
 pub(super) mod boot;
+pub(super) mod chroot;
 mod desktop;
 mod dotfiles;
 pub(super) mod fedora;
 pub(super) mod graphics;
+mod handover;
 mod home;
 pub(super) mod init;
 pub(super) mod inventory;
 mod packages;
 mod palette;
+mod printing;
+pub(super) mod releases;
 mod repos;
 mod shell;
 pub(super) mod snapshots;
 pub(super) mod storage;
 pub(super) mod system;
 pub(super) mod theme;
+mod ufw;
 pub(super) mod users;
 
 use std::{
@@ -27,7 +32,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use self::{boot::Startup, dotfiles::Dotfiles, storage::Storage, system::Chroot};
+use self::{boot::Startup, chroot::Chroot, dotfiles::Dotfiles, storage::Storage};
 use super::{
     Failure, TARGET,
     command::Runner,
@@ -43,7 +48,7 @@ use crate::{
         hardware::Network,
         security::{Account, PrivilegeTool},
         storage::{Filesystem, SwapKind},
-        system::{DistroName, Locale},
+        system::{DistroName, Locale, SnapshotTool},
     },
     plan::{Action, Manager, PasswordSource, Plan, Step},
     resolve::Resolved,
@@ -171,7 +176,9 @@ impl<'a> Installer<'a> {
                 .as_ref()
                 .map_or(Ok(()), |network| self.configure_network(network)),
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
-                system::configure_security(chroot, security, self.resolved.target.distro)
+                let finds_printers = printing::finds_printers(self.resolved);
+                let distro = self.resolved.target.distro;
+                system::configure_security(chroot, security, distro, finds_printers)
             }),
             "package_management" => config
                 .package_management
@@ -183,8 +190,19 @@ impl<'a> Installer<'a> {
             "audio" => desktop::configure_audio(chroot, self.resolved),
             "desktop" => desktop::configure(chroot, self.resolved),
             "shell" => shell::configure(chroot, self.resolved),
-            // Refused before the first step on systems without btrfs.
-            "snapshots" => snapshots::configure(chroot),
+            "printing" => printing::configure(chroot, self.resolved),
+            "snapshots" => {
+                let tool = config.snapshots.as_ref().and_then(|options| options.tool);
+                match tool {
+                    // Refused before the first step on systems without btrfs.
+                    Some(SnapshotTool::Snapper) => snapshots::configure(chroot),
+                    Some(SnapshotTool::Timeshift) => {
+                        self.with_startup(|startup| snapshots::configure_timeshift(chroot, startup))
+                    }
+                    Some(SnapshotTool::None) | None => Ok(()),
+                }
+            }
+            "config_management" => handover::configure(chroot, self.resolved, self.plan),
             "fonts" => {
                 let fonts = config.fonts.as_ref();
                 fonts
@@ -248,7 +266,7 @@ impl<'a> Installer<'a> {
         let (chroot, resolved) = (self.chroot, self.resolved);
         let from_sources = Catalog::get()
             .repo(id)
-            .filter(|repo| repo.has_sources(resolved.target.distro));
+            .filter(|repo| !repo.sources(&resolved.target).is_empty());
         if let Some(repo) = from_sources {
             return repos::add(chroot, resolved, id, repo);
         }
@@ -402,8 +420,8 @@ impl Work for Installer<'_> {
                 _ => system::install_packages(chroot, packages),
             },
             Action::Configure { section, .. } => self.configure(section),
-            // Only Limine's is supported, and the others are refused before the first step.
-            Action::InstallRelease { .. } => boot::limine::download(chroot),
+            // Unknown ones are refused before the first step.
+            Action::InstallRelease { url, .. } => releases::install(chroot, url),
             Action::InstallBootloader { .. } => self.install_bootloader(),
             Action::CreateUser { name, password, .. } => self.create_user(name, *password),
             Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
@@ -440,8 +458,8 @@ impl Work for Installer<'_> {
                 chroot.runner.run(&remove.must_finish())?;
                 result.map(|_| ())
             }
-            Action::CloneRepository { url } => {
-                dotfiles::install_neovim_setup(chroot, self.resolved, url)
+            Action::CloneRepository { url, users } => {
+                dotfiles::install_neovim_setup(chroot, users, url)
             }
             Action::ApplyDotfiles {
                 repo,

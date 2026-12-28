@@ -16,6 +16,7 @@ use crate::{
     config::{
         Config,
         desktop::DotfilesMethod,
+        security::Account,
         software::{GitSshKey, PackageManager},
         storage::{Disk as DiskConfig, DiskScheme, PartitionAction, UnlockMethod},
         text::{CatalogId, SecretRef},
@@ -363,6 +364,14 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
             add(CodeKind::Download, &release.url, ROOT, path);
         }
     }
+    for account in home_manager_users(config) {
+        add(
+            CodeKind::Repository,
+            "https://github.com/nix-community/home-manager",
+            account.name.as_str(),
+            "config_management.nix.home_manager",
+        );
+    }
     let custom = config.apps.as_ref().and_then(|apps| apps.custom.as_ref());
     for (manager, names) in custom.into_iter().flatten() {
         // These are already listed as AUR packages.
@@ -374,6 +383,19 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         }
     }
     found
+}
+
+/// Returns the accounts that Home Manager is set up for.
+fn home_manager_users(config: &Config) -> &[Account] {
+    let tools = config.config_management.as_ref();
+    let nix = tools.and_then(|tools| tools.nix.as_ref());
+    if nix.is_none_or(|nix| nix.home_manager != Some(true)) {
+        return &[];
+    }
+    let users = config.users.as_ref();
+    users
+        .and_then(|users| users.accounts.as_deref())
+        .unwrap_or_default()
 }
 
 /// Returns the repos the distro doesn't run: the ones that packages come from, and the ones the config

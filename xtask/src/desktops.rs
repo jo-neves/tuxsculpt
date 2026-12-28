@@ -13,7 +13,7 @@ use crate::{
         AGREE, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted, new_disk,
         prepare, secrets, share_login, step, write,
     },
-    vm::{Firmware, Setup, Vm},
+    vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
 
 const LIVE: &str = "live-desktops";
@@ -44,6 +44,9 @@ fn desktops() -> Vec<Desktop> {
         arch(),
         debian(),
         ubuntu_and_fedora(),
+        presets_on_arch_and_fedora(),
+        presets_on_ubuntu(),
+        presets_on_debian(),
         alpine(),
         alpine_x11(),
     ]
@@ -207,11 +210,8 @@ fn ubuntu_and_fedora() -> Vec<Desktop> {
         Desktop {
             name: "fedora-kde",
             distro: "fedora",
-            // Printing and choosing SELinux can't be installed yet, so they're left out.
             config: json!({
                 "extends": "fedora-kde",
-                "printing": null,
-                "security": { "access_control": null },
                 "apps": { "catalog": ["firefox", "neovim"] },
             }),
             sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
@@ -222,6 +222,8 @@ fn ubuntu_and_fedora() -> Vec<Desktop> {
                 "test \"$(getenforce)\" = Enforcing",
                 "systemctl is-active firewalld",
                 "flatpak remotes --system | grep flathub",
+                "lpstat -r | grep 'is running'",
+                "sudo firewall-cmd --list-rich-rules | grep mdns",
             ],
         },
         Desktop {
@@ -242,6 +244,192 @@ fn ubuntu_and_fedora() -> Vec<Desktop> {
                 // Sway's own wallpaper would hide it.
                 "test \"$(pgrep -x swaybg | wc -l)\" = 1 && pgrep -f 'swaybg.*tuxsculpt.svg'",
                 "SWAYSOCK=\"$(ls /run/user/$(id -u)/sway-ipc.*.sock)\" swaymsg -t get_inputs | grep Portuguese",
+            ],
+        },
+    ]
+}
+
+/// The presets that no other desktop here starts from. Those of servers are tested with the servers.
+fn presets_on_arch_and_fedora() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "endeavouros-like",
+            distro: "arch",
+            config: json!({ "extends": "endeavouros-like" }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &["sudo pacman -Syu --noconfirm"],
+        },
+        Desktop {
+            name: "cachyos-like",
+            distro: "arch",
+            config: json!({ "extends": "cachyos-like" }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &[
+                "uname -r | grep cachyos",
+                "pacman -Q cachyos-settings steam gamemode mangohud lib32-mesa",
+                "test -f /usr/share/steam/compatibilitytools.d/tuxsculpt-proton-ge/compatibilitytool.vdf",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo pacman -Syu --noconfirm",
+            ],
+        },
+        Desktop {
+            name: "fedora-workstation",
+            distro: "fedora",
+            config: json!({ "extends": "fedora-workstation", "config_management": { "nix": { "install": true, "home_manager": true } } }),
+            sign_in: "printf '[daemon]\\nAutomaticLoginEnable=True\\nAutomaticLogin=plantedana\\n' > /etc/gdm/custom.conf",
+            process: "gnome-shell",
+            checks: &[
+                "rpm -q firefox nautilus ptyxis",
+                "test \"$(getenforce)\" = Enforcing",
+                "sudo firewall-cmd --list-rich-rules | grep mdns",
+                "flatpak remotes --system | grep flathub",
+                "lpstat -r | grep 'is running'",
+                "systemctl is-active avahi-daemon",
+                "grep '^hosts:.*mdns' /etc/nsswitch.conf",
+                "nix store info",
+                "~/.nix-profile/bin/home-manager generations | grep -w id",
+            ],
+        },
+    ]
+}
+
+/// The same on Ubuntu.
+fn presets_on_ubuntu() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "ubuntu-desktop",
+            distro: "ubuntu",
+            config: json!({ "extends": "ubuntu-desktop" }),
+            sign_in: "printf '[daemon]\\nAutomaticLoginEnable=True\\nAutomaticLogin=plantedana\\n' > /etc/gdm3/custom.conf",
+            process: "gnome-shell",
+            checks: &[
+                "gsettings get org.gnome.desktop.interface gtk-theme | grep Yaru",
+                "! dpkg -s snapd",
+                "flatpak info --system org.mozilla.firefox",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo aa-status --enabled",
+                "systemctl is-enabled unattended-upgrades",
+                "lpstat -r | grep 'is running'",
+                "systemctl is-active avahi-daemon",
+                "grep '^hosts:.*mdns' /etc/nsswitch.conf",
+            ],
+        },
+        Desktop {
+            name: "kubuntu-like",
+            distro: "ubuntu",
+            config: json!({ "extends": "kubuntu-like" }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &[
+                "dpkg -s dolphin konsole",
+                "flatpak info --system org.mozilla.firefox",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo aa-status --enabled",
+                "systemctl is-enabled unattended-upgrades",
+                "lpstat -r | grep 'is running'",
+                "systemctl is-active avahi-daemon",
+                "grep '^hosts:.*mdns' /etc/nsswitch.conf",
+            ],
+        },
+        Desktop {
+            name: "mint-cinnamon",
+            distro: "ubuntu",
+            config: json!({ "extends": "linuxmint-cinnamon-like" }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=cinnamon/' /etc/lightdm/lightdm.conf",
+            process: "cinnamon",
+            checks: &[
+                "dpkg -s mint-themes slick-greeter gnome-terminal",
+                "gsettings get org.cinnamon.desktop.interface gtk-theme | grep Mint-Y-Aqua",
+                "gsettings get org.cinnamon.theme name | grep Mint-Y-Dark-Aqua",
+                "grep Mint-Y-Aqua /etc/lightdm/slick-greeter.conf",
+                "sudo timeshift --create --scripted --comments e2e",
+                "sudo timeshift --list | grep e2e",
+                "systemctl is-active cron && test -f /etc/cron.d/timeshift-hourly",
+                "flatpak info --system org.mozilla.firefox",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo aa-status --enabled",
+                "lpstat -r | grep 'is running'",
+                "systemctl is-active avahi-daemon",
+                "grep '^hosts:.*mdns' /etc/nsswitch.conf",
+                "! dpkg -s snapd",
+            ],
+        },
+        Desktop {
+            name: "popos-like",
+            distro: "ubuntu",
+            config: json!({ "extends": "popos-like", "boot": { "loader": "systemd-boot" } }),
+            sign_in: "printf '[daemon]\\nAutomaticLoginEnable=True\\nAutomaticLogin=plantedana\\n' > /etc/gdm3/custom.conf",
+            process: "cosmic-comp",
+            checks: &[
+                "pgrep -x cosmic-panel",
+                "apt-cache policy systemd | grep -A1 '\\*\\*\\*' | grep ubuntu.com",
+                "sudo bootctl status | grep -i 'product: systemd-boot'",
+                "! dpkg -s snapd",
+                "flatpak info --system org.mozilla.firefox",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo aa-status --enabled",
+                "lpstat -r | grep 'is running'",
+                "systemctl is-active avahi-daemon",
+                "grep '^hosts:.*mdns' /etc/nsswitch.conf",
+            ],
+        },
+    ]
+}
+
+/// The same on Debian.
+fn presets_on_debian() -> Vec<Desktop> {
+    vec![
+        Desktop {
+            name: "lmde-like",
+            distro: "debian",
+            config: json!({ "extends": "lmde-like" }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=cinnamon/' /etc/lightdm/lightdm.conf",
+            process: "cinnamon",
+            checks: &[
+                "dpkg -s mint-themes slick-greeter gnome-terminal",
+                "gsettings get org.cinnamon.desktop.interface gtk-theme | grep Mint-Y-Aqua",
+                "gsettings get org.cinnamon.theme name | grep Mint-Y-Dark-Aqua",
+                "grep Mint-Y-Aqua /etc/lightdm/slick-greeter.conf",
+                "sudo timeshift --create --scripted --comments e2e",
+                "sudo timeshift --list | grep e2e",
+                "systemctl is-active cron && test -f /etc/cron.d/timeshift-hourly",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo aa-status --enabled",
+                "lpstat -r | grep 'is running'",
+                "systemctl is-active avahi-daemon",
+                "grep '^hosts:.*mdns' /etc/nsswitch.conf",
+            ],
+        },
+        Desktop {
+            name: "debian-xfce",
+            distro: "debian",
+            config: json!({ "extends": "debian-xfce" }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=xfce/' /etc/lightdm/lightdm.conf",
+            process: "xfce4-panel",
+            checks: &[
+                "dpkg -s xfce4-terminal firefox-esr",
+                "sudo ufw status | grep 'Status: active'",
+                "sudo aa-status --enabled",
+            ],
+        },
+        Desktop {
+            name: "gaming",
+            distro: "debian",
+            config: json!({
+                "extends": "gaming",
+                "distro": { "name": "debian" },
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["xfce"], "display_manager": "lightdm" },
+            }),
+            sign_in: "sed -i 's/^#*autologin-user=.*/autologin-user=plantedana/; s/^#*autologin-session=.*/autologin-session=xfce/' /etc/lightdm/lightdm.conf",
+            process: "xfce4-panel",
+            checks: &[
+                "dpkg -s steam-installer steam-devices gamemode mangohud libgl1-mesa-dri:i386",
+                "test -f /usr/share/steam/compatibilitytools.d/tuxsculpt-proton-ge/compatibilitytool.vdf",
+                "gamemoded --version",
             ],
         },
     ]
@@ -379,12 +567,12 @@ fn alpine_x11() -> Vec<Desktop> {
 /// Returns a desktop's config, with what every installed system needs to be checked.
 fn config_for(desktop: &Desktop) -> Value {
     let mut config = desktop.config.clone();
-    // The other distros only have GRUB so far.
-    let loader = if desktop.distro == "arch" {
+    let default = if desktop.distro == "arch" {
         "systemd-boot"
     } else {
         "grub"
     };
+    let loader = desktop.config["boot"]["loader"].as_str().unwrap_or(default);
     // Alpine's own shell doesn't tell the console when it's ready.
     let has_profile = !desktop.config["shell"]["profile"].is_null();
     let shell = (desktop.distro == "alpine" && !has_profile).then_some("bash");
@@ -394,7 +582,7 @@ fn config_for(desktop: &Desktop) -> Value {
         "boot": {
             "loader": loader,
             "timeout_seconds": 1,
-            "kernel_parameters": ["console=tty0", "console=ttyS0"],
+            "kernel_parameters": CONSOLE_PARAMETERS,
         },
         "locale": { "language": "en_US", "timezone": "UTC", "keyboard_layouts": ["pt", "us"] },
         "users": { "accounts": [{
@@ -646,6 +834,7 @@ fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
         contains(&state, "running")?;
         vm.run("systemctl is-active graphical.target display-manager")?;
     }
+    vm.run(LOOKS_UP_NAMES)?;
     thread::sleep(DRAWING);
     vm.screenshot(&root.join(format!("{name}-sign-in.png")))?;
 
@@ -693,6 +882,27 @@ mod tests {
     fn a_misspelled_name_is_refused() {
         assert!(known(&["kde", "nvidia"]).is_ok());
         assert!(known(&["kde2"]).is_err());
+    }
+
+    #[test]
+    fn every_disk_can_be_found_by_its_name() {
+        // The virtual disks cut longer names off.
+        for desktop in desktops() {
+            assert!(desktop.name.len() <= 20, "{}", desktop.name);
+        }
+    }
+
+    #[test]
+    fn every_preset_is_installed_somewhere() {
+        let desktops = desktops();
+        let used = |name: &str| {
+            let used = |desktop: &Desktop| desktop.config["extends"] == name;
+            desktops.iter().any(used) || crate::distros::uses_preset(name)
+        };
+        let missing: Vec<_> = tuxsculpt::config::layers::preset_names()
+            .filter(|name| !used(name))
+            .collect();
+        assert_eq!(missing, [""; 0]);
     }
 
     #[test]

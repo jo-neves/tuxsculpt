@@ -12,7 +12,7 @@ use crate::{
         storage::{Filesystem, ImageFormat},
         system::DistroName,
     },
-    plan::{Action, Plan},
+    plan::{Action, Plan, uses_timeshift},
     resolve::Resolved,
 };
 
@@ -174,9 +174,15 @@ pub(super) fn missing_for_change(resolved: &Resolved, plan: &Plan, path: &OsStr)
         tools.extend(KEYS);
     }
     for step in &plan.steps {
-        match step.action {
+        match &step.action {
             Action::InstallRelease { .. } => tools.push(CURL),
             Action::InstallBootloader { .. } => tools.extend([SFDISK, BLKID]),
+            // Timeshift's settings name the disk.
+            Action::Configure { section, .. }
+                if section == "snapshots" && uses_timeshift(&resolved.config) =>
+            {
+                tools.extend([SFDISK, BLKID]);
+            }
             _ => {}
         }
     }
@@ -503,6 +509,23 @@ mod tests {
         for manager in [HostManager::Pacman, HostManager::Dnf, HostManager::Apk] {
             assert_eq!(names(&manager.unpackaged(&tools)), [""; 0], "{manager:?}");
         }
+    }
+
+    #[test]
+    fn a_change_to_timeshift_reads_the_disk() {
+        let missing = |tool: &str| {
+            let changes = json!({ "snapshots": { "tool": tool } });
+            let (resolved, plan) = (resolved(&changes), plan_for(&changes));
+            let mut plan = plan;
+            plan.steps.retain(|step| step.id == "configure.snapshots");
+            let tools = missing_for_change(&resolved, &plan, OsStr::new(""));
+            tools
+                .iter()
+                .map(|tool| tool.program.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(missing("timeshift"), ["sfdisk", "blkid"]);
+        assert_eq!(missing("none"), [""; 0]);
     }
 
     #[test]

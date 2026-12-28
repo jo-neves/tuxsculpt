@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::system::Chroot;
+use super::chroot::Chroot;
 use crate::{
     config::system::{DistroName, Init},
     exec::{Failure, succeeded},

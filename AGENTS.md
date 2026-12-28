@@ -147,6 +147,7 @@ tuxsculpt undo --plan-id <id> --yes --json
 - **`drift`** in `status` is what changed outside `tuxsculpt`: `packages` and `services` that were `added` or `removed`, and `files` that were edited or removed.
 - **`snapshot`** steps are only in the plan when Snapper is set up. `undo` then goes back to it, and otherwise reverses the steps. Show the user its `warnings`, which say what can't come back.
 - **`undo <number>`** also undoes every later change.
+- **`managed_by_ansible` and `managed_by_nix`** in `warnings` mean that Ansible or Home Manager may undo a part of the change. tuxsculpt doesn't edit their files, so tell the user.
 - **If a change stops,** the exit code is 4 or 8. Continue with the same command and `--resume`, or go back with `undo`. Other changes are refused with `unfinished_change` until then.
 - **`forget --yes`** deletes the records, so the system can't be changed or undone with `tuxsculpt` anymore. Ask the user first.
 

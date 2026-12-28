@@ -80,9 +80,9 @@ fn another_plan_is_refused() {
 
 #[test]
 fn what_cannot_be_installed_yet_is_refused() {
-    let printer = json!({ "printing": { "cups": true } });
+    let usbguard = json!({ "security": { "usbguard": true } });
     for command in ["apply", "preflight"] {
-        let (code, output) = run(command, &printer, &[]);
+        let (code, output) = run(command, &usbguard, &[]);
         assert_eq!(code, 3, "{output:#}");
         assert!(codes(&output).contains(&"not_supported_yet"), "{output:#}");
     }

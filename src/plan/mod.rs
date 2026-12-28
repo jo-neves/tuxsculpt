@@ -23,7 +23,9 @@ pub use self::change::{Applied, Change, Recorded, change, restore, undo};
 pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };
-pub(crate) use change::{changed_options, is_fixed, takes_snapshots};
+pub(crate) use change::{changed_options, is_fixed};
+#[cfg(target_os = "linux")]
+pub(crate) use change::{takes_snapshots, uses_timeshift};
 
 /// What a plan is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

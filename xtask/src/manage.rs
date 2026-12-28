@@ -16,7 +16,7 @@ use crate::{
         AGREE, LABEL, PASSWORD, USER, build, contains, folder, is_unmounted, new_disk, prepare,
         secrets, share_login, step, write,
     },
-    vm::{Firmware, Setup, Vm},
+    vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
 
 const LIVE: &str = "live";
@@ -109,7 +109,7 @@ impl System {
             "boot": {
                 "loader": self.loader,
                 "timeout_seconds": 1,
-                "kernel_parameters": ["console=tty0", "console=ttyS0"],
+                "kernel_parameters": CONSOLE_PARAMETERS,
             },
             "locale": { "language": "en_US", "timezone": "UTC" },
             "network": {
@@ -328,6 +328,7 @@ fn start(root: &Path, shared: &Path, system: &System, disk: &Path) -> Result<Vm,
 
 /// Checks that the system started completely, with this sign-in screen.
 fn is_running(vm: &mut Vm, system: &System, manager: &str) -> Result<(), String> {
+    vm.run(LOOKS_UP_NAMES)?;
     if system.is_alpine() {
         vm.run("! sudo rc-status --all | grep -E 'crashed|inactive'")?;
         vm.run(&format!("sudo rc-service {manager} status"))?;

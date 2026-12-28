@@ -2,19 +2,19 @@
 source: src/wizard/view.rs
 expression: "screen(&mut app, 80, 24)"
 ---
-╭tuxsculpt─────────────╮╭Preset · Step 1 of 22─────────────────────────────────╮
-│● Preset              ││Start from  Not set                                   │
-│○ Distro              ││                                                      │
-│○ Disk                ││╭Start from──────────────────────────────────────────╮│
-│○ Encryption          │││Start from scratch                                  ││
-│○ Dual-boot           │││endeavouros-like  Arch with KDE Plasma and a few ext││
-│○ Kernel and init     │││fedora-kde  Fedora with KDE Plasma                  ││
-│○ Boot                │││manjaro-kde-like  Arch with KDE Plasma in Manjaro's ││
-│○ Language            │││omarchy-like  Arch with Hyprland in Omarchy's style ││
-│○ Graphics            ││╰────────────────────────────────────────────────────╯│
-│○ Hardware            ││                                                      │
-│○ Network and sound   ││                                                      │
-│○ Desktop             │╰──────────────────────────────────────────────────────╯
+╭tuxsculpt─────────────╮╭╭Start from──────────────────────────────────────────╮╮
+│● Preset              │││Start from scratch                                  ││
+│○ Distro              │││alpine-server  Alpine server with SSH and a firewall││
+│○ Disk                │││cachyos-like  Arch with KDE Plasma and games, tuned ││
+│○ Encryption          │││debian-server  Debian server with SSH, a firewall an││
+│○ Dual-boot           │││debian-xfce  Debian with Xfce, and little else      ││
+│○ Kernel and init     │││endeavouros-like  Arch with KDE Plasma and a few ext││
+│○ Boot                │││fedora-kde  Fedora with KDE Plasma                  ││
+│○ Language            │││fedora-workstation  Fedora with GNOME               ││
+│○ Graphics            │││gaming  Steam and tools for games, to add to another││
+│○ Hardware            │││kubuntu-like  Ubuntu with KDE Plasma                ││
+│○ Network and sound   │││linuxmint-cinnamon-like  Ubuntu with Cinnamon in Lin││
+│○ Desktop             │╰╰────────────────────────────────────────────────────╯╯
 │○ Shell               │╭Help──────────────────────────────────────────────────╮
 │○ Fonts and themes    ││A preset, file or web address to start from. This     │
 │○ Dotfiles            ││config's values win.                                  │

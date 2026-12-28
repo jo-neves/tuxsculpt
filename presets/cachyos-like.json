@@ -1,0 +1,15 @@
+{
+  "distro": { "name": "arch" },
+  "disk": { "scheme": "auto", "filesystem": "btrfs", "swap": { "type": "zram" } },
+  "kernel": { "source": "cachyos" },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto", "video_acceleration": true },
+  "audio": { "server": "pipewire" },
+  "hardware": { "bluetooth": true, "firmware_updates": true },
+  "desktop": { "environments": ["kde"], "display_manager": "sddm" },
+  "fonts": { "families": ["noto", "noto-emoji"] },
+  "package_management": { "aur_helper": "paru", "third_party_repos": ["cachyos"] },
+  "security": { "firewall": "ufw" },
+  "gaming": { "launchers": ["steam"], "proton_ge": true, "gamemode": true, "mangohud": true },
+  "apps": { "catalog": ["firefox"], "custom": { "pacman": ["cachyos-settings"] } }
+}

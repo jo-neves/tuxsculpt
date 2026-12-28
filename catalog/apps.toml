@@ -7,6 +7,8 @@ summary = "Mozilla's open-source browser."
 pick_if = "You want an open-source browser with strong privacy settings."
 install.any = ["firefox"]
 install.debian = ["firefox-esr"]
+# Ubuntu's own package only installs the Snap.
+install.ubuntu = ["flatpak:org.mozilla.firefox"]
 
 ["apps.catalog.chrome"]
 category = "Browsers"

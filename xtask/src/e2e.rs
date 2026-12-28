@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::vm::{Firmware, Setup, Vm};
+use crate::vm::{CONSOLE_PARAMETERS, Firmware, Setup, Vm};
 
 pub(crate) const USER: &str = "plantedana";
 const FULL_NAME: &str = "Planted Name";
@@ -159,7 +159,7 @@ fn configs() -> [(&'static str, Value); 4] {
                 "loader": loader,
                 "firmware": firmware,
                 "timeout_seconds": 1,
-                "kernel_parameters": ["console=tty0", "console=ttyS0"],
+                "kernel_parameters": CONSOLE_PARAMETERS,
             },
             "locale": { "language": "en_US", "timezone": "Europe/Lisbon", "console_keymap": "us" },
             "network": { "hostname": HOSTNAME, "manager": "systemd-networkd" },

@@ -16,15 +16,13 @@ use crate::{
 
 const HOMEBREW_INSTALLER: &str =
     "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
-const NIX: &str = "config_management.nix.install";
 /// `makepkg` expects these to be installed.
 const AUR_BUILD_TOOLS: [&str; 2] = ["base-devel", "git"];
 /// Brings a kernel of its own.
 const SURFACE_KERNEL: &str = "hardware.surface";
 /// What each phase installs, by the start of the entry's path. Anything else is an app.
-const PHASES: [(&str, Phase); 18] = [
+const PHASES: [(&str, Phase); 17] = [
     ("boot.", Phase::Bootloader),
-    ("config_management.", Phase::ConfigManagement),
     ("desktop.", Phase::Desktop),
     ("disk.", Phase::Configure),
     ("dotfiles.", Phase::Desktop),
@@ -108,13 +106,7 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
         if resolved.uses_version_manager(selection) {
             continue;
         }
-        let phase = if selection.key == NIX && uses_custom(&resolved.config, PackageManager::Nix) {
-            // Before the packages it installs.
-            Phase::Packages
-        } else {
-            phase_of(&selection.key)
-        };
-        let group = groups.entry(phase).or_default();
+        let group = groups.entry(phase_of(&selection.key)).or_default();
         for source in sources(resolved, selection) {
             match source {
                 Source::Release(url) => {

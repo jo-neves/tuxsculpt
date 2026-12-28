@@ -1,0 +1,6 @@
+{
+  "distro": { "name": "alpine" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "init": "openrc",
+  "security": { "firewall": "nftables", "ssh": { "enable": true, "root_login": false } }
+}

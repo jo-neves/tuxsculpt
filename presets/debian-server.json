@@ -1,0 +1,6 @@
+{
+  "distro": { "name": "debian" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "network": { "manager": "systemd-networkd" },
+  "security": { "firewall": "ufw", "access_control": "apparmor", "automatic_updates": true, "ssh": { "enable": true, "root_login": false } }
+}

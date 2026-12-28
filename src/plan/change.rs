@@ -34,7 +34,7 @@ const ALSO_FIXED: [&str; 4] = [
 ];
 
 /// The options that each step reads besides its own section. It runs again when one changes.
-const READS: [(&str, &[&str]); 8] = [
+const READS: [(&str, &[&str]); 10] = [
     ("configure.audio", &[NEW_USERS]),
     ("configure.graphics", &["kernel"]),
     (
@@ -50,6 +50,8 @@ const READS: [(&str, &[&str]); 8] = [
     ("configure.shell", &["themes", NEW_USERS]),
     ("configure.themes", &["desktop", NEW_USERS, THEMED_APP]),
     ("configure.boot", &["kernel"]),
+    (HANDOVER, &[NEW_USERS]),
+    ("configure.security", &["printing.discovery"]),
     (
         "boot.install",
         &[
@@ -63,6 +65,9 @@ const READS: [(&str, &[&str]); 8] = [
     ("users.", &["users.privilege_tool"]),
 ];
 
+/// The step that writes the files of Ansible and Nix.
+const HANDOVER: &str = "configure.config_management";
+
 /// These aren't options. They're changes that follow from the steps instead of from 1 option.
 const NEW_USERS: &str = "(new users)";
 const THEMED_APP: &str = "(new app with colors)";
@@ -71,8 +76,15 @@ const NVIDIA: &str = "(nvidia)";
 
 /// Apps that get their colors from the theme, by package name. Installing one applies the theme
 /// again.
-pub(crate) const THEMED_APPS: [&str; 6] =
-    ["alacritty", "foot", "ghostty", "kitty", "wezterm", "neovim"];
+pub(crate) const THEMED_APPS: [&str; 7] = [
+    "alacritty",
+    "foot",
+    "ghostty",
+    "kitty",
+    "wezterm",
+    "neovim",
+    "slick-greeter",
+];
 
 /// What was applied to a system last. Changes start from it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,6 +192,7 @@ pub fn change(
         return Err(found);
     }
     found.extend(kept(from, &resolved.config, &all));
+    found.extend(handed_over(from, &resolved.config, &work));
 
     let is_same = work.is_empty() && changed.iter().all(|path| is_reference_only(path));
     let steps = if is_same {
@@ -371,11 +384,21 @@ struct Work {
     steps: Vec<Step>,
     /// Kernels and other parts that the system starts from. Removed once the new ones can start.
     removed_last: Vec<String>,
-    /// Whether a step that wrote files isn't needed anymore.
+    /// Whether a step that wrote files or unpacked a release isn't needed anymore.
     leaves_files: bool,
 }
 
 impl Work {
+    /// Returns whether a step that adds or sets up something fits `is_wanted`.
+    fn has_step(&self, is_wanted: impl Fn(&Step) -> bool) -> bool {
+        self.steps.iter().any(is_wanted)
+    }
+
+    /// Returns whether it turns off services or removes apps, and not only what the system starts from.
+    fn removes_early(&self) -> bool {
+        !self.stopped.is_empty() || !self.removed_first.is_empty()
+    }
+
     fn new(from: &Applied, resolved: &Resolved, changed: &BTreeSet<String>, all: &[Step]) -> Self {
         let mut work = Self::default();
         let on = services(all, true);
@@ -410,6 +433,9 @@ impl Work {
                 old.action,
                 Action::Configure { .. } | Action::CopyFile { .. }
             ) && !all.iter().any(|step| step.id == old.id)
+        }) || from.steps.iter().any(|old| {
+            matches!(old.action, Action::InstallRelease { .. })
+                && !all.iter().any(|step| step.action == old.action)
         });
         let steps = all.iter();
         work.steps = steps
@@ -579,6 +605,7 @@ fn needed(
             part_of(step, "service", names, new, action)
         }
         Action::CreateUser { name, .. } => user_step(from, resolved, changed, step, name),
+        Action::CloneRepository { url, users } => repository_step(from, step, url, users),
         Action::Configure { .. } | Action::InstallBootloader { .. } => {
             let reads = READS.iter().find(|(id, _)| step.id.starts_with(id));
             let reads = reads.map_or(&[][..], |(_, reads)| *reads);
@@ -612,6 +639,29 @@ fn part_of(
     Some(Step {
         description,
         action: action(new),
+        ..step.clone()
+    })
+}
+
+/// Returns the step that copies a repository, for only the users who don't have it yet. The others may
+/// have changed theirs.
+fn repository_step(from: &Applied, step: &Step, url: &str, users: &[String]) -> Option<Step> {
+    let is_same =
+        |old: &Step| matches!(&old.action, Action::CloneRepository { url: old, .. } if old == url);
+    if !from.steps.iter().any(is_same) {
+        return Some(step.clone());
+    }
+    let had = |name: &str| accounts(&from.config).any(|old| old.name.as_str() == name);
+    let users = without(users, had);
+    if users.is_empty() {
+        return None;
+    }
+    Some(Step {
+        description: format!("{} for {}", step.description, users.join(", ")),
+        action: Action::CloneRepository {
+            url: url.to_owned(),
+            users,
+        },
         ..step.clone()
     })
 }
@@ -695,6 +745,12 @@ fn services(steps: &[Step], on: bool) -> Vec<&str> {
 pub(crate) fn takes_snapshots(config: &Config) -> bool {
     let snapshots = config.snapshots.as_ref();
     snapshots.is_some_and(|snapshots| snapshots.tool == Some(SnapshotTool::Snapper))
+}
+
+/// Returns whether Timeshift takes the snapshots. Its settings name the disk.
+pub(crate) fn uses_timeshift(config: &Config) -> bool {
+    let snapshots = config.snapshots.as_ref();
+    snapshots.is_some_and(|snapshots| snapshots.tool == Some(SnapshotTool::Timeshift))
 }
 
 /// Returns the options that differ between 2 configs, each with its old and its new value.
@@ -840,6 +896,15 @@ fn disk_problem(
     work: &Work,
 ) -> Option<Diagnostic> {
     if resolved.is_image() {
+        // Its settings name the disk, like the bootloader's.
+        if work.has_step(|step| step.id == "configure.snapshots")
+            && uses_timeshift(&resolved.config)
+        {
+            let message = "A system from a disk image can't change to Timeshift yet.";
+            let problem =
+                Diagnostic::error("not_supported_yet", "snapshots.tool", message.to_owned());
+            return Some(problem.fix("Keep the settings under \"snapshots\" as they are."));
+        }
         let message = "A system from a disk image can't change its kernel or bootloader yet.";
         let problem = Diagnostic::error("not_supported_yet", "boot", message.to_owned());
         return work
@@ -856,6 +921,40 @@ fn disk_problem(
     );
     let problem = Diagnostic::error("disk_not_found", "disk.target", message);
     Some(problem.fix("Names like /dev/sda depend on which disks are connected. Connect the same disks as before, and restart."))
+}
+
+/// Warns when Ansible or Nix, which got a copy of what to manage, would undo a part of the change.
+fn handed_over(from: &Applied, config: &Config, work: &Work) -> Vec<Diagnostic> {
+    let has_playbook = |config: &Config| {
+        let tools = config.config_management.as_ref();
+        let ansible = tools.and_then(|tools| tools.ansible.as_ref());
+        ansible.is_some_and(|ansible| ansible.scaffold == Some(true))
+    };
+    let has_home_manager = |config: &Config| {
+        let tools = config.config_management.as_ref();
+        let nix = tools.and_then(|tools| tools.nix.as_ref());
+        nix.is_some_and(|nix| nix.home_manager == Some(true))
+    };
+    let mut found = Vec::new();
+    if work.removes_early() && has_playbook(&from.config) && has_playbook(config) {
+        let message =
+            "Ansible brings back what this change removes, because its playbook still has it.";
+        let path = "config_management.ansible.scaffold";
+        let problem = Diagnostic::warning("managed_by_ansible", path, message.to_owned());
+        found.push(problem.fix("Change ~/ansible/playbook.yml too before you run it again."));
+    }
+    let writes_home = work.has_step(|step| {
+        matches!(step.action, Action::ApplyDotfiles { .. })
+            || ["configure.desktop", "configure.shell", "configure.themes"]
+                .contains(&step.id.as_str())
+    });
+    if writes_home && has_home_manager(&from.config) && has_home_manager(config) {
+        let message = "This change writes settings in home folders, where Home Manager may manage the same files.";
+        let path = "config_management.nix.home_manager";
+        let problem = Diagnostic::warning("managed_by_nix", path, message.to_owned());
+        found.push(problem.fix("Check ~/.config/home-manager/home.nix. Settings that are there replace these the next time you run \"home-manager switch\"."));
+    }
+    found
 }
 
 /// Finds what the new config doesn't have anymore, and stays on the system anyway.
@@ -894,6 +993,17 @@ fn kept(from: &Applied, config: &Config, all: &[Step]) -> Vec<Diagnostic> {
             format!("The package repo {repo} stays, because other packages may come from it.");
         let path = "package_management.third_party_repos";
         found.push(Diagnostic::warning("repo_kept", path, message));
+    }
+    let has_nix = |config: &Config| {
+        let tools = config.config_management.as_ref();
+        let nix = tools.and_then(|tools| tools.nix.as_ref());
+        nix.is_some_and(|nix| nix.install == Some(true))
+    };
+    if has_nix(&from.config) && !has_nix(config) {
+        let message = "The folder /nix stays, with what was installed with Nix.";
+        let path = "config_management.nix.install";
+        let problem = Diagnostic::warning("nix_kept", path, message.to_owned());
+        found.push(problem.fix("To free the space, delete the folder."));
     }
     let (on, off) = (services(all, true), services(all, false));
     for service in services(&from.steps, false) {

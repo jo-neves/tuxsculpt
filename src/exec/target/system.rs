@@ -2,7 +2,7 @@
 
 use std::{fmt::Write as _, num::NonZeroU16};
 
-use super::init::enable_systemd_only;
+use super::{chroot::Chroot, init::enable_systemd_only, ufw};
 use crate::{
     config::{
         hardware::{Network, NetworkManager},
@@ -13,7 +13,7 @@ use crate::{
     },
     exec::{
         Failure, TARGET,
-        command::{Cmd, Runner, run_with_retries},
+        command::{Cmd, run_with_retries},
     },
     resolve::{DEFAULT_SWAP_FILE_GIB, Resolved},
 };
@@ -23,124 +23,6 @@ const SWAP_FILE: &str = "/swapfile";
 pub(in crate::exec) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 /// Where the config for `pacstrap` goes when the user chose the mirrors.
 const PACMAN_CONFIG: &str = "/run/tuxsculpt/pacman.conf";
-
-/// Runs programs and writes files inside the new system.
-#[derive(Clone, Copy)]
-pub(in crate::exec) struct Chroot<'a> {
-    pub(in crate::exec) runner: &'a dyn Runner,
-}
-
-impl Chroot<'_> {
-    pub(in crate::exec) fn command<'b>(
-        program: &'b str,
-        args: impl IntoIterator<Item = &'b str>,
-    ) -> Cmd {
-        Cmd::new("arch-chroot", [TARGET, program].into_iter().chain(args))
-    }
-
-    /// Returns a command that runs as a user, in `folder`, with only the variables of a new login.
-    /// The ones of this session lead to folders of this computer.
-    pub(in crate::exec) fn command_as<'b>(
-        user: &str,
-        home: &str,
-        folder: &str,
-        program: &str,
-        args: impl IntoIterator<Item = &'b str>,
-    ) -> Cmd {
-        let switch = [
-            TARGET,
-            "runuser",
-            "--user",
-            user,
-            "--",
-            "env",
-            "--ignore-environment",
-        ];
-        let login = [
-            format!("--chdir={folder}"),
-            format!("HOME={home}"),
-            format!("USER={user}"),
-            format!("LOGNAME={user}"),
-            // Only Alpine has programs in `/bin` that aren't in `/usr/bin` too.
-            "PATH=/usr/local/bin:/usr/bin:/bin".to_owned(),
-            "LANG=C.UTF-8".to_owned(),
-            program.to_owned(),
-        ];
-        let args = args.into_iter().map(str::to_owned);
-        Cmd::new(
-            "arch-chroot",
-            switch
-                .map(str::to_owned)
-                .into_iter()
-                .chain(login)
-                .chain(args),
-        )
-    }
-
-    pub(in crate::exec) fn run<'b>(
-        self,
-        program: &'b str,
-        args: impl IntoIterator<Item = &'b str>,
-    ) -> Result<String, Failure> {
-        self.runner.run(&Self::command(program, args))
-    }
-
-    /// Writes a file that belongs to root. It's written from inside the new system, so a link there
-    /// can't lead to a file of this one.
-    pub(in crate::exec) fn write(
-        self,
-        path: &str,
-        mode: &str,
-        text: impl Into<Vec<u8>>,
-    ) -> Result<(), Failure> {
-        self.write_as("root", path, mode, text)
-    }
-
-    /// Writes a file that belongs to a user and to the group of the same name.
-    pub(in crate::exec) fn write_for_user(
-        self,
-        user: &str,
-        path: &str,
-        mode: &str,
-        text: impl Into<Vec<u8>>,
-    ) -> Result<(), Failure> {
-        let args = [
-            "-D",
-            "--owner",
-            user,
-            "--group",
-            user,
-            "--mode",
-            mode,
-            "--",
-            "/dev/stdin",
-            path,
-        ];
-        let install = Self::command("install", args).input(text).writing(path);
-        self.runner.run(&install).map(|_| ())
-    }
-
-    pub(in crate::exec) fn write_as(
-        self,
-        owner: &str,
-        path: &str,
-        mode: &str,
-        text: impl Into<Vec<u8>>,
-    ) -> Result<(), Failure> {
-        let args = [
-            "-D",
-            "--owner",
-            owner,
-            "--mode",
-            mode,
-            "--",
-            "/dev/stdin",
-            path,
-        ];
-        let install = Self::command("install", args).input(text).writing(path);
-        self.runner.run(&install).map(|_| ())
-    }
-}
 
 /// Installs the smallest bootable set of packages, and the files that the next steps need.
 pub(in crate::exec) fn bootstrap(
@@ -444,10 +326,16 @@ pub(super) fn write_hosts(chroot: Chroot, hostname: &str) -> Result<(), Failure>
     chroot.write("/etc/hosts", "0644", hosts)
 }
 
+/// Lets printers answer through firewalld. The priority marks the rule as `tuxsculpt`'s, so that
+/// removing it leaves the user's and the distro's own rules alone.
+const FIREWALLD_PRINTERS: &str = r#"rule priority="5353" service name="mdns" accept"#;
+
+/// Sets up the SSH server, the firewall and automatic updates.
 pub(in crate::exec) fn configure_security(
     chroot: Chroot,
     security: &Security,
     distro: DistroName,
+    finds_printers: bool,
 ) -> Result<(), Failure> {
     let ssh = security.ssh.as_ref().filter(|ssh| ssh.enable == Some(true));
     if let Some(ssh) = ssh {
@@ -463,7 +351,22 @@ pub(in crate::exec) fn configure_security(
             DistroName::Alpine => "/etc/nftables.nft",
             DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => "/etc/nftables.conf",
         };
-        chroot.write(rules, "0644", firewall_rules(ssh))?;
+        chroot.write(rules, "0644", firewall_rules(ssh, finds_printers))?;
+    }
+    if security.firewall == Some(Firewall::Ufw) {
+        // It already lets printers answer.
+        ufw::configure(chroot, ssh.map(ssh_port))?;
+    }
+    if security.firewall == Some(Firewall::Firewalld) {
+        let option = if finds_printers { "add" } else { "remove" };
+        let option = format!("--{option}-rich-rule={FIREWALLD_PRINTERS}");
+        // Works without firewalld running, as while installing. Succeeds when there's nothing to do.
+        chroot.run("firewall-offline-cmd", [option.as_str()])?;
+    }
+    if security.automatic_updates == Some(true) && distro == DistroName::Fedora {
+        // Without this, it only downloads them. Debian's and Ubuntu's package installs them.
+        let settings = "# Written by tuxsculpt.\n[commands]\napply_updates = yes\n";
+        chroot.write("/etc/dnf/automatic.conf", "0644", settings)?;
     }
     Ok(())
 }
@@ -485,14 +388,24 @@ fn ssh_settings(ssh: &SshServer) -> String {
     settings
 }
 
-/// Blocks every connection from outside, except to the SSH server and to ports that containers
-/// publish. Docker's own rules can't let its traffic through, because a packet that any chain drops
+/// Returns the port of the SSH server.
+fn ssh_port(ssh: &SshServer) -> u16 {
+    ssh.port.map_or(SSH_PORT, NonZeroU16::get)
+}
+
+/// Blocks every connection from outside, except to the SSH server, from printers that answer, and to
+/// ports that containers publish. Docker's own rules can't let its traffic through, because a packet that any chain drops
 /// is dropped.
-fn firewall_rules(ssh: Option<&SshServer>) -> String {
+fn firewall_rules(ssh: Option<&SshServer>, finds_printers: bool) -> String {
     let ssh = ssh.map_or_default(|ssh| {
-        let port = ssh.port.map_or(SSH_PORT, NonZeroU16::get);
+        let port = ssh_port(ssh);
         format!("    tcp dport {port} accept\n")
     });
+    let printers = if finds_printers {
+        "    ip daddr 224.0.0.251 udp dport 5353 accept\n    ip6 daddr ff02::fb udp dport 5353 accept\n"
+    } else {
+        ""
+    };
     format!(
         "#!/usr/bin/nft -f\n\
          # Written by tuxsculpt.\n\
@@ -505,7 +418,7 @@ fn firewall_rules(ssh: Option<&SshServer>) -> String {
          iif lo accept\n    \
          meta l4proto {{ icmp, ipv6-icmp }} accept\n    \
          udp dport dhcpv6-client accept\n\
-         {ssh}  }}\n  \
+         {ssh}{printers}  }}\n  \
          chain forward {{\n    \
          type filter hook forward priority filter; policy drop;\n    \
          ct state established,related accept\n    \
@@ -748,7 +661,7 @@ mod tests {
     fn the_firewall_lets_ssh_in() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables", "ssh": { "enable": true, "port": 2222, "password_login": false, "root_login": false } })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Arch).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Arch, false).unwrap();
         assert!(
             runner
                 .find("/etc/nftables.conf")
@@ -765,6 +678,63 @@ mod tests {
     }
 
     #[test]
+    fn printers_can_answer_through_the_firewall() {
+        let runner = Recorder::default();
+        let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Debian, true).unwrap();
+        let rules = runner.find("/etc/nftables.conf");
+        assert!(rules.has_input("ip daddr 224.0.0.251 udp dport 5353 accept\n"));
+        assert!(!rules.has_input("tcp dport"));
+    }
+
+    /// Fedora's own rules can already have the service, so only this rule may go.
+    #[test]
+    fn firewalld_only_lets_printers_answer_while_they_are_looked_for() {
+        let security: Security =
+            serde_json::from_value(json!({ "firewall": "firewalld" })).unwrap();
+        for (finds_printers, option) in [(true, "--add-rich-rule"), (false, "--remove-rich-rule")] {
+            let runner = Recorder::default();
+            let distro = DistroName::Fedora;
+            configure_security(chroot(&runner), &security, distro, finds_printers).unwrap();
+            let rule = r#"rule priority="5353" service name="mdns" accept"#;
+            let command = runner.find("firewall-offline-cmd");
+            let (_, args, _) = command.parts();
+            assert_eq!(args.last(), Some(&format!("{option}={rule}").as_str()));
+            assert_eq!(runner.lines().len(), 1);
+        }
+    }
+
+    #[test]
+    fn ufw_lets_in_the_port_of_the_ssh_server() {
+        let runner = Recorder::default();
+        let security = serde_json::from_value(
+            json!({ "firewall": "ufw", "ssh": { "enable": true, "port": 2222 } }),
+        );
+        configure_security(
+            chroot(&runner),
+            &security.unwrap(),
+            DistroName::Debian,
+            false,
+        )
+        .unwrap();
+        runner.find("ufw allow 2222/tcp comment tuxsculpt");
+        assert!(!runner.lines().concat().contains("nftables"));
+    }
+
+    #[test]
+    fn fedora_installs_its_updates_by_itself() {
+        let runner = Recorder::default();
+        let security: Security =
+            serde_json::from_value(json!({ "automatic_updates": true })).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Fedora, false).unwrap();
+        let settings = runner.find("/etc/dnf/automatic.conf");
+        assert!(settings.has_input("[commands]\napply_updates = yes\n"));
+        let runner = Recorder::default();
+        configure_security(chroot(&runner), &security, DistroName::Debian, false).unwrap();
+        assert_eq!(runner.lines(), [""; 0]);
+    }
+
+    #[test]
     fn a_console_line_is_added_before_the_old_one_is_removed() {
         let runner = Recorder::default();
         set_inittab_line(chroot(&runner), "ttyS0", "ttyS0::respawn:getty").unwrap();
@@ -775,7 +745,7 @@ mod tests {
     fn without_ssh_the_firewall_stays_closed() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Arch).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Arch, false).unwrap();
         assert!(!runner.find("/etc/nftables.conf").has_input("tcp dport"));
         assert!(!runner.lines().concat().contains("sshd_config.d"));
     }
@@ -838,13 +808,13 @@ mod tests {
     fn fedora_reads_its_firewall_rules_elsewhere() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Fedora).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Fedora, false).unwrap();
         runner.find("/etc/sysconfig/nftables.conf");
     }
 
     #[test]
     fn the_firewall_lets_containers_connect() {
-        let rules = firewall_rules(None);
+        let rules = firewall_rules(None, false);
         let (_, forward) = rules.split_once("chain forward").unwrap();
         for rule in [
             "policy drop;\n",
@@ -861,7 +831,7 @@ mod tests {
     fn alpine_reads_its_firewall_rules_elsewhere() {
         let runner = Recorder::default();
         let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
-        configure_security(chroot(&runner), &security, DistroName::Alpine).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Alpine, false).unwrap();
         runner.find("/etc/nftables.nft");
     }
 }

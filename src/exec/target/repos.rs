@@ -1,11 +1,12 @@
-//! Package repos that `tuxsculpt` adds from the catalog's sources: apt's and dnf's settings, and
+//! Package repos that `tuxsculpt` adds from the catalog's sources: each package manager's settings, and
 //! the repo's key, checked against the fingerprints that the catalog pins.
 
 use std::fmt::Write as _;
 
-use super::system::Chroot;
+use super::{chroot::Chroot, packages};
 use crate::{
     catalog::{Catalog, Repo, RepoSource},
+    config::system::DistroName,
     exec::{
         Failure,
         command::{Cmd, Runner, run_with_retries},
@@ -26,6 +27,9 @@ pub(super) fn add(
 ) -> Result<(), Failure> {
     let sources = repo.sources(&resolved.target);
     let keys = pinned_keys(chroot, id, repo, &sources)?;
+    if resolved.target.distro == DistroName::Arch {
+        return add_to_pacman(chroot, id, repo, &sources, keys.as_deref());
+    }
     let uses_apt = resolved.target.distro.uses_apt();
     let key_file = if uses_apt {
         format!("/etc/apt/keyrings/tuxsculpt-{id}.asc")
@@ -37,6 +41,11 @@ pub(super) fn add(
     }
     let signed_by = keys.as_ref().map(|_| key_file.as_str());
     if uses_apt {
+        if let Some(origin) = &repo.only_missing_from {
+            // Before the repo itself, so that no update can take the others from it.
+            let path = format!("/etc/apt/preferences.d/tuxsculpt-{id}");
+            chroot.write(&path, "0644", apt_preferences(origin))?;
+        }
         let settings = apt_sources(&sources, signed_by);
         let path = format!("/etc/apt/sources.list.d/tuxsculpt-{id}.sources");
         return chroot.write(&path, "0644", settings);
@@ -244,6 +253,46 @@ fn apt_sources(sources: &[RepoSource], signed_by: Option<&str>) -> String {
     text
 }
 
+/// Returns apt's preferences that leave a package to the distro when both have it. A priority of 100
+/// is lower than the distro's 500, and still lets updates in for what came from the repo. `origin` is
+/// the repo's own name, because its server can also be a mirror of the distro.
+fn apt_preferences(origin: &str) -> String {
+    format!("# Written by tuxsculpt.\n\nPackage: *\nPin: release o={origin}\nPin-Priority: 100\n")
+}
+
+/// Adds a repo to pacman, after Arch's own, whose packages win when both have them.
+fn add_to_pacman(
+    chroot: Chroot,
+    id: &str,
+    repo: &Repo,
+    sources: &[RepoSource],
+    keys: Option<&str>,
+) -> Result<(), Failure> {
+    if let Some(keys) = keys {
+        let file = format!("/etc/pacman.d/tuxsculpt-{id}.asc");
+        chroot.write(&file, "0644", keys)?;
+        let signed = trust(chroot, repo, &file);
+        // pacman-key leaves it running, and then the disk can't be unmounted.
+        let agent = ["--homedir", "/etc/pacman.d/gnupg", "--kill", "all"];
+        let stopped = chroot.run("gpgconf", agent);
+        signed?;
+        stopped?;
+    }
+    let servers = sources
+        .iter()
+        .map(|source| format!("Server = {}\n", source.url));
+    packages::add_pacman_repo(chroot, id, &servers.collect::<String>())
+}
+
+/// Makes pacman accept packages signed with the keys in `file`.
+fn trust(chroot: Chroot, repo: &Repo, file: &str) -> Result<(), Failure> {
+    chroot.run("pacman-key", ["--add", file])?;
+    let keys = repo.keys.iter().map(String::as_str);
+    chroot
+        .run("pacman-key", ["--lsign-key"].into_iter().chain(keys))
+        .map(|_| ())
+}
+
 /// Returns `sources` in dnf's format, 1 section each.
 fn dnf_repos(id: &str, name: &str, sources: &[RepoSource], signed_by: Option<&str>) -> String {
     let mut text = "# Written by tuxsculpt.\n".to_owned();
@@ -293,6 +342,37 @@ mod tests {
     fn add_docker(runner: &Recorder, resolved: &Resolved) -> Result<(), Failure> {
         let repo = Catalog::get().repo("docker").unwrap();
         add(Chroot { runner }, resolved, "docker", repo)
+    }
+
+    #[test]
+    fn another_distro_s_repo_only_adds_what_is_missing() {
+        let mint = Catalog::get().repo("linuxmint").unwrap();
+        let runner = recorder(&mint.keys[0]);
+        let resolved = resolved(&json!({ "distro": { "name": "ubuntu", "release": "26.04" } }));
+        add(Chroot { runner: &runner }, &resolved, "linuxmint", mint).unwrap();
+        let preferences = runner.find("/etc/apt/preferences.d/tuxsculpt-linuxmint");
+        assert!(preferences.has_input("Package: *\nPin: release o=linuxmint\nPin-Priority: 100\n"));
+        let sources = runner.find("sources.list.d/tuxsculpt-linuxmint.sources");
+        assert!(sources.has_input("Suites: adrien\n"));
+        let docker = recorder(DOCKER);
+        add_docker(&docker, &resolved).unwrap();
+        assert!(!docker.lines().concat().contains("preferences.d"));
+    }
+
+    #[test]
+    fn pacman_trusts_the_pinned_key_and_prefers_arch() {
+        let repo = Catalog::get().repo("cachyos").unwrap();
+        let runner = recorder(&repo.keys[0]).answer("/etc/pacman.conf", "[options]\n\n[core]\n");
+        let resolved = resolved(&json!({}));
+        add(Chroot { runner: &runner }, &resolved, "cachyos", repo).unwrap();
+        runner.find("pacman-key --add /etc/pacman.d/tuxsculpt-cachyos.asc");
+        runner.find(&format!("pacman-key --lsign-key {}", repo.keys[0]));
+        let settings = runner.find("/dev/stdin /etc/pacman.conf");
+        assert!(settings.has_input(
+            "[core]\n\n[cachyos]\nServer = https://mirror.cachyos.org/repo/$arch/$repo\n"
+        ));
+        // Otherwise the disk couldn't be unmounted.
+        runner.find("gpgconf --homedir /etc/pacman.d/gnupg --kill all");
     }
 
     #[test]

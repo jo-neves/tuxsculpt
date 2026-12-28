@@ -2,14 +2,20 @@
 
 use std::fmt::Write as _;
 
-use super::{home, palette::Palette, shell::bar_command, system::Chroot, theme::WALLPAPER};
+use super::{
+    chroot::Chroot,
+    home,
+    palette::Palette,
+    shell::bar_command,
+    theme::{WALLPAPER, has_wallpaper},
+};
 use crate::{
     config::{
         desktop::{DesktopEnvironment, DisplayManager, FontHinting, FontRendering, SubpixelOrder},
         hardware::AudioServer,
         system::DistroName,
     },
-    exec::Failure,
+    exec::{Failure, succeeded},
     resolve::Resolved,
 };
 
@@ -46,6 +52,10 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         let settings = "# Written by tuxsculpt.\n[Theme]\nCurrent=breeze\n";
         chroot.write("/etc/sddm.conf.d/10-tuxsculpt.conf", "0644", settings)?;
     }
+    if desktop.display_manager == Some(DisplayManager::Gdm) {
+        let environments = desktop.environments.as_deref().unwrap_or_default();
+        choose_session(chroot, resolved, environments)?;
+    }
     for environment in desktop.environments.iter().flatten() {
         match environment {
             DesktopEnvironment::Hyprland => hyprland(chroot, resolved)?,
@@ -66,6 +76,53 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         }
     }
     Ok(())
+}
+
+/// Makes GDM sign users in to the first of the `environments`. It starts GNOME otherwise, which some
+/// distros install with it. Users who already have a session keep it.
+fn choose_session(
+    chroot: Chroot,
+    resolved: &Resolved,
+    environments: &[DesktopEnvironment],
+) -> Result<(), Failure> {
+    if environments.contains(&DesktopEnvironment::Gnome) {
+        return Ok(());
+    }
+    let Some(&first) = environments.first() else {
+        return Ok(());
+    };
+    let settings = format!("[User]\nSession={}\nSystemAccount=false\n", session(first));
+    for account in home::accounts(resolved) {
+        let path = format!("/var/lib/AccountsService/users/{}", account.name.as_str());
+        if succeeded(chroot.run("test", ["-e", &path]))? {
+            continue;
+        }
+        // Not recorded as a file of tuxsculpt, because it changes when the user picks another one.
+        let args = ["-D", "--mode", "0600", "--", "/dev/stdin", &path];
+        let install = Chroot::command("install", args).input(settings.as_str());
+        chroot.runner.run(&install)?;
+    }
+    Ok(())
+}
+
+/// Returns the name that a desktop's session has on sign-in screens.
+fn session(environment: DesktopEnvironment) -> &'static str {
+    match environment {
+        DesktopEnvironment::Kde => "plasma",
+        DesktopEnvironment::Gnome => "gnome",
+        DesktopEnvironment::Xfce => "xfce",
+        DesktopEnvironment::Lxqt => "lxqt",
+        DesktopEnvironment::Cinnamon => "cinnamon",
+        DesktopEnvironment::Mate => "mate",
+        DesktopEnvironment::Budgie => "budgie-desktop",
+        DesktopEnvironment::Cosmic => "cosmic",
+        DesktopEnvironment::Hyprland => "hyprland",
+        DesktopEnvironment::Sway => "sway",
+        DesktopEnvironment::Niri => "niri",
+        DesktopEnvironment::River => "river",
+        DesktopEnvironment::Bspwm => "bspwm",
+        DesktopEnvironment::I3 => "i3",
+    }
 }
 
 /// Returns the program that asks for the administrator's password in window managers. Arch's
@@ -150,8 +207,7 @@ fn starts_sound(resolved: &Resolved) -> bool {
 
 /// Returns the program that draws the theme's wallpaper.
 fn wallpaper(resolved: &Resolved) -> Option<String> {
-    let themes = resolved.config.themes.as_ref();
-    themes.map(|_| format!("swaybg --mode fill --image {WALLPAPER}"))
+    has_wallpaper(resolved).then(|| format!("swaybg --mode fill --image {WALLPAPER}"))
 }
 
 /// Returns the programs that window managers start: the one that asks for the administrator's
@@ -189,7 +245,7 @@ fn hyprland(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
 fn sway(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let palette = Palette::of(resolved.config.themes.as_ref());
     let mut settings = palette.fill_in(SWAY, &[("keyboard", &keyboard(resolved))]);
-    if resolved.config.themes.is_some() {
+    if has_wallpaper(resolved) {
         // Sway's own config sets a wallpaper too. A second program could draw below or above it.
         let _ = writeln!(settings, "output * bg {WALLPAPER} fill");
     }
@@ -513,6 +569,43 @@ mod tests {
             assert!(!other.lines().concat().contains("pipewire.conf.d"));
             assert!(!other.find("60-tuxsculpt.conf").has_input("exec pipewire"));
         }
+    }
+
+    #[test]
+    fn a_theme_without_a_wallpaper_does_not_point_to_one() {
+        let config = json!({
+            "distro": { "name": "ubuntu" },
+            "desktop": { "environments": ["sway"] },
+            "themes": { "theme": "yaru" },
+        });
+        let resolved = resolved(&config);
+        let runner = Recorder::default();
+        configure(Chroot { runner: &runner }, &resolved).unwrap();
+        let sway = runner.find("/etc/sway/config.d/60-tuxsculpt.conf");
+        assert!(!sway.has_input(WALLPAPER));
+        assert_eq!(wallpaper(&resolved), None);
+    }
+
+    #[test]
+    fn gdm_starts_the_chosen_desktop_instead_of_gnome() {
+        let with = |environments: &[&str], runner: &Recorder| {
+            let config = json!({
+                "desktop": { "environments": environments, "display_manager": "gdm" },
+                "users": { "accounts": [{ "name": "ana", "password": { "secret": "ana" } }] },
+            });
+            configure(Chroot { runner }, &resolved(&config)).unwrap();
+        };
+        let file = "/dev/stdin /var/lib/AccountsService/users/ana";
+        let runner = Recorder::default().fail("test -e");
+        with(&["cosmic", "kde"], &runner);
+        assert!(runner.find(file).has_input("[User]\nSession=cosmic\n"));
+        let runner = Recorder::default().fail("test -e");
+        with(&["cosmic", "gnome"], &runner);
+        assert!(!runner.lines().concat().contains(file));
+        // The user picked another one since.
+        let runner = Recorder::default();
+        with(&["cosmic"], &runner);
+        assert!(!runner.lines().concat().contains(file));
     }
 
     #[test]

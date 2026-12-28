@@ -4,7 +4,7 @@ use super::Checker;
 use crate::{
     catalog::{Availability, Catalog, Entry, RepoOwner, Source},
     config::{
-        desktop::DesktopEnvironment,
+        desktop::{DesktopEnvironment, Theme},
         security::{Account, Firewall, TorLevel, TorTransport},
         software::{AurHelper, GitSigning, PackageManager},
         system::DistroName,
@@ -265,7 +265,31 @@ impl Checker<'_> {
     pub(super) fn theme(&mut self) {
         let desktop = self.config.desktop.as_ref();
         let environments = desktop.and_then(|desktop| desktop.environments.as_ref());
-        if self.config.themes.is_none() {
+        let Some(themes) = &self.config.themes else {
+            return;
+        };
+        if let Some(theme @ (Theme::MintY | Theme::Yaru)) = themes.theme {
+            let others = environments.into_iter().flatten().any(|environment| {
+                !matches!(
+                    environment,
+                    DesktopEnvironment::Gnome
+                        | DesktopEnvironment::Cinnamon
+                        | DesktopEnvironment::Mate
+                        | DesktopEnvironment::Budgie
+                )
+            });
+            if others {
+                let name = if theme == Theme::Yaru {
+                    "Yaru"
+                } else {
+                    "Mint-Y"
+                };
+                let message = format!("{name} only changes GNOME, Cinnamon, MATE and Budgie.");
+                self.report(
+                    Diagnostic::warning("theme_not_for_desktop", "themes.theme", message)
+                        .fix("Choose another theme, or keep it if you're fine with this."),
+                );
+            }
             return;
         }
         let names: Vec<_> = environments

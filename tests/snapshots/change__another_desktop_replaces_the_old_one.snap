@@ -4,7 +4,7 @@ expression: steps(&plan)
 ---
 preflight.check: Check the computer
 services.stop: Turn off 1 service: sddm [sddm]
-packages.remove: Remove 3 packages [konsole plasma-meta sddm]
+packages.remove: Remove 4 packages [dolphin konsole plasma-meta sddm]
 desktop.packages: Install 2 packages [gdm gnome]
 configure.desktop: Set up the desktop
 configure.themes: Apply the theme

@@ -18,9 +18,10 @@ expression: steps(&plan)
   configure.hardware: Set up devices
   configure.graphics: Set up graphics
   configure.audio: Set up sound
+  configure.printing: Set up printing
   configure.security: Set up security
   packages.flathub: Add Flathub
-  desktop.packages: Install 8 packages [sddm plasma-desktop plasma-workspace konsole sddm-breeze libglvnd-gles google-noto-sans-fonts google-noto-color-emoji-fonts]
+  desktop.packages: Install 14 packages [sddm plasma-desktop plasma-workspace konsole sddm-breeze libglvnd-gles dolphin plasma-discover plasma-nm plasma-pa kscreen bluedevil google-noto-sans-fonts google-noto-color-emoji-fonts]
   configure.desktop: Set up the desktop
   configure.fonts: Set up fonts
   services.enable: Turn on 6 services: sddm, bluetooth, NetworkManager, cups, avahi-daemon, firewalld

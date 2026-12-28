@@ -4,9 +4,11 @@
 # "package_management.third_party_repos".
 #
 # "sources.<distro>" says where a repo's packages are, for the repos that tuxsculpt adds by writing
-# apt's or dnf's settings. "{codename}" is the release's name, such as "trixie". "keys" pins the
+# apt's, dnf's or pacman's settings. "{codename}" is the release's name, such as "trixie". "keys" pins the
 # fingerprints of the primary keys that sign them: the key file is downloaded at install time, and
 # only these keys are kept from it. A source without "key" is signed with the distro's own keys.
+# "only_missing_from" is for apt repos of other distros, whose packages would replace this one's. It's the
+# "Origin" in the repo's Release file.
 # Checked on 2026-12-22. Where the vendor's install guide publishes a fingerprint, it's the same.
 
 [multilib]
@@ -95,6 +97,25 @@ keys = ["DBA36B5181D0C816F630E889D980A17457F6FB06"]
 sources.debian = [{ url = "https://updates.signal.org/desktop/apt", suite = "xenial", components = ["main"], key = "https://updates.signal.org/desktop/apt/keys.asc" }]
 sources.ubuntu = [{ url = "https://updates.signal.org/desktop/apt", suite = "xenial", components = ["main"], key = "https://updates.signal.org/desktop/apt/keys.asc" }]
 
+[pop-os]
+name = "Pop!_OS"
+owner = "vendor"
+homepage = "https://system76.com/pop"
+keys = ["63C46DF0140D738961429F4E204DD8AEC33A7AFF"]
+only_missing_from = "pop-os-release"
+sources.ubuntu = [{ url = "https://apt.pop-os.org/release", suite = "{codename}", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x63C46DF0140D738961429F4E204DD8AEC33A7AFF" }]
+
+[linuxmint]
+name = "Linux Mint"
+owner = "vendor"
+homepage = "https://linuxmint.com"
+keys = ["302F0738F465C1535761F965A6616109451BBBF2"]
+only_missing_from = "linuxmint"
+# Mint's own server has no HTTPS, so this is a mirror. Each suite is the Mint made from that release.
+sources."debian@13" = [{ url = "https://mirrors.edge.kernel.org/linuxmint-packages", suite = "gigi", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x302F0738F465C1535761F965A6616109451BBBF2" }]
+sources."ubuntu@24.04" = [{ url = "https://mirrors.edge.kernel.org/linuxmint-packages", suite = "zena", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x302F0738F465C1535761F965A6616109451BBBF2" }]
+sources."ubuntu@26.04" = [{ url = "https://mirrors.edge.kernel.org/linuxmint-packages", suite = "adrien", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x302F0738F465C1535761F965A6616109451BBBF2" }]
+
 [mise]
 name = "mise"
 owner = "vendor"
@@ -109,6 +130,8 @@ homepage = "https://rpmfusion.org"
 name = "CachyOS"
 owner = "community"
 homepage = "https://cachyos.org"
+keys = ["882DCFE48E2051D48E2562ABF3B607488DB35A47"]
+sources.arch = [{ url = "https://mirror.cachyos.org/repo/$arch/$repo", key = "https://raw.githubusercontent.com/CachyOS/CachyOS-PKGBUILDS/master/cachyos-keyring/cachyos.gpg" }]
 
 [xanmod]
 name = "XanMod"

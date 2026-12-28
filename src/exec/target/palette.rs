@@ -59,7 +59,8 @@ fn rgb(bare: &str) -> String {
 /// Returns the name of the chosen theme's palette in `assets/palettes.toml`.
 fn name(themes: &Themes) -> &'static str {
     match themes.theme {
-        None => DEFAULT,
+        // These come with their own files, so only bars and wallpapers use the palette.
+        None | Some(Theme::MintY | Theme::Yaru) => DEFAULT,
         Some(Theme::Nord) => "nord",
         Some(Theme::Dracula) => "dracula",
         Some(Theme::Gruvbox) => "gruvbox",

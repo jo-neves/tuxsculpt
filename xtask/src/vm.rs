@@ -12,6 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Kernel parameters that let tests read an installed system's console. The kernel only writes errors
+/// there, because its other messages would land in the middle of a command's output.
+pub(crate) const CONSOLE_PARAMETERS: [&str; 3] = ["console=tty0", "console=ttyS0", "loglevel=4"];
+/// Waits until an installed system can look up names on the internet.
+pub(crate) const LOOKS_UP_NAMES: &str =
+    "timeout 60 sh -c 'until getent hosts debian.org; do sleep 2; done'";
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
 const FIRMWARE_VARIABLES: &str = "/usr/share/OVMF/OVMF_VARS.fd";
 const PROCESSORS: &str = "4";

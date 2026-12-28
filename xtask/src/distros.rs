@@ -13,7 +13,7 @@ use crate::{
         AGREE, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted, new_disk,
         prepare, secrets, share_login, step, write,
     },
-    vm::{Firmware, Setup, Vm},
+    vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
 
 const LIVE: &str = "live-distros";
@@ -49,9 +49,12 @@ struct System {
     kernel_mark: &'static str,
     /// Builds a disk image, and starts a computer from a copy of it.
     is_image: bool,
+    /// The preset it starts from, which is then checked too. It also gets Ansible, and Nix where
+    /// that works.
+    preset: Option<&'static str>,
 }
 
-const SYSTEMS: [System; 15] = [
+const SYSTEMS: [System; 17] = [
     System {
         name: "fedora-limine",
         distro: "fedora",
@@ -66,6 +69,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "debian",
@@ -81,6 +85,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "debian-luks",
@@ -96,6 +101,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "ubuntu",
@@ -111,6 +117,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "ubuntu-luks",
@@ -126,6 +133,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "fedora",
@@ -141,6 +149,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "fedora-luks",
@@ -156,6 +165,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "debian-systemd-boot",
@@ -171,6 +181,7 @@ const SYSTEMS: [System; 15] = [
         kernel: Some(("backports", None)),
         kernel_mark: "bpo",
         is_image: false,
+        preset: None,
     },
     System {
         name: "ubuntu-systemd-boot",
@@ -186,6 +197,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "fedora-systemd-boot",
@@ -201,6 +213,7 @@ const SYSTEMS: [System; 15] = [
         kernel: Some(("kernel-vanilla", Some("kernel-vanilla"))),
         kernel_mark: "vanilla",
         is_image: false,
+        preset: None,
     },
     System {
         name: "alpine",
@@ -216,6 +229,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "alpine-luks",
@@ -231,6 +245,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "alpine-image",
@@ -246,6 +261,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: true,
+        preset: None,
     },
     System {
         name: "debian-openrc",
@@ -261,6 +277,7 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: false,
+        preset: None,
     },
     System {
         name: "debian-runit",
@@ -276,6 +293,39 @@ const SYSTEMS: [System; 15] = [
         kernel: None,
         kernel_mark: "",
         is_image: true,
+        preset: None,
+    },
+    System {
+        name: "debian-server",
+        distro: "debian",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: Some("systemd-networkd"),
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: Some("debian-server"),
+    },
+    System {
+        name: "alpine-server",
+        distro: "alpine",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: Some("alpine-server"),
     },
 ];
 
@@ -315,9 +365,18 @@ fn config(system: &System) -> Value {
     // Alpine's own shell doesn't tell the console when it's ready. Its keymaps have other names.
     let shell = system.is_alpine().then_some("bash");
     let keymap = system.is_alpine().then_some("pt");
+    let security = match system.preset {
+        Some(_) => json!({}),
+        None => json!({ "firewall": "nftables", "ssh": { "enable": true, "root_login": false } }),
+    };
+    let tools = system.preset.map(|_| {
+        let nix = (!system.is_alpine()).then(|| json!({ "install": true, "home_manager": true }));
+        json!({ "ansible": { "install": true, "scaffold": true }, "nix": nix })
+    });
     json!({
+        "extends": system.preset,
         "distro": { "name": system.distro },
-        "init": system.init,
+        "init": system.init.or(system.is_alpine().then_some("openrc")),
         "kernel": kernel,
         "package_management": repos,
         "disk": {
@@ -331,7 +390,7 @@ fn config(system: &System) -> Value {
             "loader": system.loader,
             "firmware": firmware,
             "timeout_seconds": 1,
-            "kernel_parameters": ["console=tty0", "console=ttyS0"],
+            "kernel_parameters": CONSOLE_PARAMETERS,
         },
         "locale": { "language": "en_US", "timezone": "Europe/Lisbon", "console_keymap": keymap, "keyboard_layouts": ["pt", "us"], "ntp": true },
         "network": { "hostname": HOSTNAME, "manager": system.network },
@@ -343,7 +402,8 @@ fn config(system: &System) -> Value {
         }] },
         "graphics": graphics,
         "apps": { "catalog": apps },
-        "security": { "firewall": "nftables", "ssh": { "enable": true, "root_login": false } },
+        "security": security,
+        "config_management": tools,
     })
 }
 
@@ -520,6 +580,11 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     } else {
         ("/etc/default/keyboard", "ssh", "sudo apt-get update")
     };
+    let firewall = if system.preset.is_some() {
+        "sudo ufw status | grep -E '^22/tcp +ALLOW'"
+    } else {
+        "sudo nft list ruleset | grep 'tcp dport 22'"
+    };
     for check in [
         &format!(". /etc/os-release && test \"$ID\" = {}", system.distro),
         // Signing in gives a session, which desktops and `systemctl --user` need.
@@ -540,8 +605,8 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
                 "systemd-networkd"
             }
         ),
-        "sudo nft list ruleset | grep 'tcp dport 22'",
-        "timeout 60 sh -c 'until getent hosts debian.org; do sleep 2; done'",
+        firewall,
+        LOOKS_UP_NAMES,
         "sudo sshd -T | grep -i 'permitrootlogin no'",
         "test \"$(sudo stat -c %a /var/lib/tuxsculpt/state.json)\" = 600",
         "test ! -e /usr/sbin/policy-rc.d",
@@ -561,7 +626,7 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     if system.encrypted {
         vm.run("lsblk --noheadings --output TYPE | grep crypt")?;
     }
-    for check in app_checks(system) {
+    for check in app_checks(system).into_iter().chain(preset_checks(system)) {
         vm.run(&check)?;
     }
     if !system.kernel_mark.is_empty() {
@@ -611,7 +676,7 @@ fn alpine_works(vm: &mut Vm, system: &System) -> Result<(), String> {
         &format!("rc-service {network} status"),
         &format!("grep {swap} /proc/swaps"),
         "sudo nft list ruleset | grep 'tcp dport 22'",
-        "timeout 60 sh -c 'until getent hosts alpinelinux.org; do sleep 2; done'",
+        LOOKS_UP_NAMES,
         "sudo sshd -T | grep -i 'permitrootlogin no'",
         "test \"$(sudo stat -c %a /var/lib/tuxsculpt/state.json)\" = 600",
         "test -s /etc/machine-id",
@@ -624,7 +689,7 @@ fn alpine_works(vm: &mut Vm, system: &System) -> Result<(), String> {
     if system.encrypted {
         vm.run("sudo cryptsetup status root | grep LUKS")?;
     }
-    for check in app_checks(system) {
+    for check in app_checks(system).into_iter().chain(preset_checks(system)) {
         vm.run(&check)?;
     }
     Ok(())
@@ -669,7 +734,7 @@ fn debian_works_without_systemd(vm: &mut Vm, system: &System) -> Result<(), Stri
         "timeout 10 bash -c 'read -r banner < /dev/tcp/127.0.0.1/22; echo $banner' | grep SSH",
         &format!("grep {swap} /proc/swaps"),
         "sudo nft list ruleset | grep 'tcp dport 22'",
-        "timeout 60 sh -c 'until getent hosts debian.org; do sleep 2; done'",
+        LOOKS_UP_NAMES,
         "sudo sshd -T | grep -i 'permitrootlogin no'",
         "test \"$(sudo stat -c %a /var/lib/tuxsculpt/state.json)\" = 600",
         "test -s /etc/machine-id",
@@ -682,11 +747,47 @@ fn debian_works_without_systemd(vm: &mut Vm, system: &System) -> Result<(), Stri
     if system.encrypted {
         vm.run("lsblk --noheadings --output TYPE | grep crypt")?;
     }
-    for check in app_checks(system) {
+    for check in app_checks(system).into_iter().chain(preset_checks(system)) {
         vm.run(&check)?;
     }
     Ok(())
 }
+
+/// Returns whether a system starts from the preset `name`.
+#[cfg(test)]
+pub(crate) fn uses_preset(name: &str) -> bool {
+    SYSTEMS.iter().any(|system| system.preset == Some(name))
+}
+
+/// Returns the commands that show that a preset did what the rest doesn't check.
+fn preset_checks(system: &System) -> Vec<String> {
+    if system.preset.is_none() {
+        return Vec::new();
+    }
+    // Nothing is left to do, because it was written from what was installed.
+    let mut checks = vec![format!(
+        "cd ~/ansible && ansible-playbook --inventory inventory.ini --check --extra-vars ansible_become_password={PASSWORD} playbook.yml | tee ~/ansible.txt; \
+         cd; grep 'changed=0 .*unreachable=0 .*failed=0 ' ~/ansible.txt"
+    )];
+    if !system.is_alpine() {
+        checks.extend(
+            [
+                "sudo aa-status --enabled",
+                "systemctl is-enabled unattended-upgrades && grep 'Unattended-Upgrade \"1\"' /etc/apt/apt.conf.d/20auto-upgrades",
+            ]
+            .map(str::to_owned),
+        );
+        checks.extend(NIX_CHECKS.map(str::to_owned));
+    }
+    checks
+}
+
+/// Shows that a user can install packages with Nix, and that Home Manager applied their settings.
+pub(crate) const NIX_CHECKS: [&str; 3] = [
+    "nix store info",
+    "~/.nix-profile/bin/home-manager generations | grep -w id",
+    "~/.nix-profile/bin/home-manager switch",
+];
 
 /// Returns the commands that show the vendors' apps were installed from their repos, and work.
 fn app_checks(system: &System) -> Vec<String> {

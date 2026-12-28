@@ -4,22 +4,22 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, Target},
     config::{
         desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
-        security::Firewall,
+        security::{AccessControl, Firewall},
         storage::{DiskScheme, Filesystem, OtherSystem, SwapKind, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, SnapshotTool},
     },
     diagnostic::Diagnostic,
-    exec::target::boot::limine,
+    exec::target::releases,
     plan::{Action, Manager, Plan},
     resolve::Resolved,
 };
 
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 58] = [
+const SUPPORTED: [&str; 64] = [
     "distro",
     "kernel.build",
     "kernel.source",
@@ -73,8 +73,14 @@ const SUPPORTED: [&str; 58] = [
     "apps.catalog",
     "apps.custom",
     "post_install",
+    "printing",
+    "security.access_control",
+    "security.automatic_updates",
     "security.firewall",
     "security.ssh",
+    "gaming",
+    "config_management.ansible",
+    "config_management.nix",
     "services.cloud_init",
     "services.enable",
     "services.disable",
@@ -87,7 +93,7 @@ const ARCH_ONLY: [&str; 2] = [
 ];
 
 /// The fields of [`SUPPORTED`] that don't work on Alpine yet.
-const NOT_ON_ALPINE: [&str; 1] = ["services.cloud_init"];
+const NOT_ON_ALPINE: [&str; 3] = ["config_management.nix", "printing", "services.cloud_init"];
 
 /// The desktops that Alpine's own setup tool installs. Nothing says that the others work there.
 const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
@@ -101,7 +107,14 @@ const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
 
 /// The fields of [`SUPPORTED`] that don't work on Debian without systemd yet. Desktops and sound
 /// start through systemd's user services.
-const NOT_WITHOUT_SYSTEMD: [&str; 3] = ["audio", "desktop", "services.cloud_init"];
+const NOT_WITHOUT_SYSTEMD: [&str; 6] = [
+    "audio",
+    "config_management.nix",
+    "desktop",
+    "printing",
+    "security.automatic_updates",
+    "services.cloud_init",
+];
 
 /// Returns whether everything inside a field can be installed on `distro` with `init`.
 fn is_supported_field(path: &str, distro: DistroName, init: Init) -> bool {
@@ -134,7 +147,7 @@ pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<
     problems.extend(
         plan.steps
             .iter()
-            .filter(|step| !is_supported(&step.action, resolved.target.distro))
+            .filter(|step| !is_supported(&step.action, &resolved.target))
             .map(|step| {
                 // The step's description says it best, and it has no field of its own.
                 Diagnostic {
@@ -205,12 +218,8 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .as_ref()
         .and_then(|encryption| encryption.unlock.as_ref());
     let manager = config.network.as_ref().and_then(|network| network.manager);
-    let security = config.security.as_ref();
-    let firewall = security.and_then(|security| security.firewall);
-    let ssh = security.and_then(|security| security.ssh.as_ref());
-    let has_other_ssh_port = ssh.is_some_and(|ssh| {
-        ssh.enable == Some(true) && ssh.port.is_some_and(|port| port.get() != 22)
-    });
+    let tools = config.config_management.as_ref();
+    let nix = tools.and_then(|tools| tools.nix.as_ref());
     let hybrid = config
         .graphics
         .as_ref()
@@ -273,9 +282,52 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "Only \"offload\" can be set up so far.",
         ),
         (
-            firewall != Some(Firewall::Ufw),
+            // Its Nix is older than what Home Manager's packages need.
+            nix.is_none_or(|nix| nix.home_manager != Some(true))
+                || resolved.target.distro != DistroName::Debian
+                || resolved.target.release != "12",
+            "config_management.nix.home_manager",
+            "Home Manager can't be set up on Debian 12, because its Nix is too old. Use Debian 13.",
+        ),
+    ];
+    distro_values(resolved)
+        .into_iter()
+        .chain(loader_values(resolved))
+        .chain(snapshot_values(resolved))
+        .chain(security_values(resolved))
+        .chain(checks)
+        .filter(|(is_supported, _, _)| !is_supported)
+        .map(|(_, path, message)| not_yet(path, message))
+        .collect()
+}
+
+/// Checks the firewall, SSH and access control, like [`distro_values`].
+fn security_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 4] {
+    let security = resolved.config.security.as_ref();
+    let firewall = security.and_then(|security| security.firewall);
+    let access_control = security.and_then(|security| security.access_control);
+    let ssh = security.and_then(|security| security.ssh.as_ref());
+    let has_other_ssh_port = ssh.is_some_and(|ssh| {
+        ssh.enable == Some(true) && ssh.port.is_some_and(|port| port.get() != 22)
+    });
+    [
+        (
+            firewall != Some(Firewall::Ufw)
+                || (resolved.init == Init::Systemd && resolved.target.distro != DistroName::Fedora),
             "security.firewall",
-            "ufw can't be set up yet.",
+            "ufw can only be set up on Arch, Debian and Ubuntu with systemd so far.",
+        ),
+        (
+            match access_control {
+                // Debian's and Ubuntu's kernels turn it on, and Arch's needs a kernel parameter.
+                Some(AccessControl::Apparmor) => {
+                    resolved.target.distro.uses_apt() && resolved.init == Init::Systemd
+                }
+                Some(AccessControl::Selinux) => resolved.target.distro == DistroName::Fedora,
+                Some(AccessControl::None) | None => true,
+            },
+            "security.access_control",
+            "Only AppArmor on Debian and Ubuntu with systemd, and SELinux on Fedora can be set up so far.",
         ),
         (
             firewall != Some(Firewall::Firewalld) || !has_other_ssh_port,
@@ -288,40 +340,31 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "security.ssh.port",
             "Fedora can't use another SSH port yet, because SELinux blocks it. Use port 22.",
         ),
-    ];
-    distro_values(resolved)
-        .into_iter()
-        .chain(loader_values(resolved))
-        .chain(snapshot_values(resolved))
-        .chain(checks)
-        .filter(|(is_supported, _, _)| !is_supported)
-        .map(|(_, path, message)| not_yet(path, message))
-        .collect()
+    ]
 }
 
 /// Checks how snapshots are taken, like [`distro_values`].
-fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3] {
+fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 2] {
     let config = &resolved.config;
     let snapshots = config.snapshots.as_ref();
-    let snapshots = snapshots.and_then(|snapshots| snapshots.tool);
+    let has_snapshots = snapshots
+        .and_then(|snapshots| snapshots.tool)
+        .is_some_and(|tool| tool != SnapshotTool::None);
     let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
     let swap = swap.and_then(|swap| swap.kind);
     [
         (
-            snapshots != Some(SnapshotTool::Timeshift),
-            "snapshots.tool",
-            "Timeshift can't be set up yet. Use Snapper on btrfs.",
-        ),
-        (
             // btrfs can't take a snapshot of a subvolume with a swap file that's in use.
-            snapshots != Some(SnapshotTool::Snapper) || swap != Some(SwapKind::File),
+            !has_snapshots
+                || resolved.filesystem != Filesystem::Btrfs
+                || swap != Some(SwapKind::File),
             "disk.swap",
-            "Snapper can't work next to a swap file yet. Use a swap partition or zram.",
+            "Snapshots on btrfs can't work next to a swap file yet. Use a swap partition or zram.",
         ),
         (
-            snapshots != Some(SnapshotTool::Snapper) || resolved.init == Init::Systemd,
+            !has_snapshots || resolved.init == Init::Systemd,
             "snapshots.tool",
-            "Snapper needs systemd so far.",
+            "Snapshots need systemd so far.",
         ),
     ]
 }
@@ -507,8 +550,8 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Returns whether `apply` can run a step on `distro` so far.
-fn is_supported(action: &Action, distro: DistroName) -> bool {
+/// Returns whether `apply` can run a step on `target` so far.
+fn is_supported(action: &Action, target: &Target) -> bool {
     match action {
         Action::InstallPackages { manager, .. } => {
             matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
@@ -520,10 +563,10 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         Action::AddRepo { repo, .. } => {
             let from_sources = Catalog::get()
                 .repo(repo)
-                .is_some_and(|repo| repo.has_sources(distro));
+                .is_some_and(|repo| !repo.sources(target).is_empty());
             from_sources
                 || matches!(
-                    (distro, repo.as_str()),
+                    (target.distro, repo.as_str()),
                     (_, "flathub")
                         | (DistroName::Arch, "multilib")
                         | (DistroName::Debian | DistroName::Ubuntu, "i386")
@@ -538,12 +581,13 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
                 )
         }
         // LunarVim needs its own installer.
-        Action::CloneRepository { url } => !url.ends_with("/LunarVim"),
+        Action::CloneRepository { url, .. } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
                 "audio"
                     | "boot"
+                    | "config_management"
                     | "desktop"
                     | "disk.swap"
                     | "dual_boot"
@@ -553,6 +597,7 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
                     | "locale"
                     | "network"
                     | "package_management"
+                    | "printing"
                     | "security"
                     | "shell"
                     | "snapshots"
@@ -587,9 +632,7 @@ fn is_supported(action: &Action, distro: DistroName) -> bool {
         | Action::CreateVolumes { .. }
         | Action::RunInstaller { .. }
         | Action::BuildKernel { .. } => false,
-        Action::InstallRelease { url, .. } => {
-            limine::release().is_some_and(|(homepage, _)| homepage == url)
-        }
+        Action::InstallRelease { url, .. } => releases::is_known(url),
     }
 }
 
@@ -657,8 +700,20 @@ mod tests {
                 "security.usbguard",
             ),
             (
-                json!({ "security": { "firewall": "ufw" } }),
+                json!({ "distro": { "name": "fedora" }, "security": { "firewall": "ufw" } }),
                 "security.firewall",
+            ),
+            (
+                json!({ "security": { "access_control": "apparmor" } }),
+                "security.access_control",
+            ),
+            (
+                json!({ "distro": { "name": "alpine" }, "printing": { "cups": true } }),
+                "printing.cups",
+            ),
+            (
+                json!({ "distro": { "name": "alpine" }, "config_management": { "nix": { "install": true } } }),
+                "config_management.nix",
             ),
             (
                 json!({ "network": { "manager": "connman" } }),
@@ -713,12 +768,36 @@ mod tests {
     }
 
     #[test]
-    fn every_arch_preset_can_be_installed() {
+    fn home_manager_needs_a_newer_nix_than_debian_12_has() {
+        let config = |release: &str| {
+            json!({
+                "distro": { "name": "debian", "release": release },
+                "config_management": { "nix": { "install": true, "home_manager": true } },
+            })
+        };
+        assert_eq!(paths(&config("12")), ["config_management.nix.home_manager"]);
+        assert_eq!(paths(&config("13")), [""; 0]);
+    }
+
+    #[test]
+    fn every_preset_can_be_installed() {
         for name in preset_names() {
             let preset: Value = serde_json::from_str(preset(name).unwrap()).unwrap();
-            if preset["distro"]["name"] == "arch" {
-                assert_eq!(paths(&preset), [""; 0], "{name}");
+            assert_eq!(paths(&preset), [""; 0], "{name}");
+        }
+    }
+
+    #[test]
+    fn games_can_be_installed_on_every_distro_with_steam() {
+        let games: Value = serde_json::from_str(preset("gaming").unwrap()).unwrap();
+        for distro in ["arch", "debian", "ubuntu", "fedora"] {
+            let mut config = games.clone();
+            config["distro"] = json!({ "name": distro });
+            config["package_management"] = json!({ "third_party_repos": ["rpmfusion"] });
+            if distro != "fedora" {
+                config["package_management"] = json!({});
             }
+            assert_eq!(paths(&config), [""; 0], "{distro}");
         }
     }
 

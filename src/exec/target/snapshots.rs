@@ -1,8 +1,21 @@
-//! Snapshots of the root subvolume, with Snapper.
+//! Snapshots of the system, with Snapper or Timeshift.
 
-use super::system::Chroot;
+use serde_json::json;
+
+use super::{boot::Startup, chroot::Chroot};
 use crate::exec::{Failure, succeeded};
 
+const TIMESHIFT: &str = "/etc/timeshift/timeshift.json";
+/// The only name of the root subvolume that Timeshift knows.
+const TIMESHIFT_ROOT: &str = "@";
+/// Timeshift only adds this itself when someone opens it.
+const TIMESHIFT_SCHEDULE: &str = "# Written by tuxsculpt. Takes the snapshots that are due.
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=\"\"
+
+0 * * * * root timeshift --check --scripted
+";
 const CONFIG_FILE: &str = "/etc/snapper/configs/root";
 /// What going back to a snapshot leaves alone: the users' own files, the records and logs of what
 /// happened, and the accounts, whose passwords may be newer.
@@ -29,6 +42,33 @@ pub(super) fn configure(chroot: Chroot) -> Result<(), Failure> {
         return Ok(());
     }
     snapper(chroot, &["create-config", "/"]).map(|_| ())
+}
+
+/// Makes Timeshift take a snapshot every week and keep 3, on the system's own disk. It leaves out
+/// home folders. On btrfs it uses btrfs' snapshots, and otherwise it copies the files.
+pub(super) fn configure_timeshift(chroot: Chroot, startup: &Startup) -> Result<(), Failure> {
+    let text = |is_on: bool| if is_on { "true" } else { "false" };
+    let settings = json!({
+        "backup_device_uuid": startup.root_id,
+        "parent_device_uuid": startup.luks_id.unwrap_or_default(),
+        "do_first_run": "false",
+        "btrfs_mode": text(startup.subvolume == Some(TIMESHIFT_ROOT)),
+        "stop_cron_emails": "true",
+        "schedule_monthly": "false",
+        "schedule_weekly": "true",
+        "schedule_daily": "false",
+        "schedule_hourly": "false",
+        "schedule_boot": "false",
+        "count_monthly": "2",
+        "count_weekly": "3",
+        "count_daily": "5",
+        "count_hourly": "6",
+        "count_boot": "5",
+        "exclude": [],
+        "exclude-apps": [],
+    });
+    chroot.write(TIMESHIFT, "0644", format!("{settings:#}\n"))?;
+    chroot.write("/etc/cron.d/timeshift-hourly", "0644", TIMESHIFT_SCHEDULE)
 }
 
 /// Takes a snapshot, and returns its number. `before` is the one it makes a pair with.
@@ -121,6 +161,45 @@ fn snapper(chroot: Chroot, args: &[&str]) -> Result<String, Failure> {
 mod tests {
     use super::*;
     use crate::exec::testing::Recorder;
+
+    #[test]
+    fn timeshift_uses_btrfs_only_with_the_subvolume_it_knows() {
+        for (subvolume, mode) in [
+            (Some("@"), "true"),
+            (Some("root"), "false"),
+            (None, "false"),
+        ] {
+            let runner = Recorder::default();
+            let startup = Startup {
+                disk: "/dev/sda",
+                root_id: "root-id",
+                luks_id: Some("luks-id"),
+                subvolume,
+                has_firmware_access: false,
+                esp: "",
+                esp_number: None,
+                esp_id: None,
+                kernels: "",
+                kernels_id: None,
+                bios_partition: None,
+                windows: None,
+            };
+            configure_timeshift(Chroot { runner: &runner }, &startup).unwrap();
+            let settings = runner.find(TIMESHIFT);
+            for part in [
+                "\"backup_device_uuid\": \"root-id\"",
+                "\"parent_device_uuid\": \"luks-id\"",
+                &format!("\"btrfs_mode\": \"{mode}\""),
+            ] {
+                assert!(settings.has_input(part), "{subvolume:?}: {part}");
+            }
+            assert!(
+                runner
+                    .find("/etc/cron.d/timeshift-hourly")
+                    .has_input("timeshift --check --scripted\n")
+            );
+        }
+    }
 
     #[test]
     fn snapshots_are_only_set_up_once() {

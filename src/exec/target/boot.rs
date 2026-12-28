@@ -5,7 +5,7 @@ mod windows;
 
 use std::fmt::Write as _;
 
-use super::{graphics, storage::Windows, system::Chroot};
+use super::{chroot::Chroot, graphics, storage::Windows};
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
     exec::{Failure, succeeded},

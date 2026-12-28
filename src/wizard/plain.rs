@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn numbers_choose_and_enter_keeps() {
         // Omarchy, then Arch, then keep the release.
-        let (end, draft, output) = run_with("5\n2\n\nq\n");
+        let (end, draft, output) = run_with("14\n2\n\nq\n");
         assert_eq!(end, End::Quit);
         assert_eq!(
             draft.document(),
@@ -381,7 +381,7 @@ mod tests {
         assert!(output.contains("isn't one of the choices"), "{output}");
         assert_eq!(
             draft.document(),
-            &json!({"extends": "endeavouros-like"}),
+            &json!({"extends": "alpine-server"}),
             "{output}"
         );
     }

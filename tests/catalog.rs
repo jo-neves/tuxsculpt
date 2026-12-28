@@ -630,3 +630,14 @@ fn a_pinned_release_can_be_checked() {
         );
     }
 }
+
+#[test]
+fn an_entry_for_some_releases_lists_their_distro() {
+    let distros = Catalog::get()
+        .entry("themes.theme.mint-y")
+        .unwrap()
+        .distros();
+    for distro in [DistroName::Debian, DistroName::Ubuntu] {
+        assert!(distros.contains(&distro), "{distros:?}");
+    }
+}

@@ -1,8 +1,9 @@
 //! Debian and Ubuntu.
 
 use super::{
+    chroot::Chroot,
     init::{self, Runit, enable_systemd_only},
-    system::{self, Chroot},
+    system,
 };
 use crate::{
     catalog::{Availability, Catalog, Source},
@@ -28,6 +29,16 @@ case "$(tr '\0' ' ' < /proc/$PPID/cmdline)" in
 esac
 exit 101
 "#;
+/// Keep settings files that were changed when a package has a new version of them. Otherwise dpkg asks,
+/// also without a terminal, and fails now and each time it's tried again.
+const KEEP_SETTINGS: [&str; 2] = ["--force-confdef", "--force-confold"];
+/// The same for apt, which passes them on to dpkg.
+const APT_KEEP_SETTINGS: [&str; 4] = [
+    "--option",
+    "Dpkg::Options::=--force-confdef",
+    "--option",
+    "Dpkg::Options::=--force-confold",
+];
 /// What the next steps need, besides what debootstrap installs.
 const BASE_PACKAGES: [&str; 4] = [
     "ca-certificates",
@@ -455,12 +466,10 @@ fn install_without_services(chroot: Chroot, packages: &[String]) -> Result<(), F
         )
     };
     // Left unfinished by an interrupted install.
-    let configure = [
-        "DEBIAN_FRONTEND=noninteractive",
-        "dpkg",
-        "--configure",
-        "--pending",
-    ];
+    let configure = ["DEBIAN_FRONTEND=noninteractive", "dpkg"]
+        .into_iter()
+        .chain(KEEP_SETTINGS)
+        .chain(["--configure", "--pending"]);
     chroot
         .runner
         .run(&Chroot::command("env", configure).must_finish())?;
@@ -476,9 +485,11 @@ fn install_without_services(chroot: Chroot, packages: &[String]) -> Result<(), F
     let updates = ["upgrade", "--yes", "--download-only"];
     run_with_retries(chroot.runner, &apt(&updates, &[]))?;
     // Stopping these would leave packages that aren't set up.
-    let upgrade = apt(&["upgrade", "--yes"], &[]).must_finish();
+    let upgrade = [&["upgrade", "--yes"][..], &APT_KEEP_SETTINGS].concat();
+    let upgrade = apt(&upgrade, &[]).must_finish();
     chroot.runner.run(&upgrade)?;
-    let install = ["install", "--yes", "--no-install-recommends", "--"];
+    let end = ["--no-install-recommends", "--"];
+    let install = [&["install", "--yes"][..], &APT_KEEP_SETTINGS, &end].concat();
     chroot
         .runner
         .run(&apt(&install, packages).must_finish())
@@ -736,12 +747,15 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {part} in {lines:#?}"))
         };
         let policy = position("/usr/sbin/policy-rc.d");
+        // Otherwise dpkg would ask about a settings file that was changed, and fail.
+        let keep = APT_KEEP_SETTINGS.join(" ");
+        position("dpkg --force-confdef --force-confold --configure --pending");
         let update = position("apt-get update");
         let download = position("--download-only -- htop");
         let updates = position("apt-get upgrade --yes --download-only");
         let upgrade = lines
             .iter()
-            .position(|line| line.ends_with("apt-get upgrade --yes"))
+            .position(|line| line.ends_with(&format!("apt-get upgrade --yes {keep}")))
             .unwrap();
         assert!(updates < upgrade, "{lines:#?}");
         assert!(
@@ -749,7 +763,9 @@ mod tests {
                 .find("upgrade --yes --download-only")
                 .can_be_stopped()
         );
-        let install = position("apt-get install --yes --no-install-recommends -- htop");
+        let install = position(&format!(
+            "apt-get install --yes {keep} --no-install-recommends -- htop"
+        ));
         let removed = position("rm --force -- /usr/sbin/policy-rc.d");
         assert!(policy < update && update < download && download < install && install < removed);
         assert!(lines[install].contains("DEBIAN_FRONTEND=noninteractive"));
@@ -757,7 +773,7 @@ mod tests {
 
     #[test]
     fn services_can_start_again_after_a_failed_install() {
-        let runner = Recorder::default().fail("apt-get install --yes --no-install-recommends --");
+        let runner = Recorder::default().fail("apt-get install --yes --option");
         assert!(install_packages(Chroot { runner: &runner }, &["htop".to_owned()]).is_err());
         runner.find("rm --force -- /usr/sbin/policy-rc.d");
     }

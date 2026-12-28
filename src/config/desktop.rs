@@ -209,6 +209,10 @@ pub enum Theme {
     TokyoNight,
     /// Rosé Pine.
     RosePine,
+    /// Linux Mint's look, for Cinnamon, GNOME, MATE and Budgie.
+    MintY,
+    /// Ubuntu's look, for GNOME, Cinnamon, MATE and Budgie.
+    Yaru,
 }
 
 /// A Catppuccin flavor.

@@ -1,10 +1,13 @@
 //! Applies one theme to the desktop, terminals, the editor and the wallpaper.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Write as _};
 
-use super::{home, home::Home, palette::Palette, system::Chroot};
+use super::{chroot::Chroot, home, home::Home, palette::Palette};
 use crate::{
-    config::{desktop::DesktopEnvironment, system::DistroName},
+    config::{
+        desktop::{DesktopEnvironment, Theme},
+        system::DistroName,
+    },
     exec::{Failure, succeeded},
     resolve::Resolved,
 };
@@ -69,13 +72,116 @@ const APPS: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// A theme that's made of a distro's own packages, instead of from a palette.
+struct Look {
+    gtk: &'static str,
+    icons: &'static str,
+    /// Cinnamon's panel and menus.
+    cinnamon: Option<&'static str>,
+    /// Whether it needs a wallpaper. Ubuntu's comes with its settings.
+    has_wallpaper: bool,
+}
+
+impl Look {
+    fn of(theme: Option<Theme>) -> Option<Self> {
+        match theme? {
+            Theme::MintY => Some(Self {
+                gtk: "Mint-Y-Aqua",
+                icons: "Mint-Y-Aqua",
+                cinnamon: Some("Mint-Y-Dark-Aqua"),
+                has_wallpaper: true,
+            }),
+            Theme::Yaru => Some(Self {
+                gtk: "Yaru",
+                icons: "Yaru",
+                cinnamon: None,
+                has_wallpaper: false,
+            }),
+            Theme::Catppuccin
+            | Theme::Nord
+            | Theme::Dracula
+            | Theme::Gruvbox
+            | Theme::TokyoNight
+            | Theme::RosePine => None,
+        }
+    }
+
+    /// Returns the defaults of the desktops that keep their settings in dconf.
+    fn dconf(&self) -> String {
+        let Self { gtk, icons, .. } = self;
+        let mut text =
+            "# Written by tuxsculpt. These are defaults, so every user can change them.\n"
+                .to_owned();
+        for desktop in ["gnome", "cinnamon", "mate"] {
+            let _ = write!(
+                text,
+                "\n[org/{desktop}/desktop/interface]\ngtk-theme='{gtk}'\nicon-theme='{icons}'\n"
+            );
+        }
+        if let Some(theme) = self.cinnamon {
+            let _ = write!(text, "\n[org/cinnamon/theme]\nname='{theme}'\n");
+        }
+        if self.has_wallpaper {
+            for desktop in ["gnome", "cinnamon"] {
+                let _ = write!(
+                    text,
+                    "\n[org/{desktop}/desktop/background]\npicture-uri='file://{WALLPAPER}'\n"
+                );
+                if desktop == "gnome" {
+                    // GNOME has another one for its dark style.
+                    let _ = writeln!(text, "picture-uri-dark='file://{WALLPAPER}'");
+                }
+            }
+            let _ = write!(
+                text,
+                "\n[org/mate/desktop/background]\npicture-filename='{WALLPAPER}'\n"
+            );
+        }
+        text
+    }
+
+    /// Returns the settings of Linux Mint's sign-in screen.
+    fn greeter(&self) -> String {
+        let Self { gtk, icons, .. } = self;
+        let mut text = format!(
+            "# Written by tuxsculpt.\n[Greeter]\ntheme-name={gtk}\nicon-theme-name={icons}\n"
+        );
+        if self.has_wallpaper {
+            let _ = writeln!(text, "background={WALLPAPER}");
+        }
+        text
+    }
+
+    /// Makes it the default of every user. Apps with colors of their own keep them.
+    fn apply(&self, chroot: Chroot, installed: &BTreeSet<&str>) -> Result<(), Failure> {
+        if self.has_wallpaper {
+            let image = Palette::of(None).fill_in(WALLPAPER_IMAGE, &[]);
+            chroot.write(WALLPAPER, "0644", image)?;
+        }
+        if installed.contains("slick-greeter") {
+            chroot.write("/etc/lightdm/slick-greeter.conf", "0644", self.greeter())?;
+        }
+        system_defaults(chroot, &self.dconf())
+    }
+}
+
+/// Returns whether the chosen theme puts an image at [`WALLPAPER`].
+pub(super) fn has_wallpaper(resolved: &Resolved) -> bool {
+    let themes = resolved.config.themes.as_ref();
+    themes.is_some_and(|themes| Look::of(themes.theme).is_none_or(|look| look.has_wallpaper))
+}
+
 /// Applies the theme for every user. `installed` has the names of the installed packages.
 pub(in crate::exec) fn configure(
     chroot: Chroot,
     resolved: &Resolved,
     installed: &BTreeSet<&str>,
 ) -> Result<(), Failure> {
-    let palette = Palette::of(resolved.config.themes.as_ref());
+    let themes = resolved.config.themes.as_ref();
+    if let Some(look) = Look::of(themes.and_then(|themes| themes.theme)) {
+        return look.apply(chroot, installed);
+    }
+    let palette = Palette::of(themes);
     let is_dark = palette.is_dark();
     let (scheme, kind) = if is_dark {
         ("prefer-dark", "dark")
@@ -215,6 +321,8 @@ fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
          \x20   plasma-apply-wallpaperimage {WALLPAPER}\n\
          \x20   sleep \"$delay\"\n\
          \x20   if grep -qs {WALLPAPER} {folder}/{PLASMA_DESKTOPS}; then\n\
+         \x20       # Plasma ignores the one it has, also when its colors changed.\n\
+         \x20       plasma-apply-colorscheme BreezeLight\n\
          \x20       plasma-apply-colorscheme Tuxsculpt && rm -- {folder}/{KDE_START} {folder}/{KDE_SCRIPT}\n\
          \x20       exit\n\
          \x20   fi\n\
@@ -295,6 +403,37 @@ mod tests {
         for other in ["kitty", "gtk", "dconf", "kdeglobals", "backgrounds"] {
             assert!(!lines.concat().contains(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_distro_s_own_look_only_sets_defaults() {
+        let mint = json!({
+            "distro": { "name": "ubuntu" },
+            "themes": { "theme": "mint-y" },
+            "desktop": { "environments": ["cinnamon"], "display_manager": "lightdm" },
+        });
+        let runner = run(&mint, &["kitty", "slick-greeter"]);
+        let defaults = runner.find("local.d/10-tuxsculpt");
+        assert!(defaults.has_input("[org/cinnamon/desktop/interface]\ngtk-theme='Mint-Y-Aqua'\n"));
+        assert!(defaults.has_input("picture-uri-dark='file:///usr/share/backgrounds/"));
+        assert!(defaults.has_input("[org/cinnamon/theme]\nname='Mint-Y-Dark-Aqua'\n"));
+        assert!(!runner.find(WALLPAPER).has_input("{{"));
+        let greeter = runner.find("/etc/lightdm/slick-greeter.conf");
+        assert!(greeter.has_input("theme-name=Mint-Y-Aqua\n"));
+        let lines = runner.lines().concat();
+        for other in ["kitty", "gtk.css", "qt6ct", ENVIRONMENT] {
+            assert!(!lines.contains(other), "{other}");
+        }
+
+        let ubuntu = json!({
+            "distro": { "name": "ubuntu" },
+            "themes": { "theme": "yaru" },
+            "desktop": { "environments": ["gnome"] },
+        });
+        let runner = run(&ubuntu, &[]);
+        assert!(runner.find("10-tuxsculpt").has_input("icon-theme='Yaru'\n"));
+        let lines = runner.lines().concat();
+        assert!(!lines.contains(WALLPAPER) && !lines.contains("slick-greeter"));
     }
 
     #[test]
@@ -384,7 +523,9 @@ mod tests {
         // The command succeeds before Plasma has a desktop, so only Plasma's own file shows it worked.
         assert!(script.has_input("grep -qs /usr/share/backgrounds/tuxsculpt.svg"));
         // A panel that's still starting misses the new colors.
-        assert!(script.has_input("; then\n        plasma-apply-colorscheme Tuxsculpt && rm -- "));
+        assert!(script.has_input(
+            "        plasma-apply-colorscheme BreezeLight\n        plasma-apply-colorscheme Tuxsculpt && rm -- "
+        ));
         assert!(!runner.lines().concat().contains("kdeglobals"));
     }
 

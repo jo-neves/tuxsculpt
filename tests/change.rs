@@ -200,15 +200,17 @@ fn another_bootloader_needs_the_partitions_it_starts_from() {
     assert_eq!(found[0].path.as_deref(), Some("boot.loader"));
 }
 
+/// Returns the changes for a config with these users.
+fn accounts(names: &[&str]) -> Value {
+    let accounts: Vec<_> = names
+        .iter()
+        .map(|name| json!({ "name": name, "admin": true, "password": { "secret": name } }))
+        .collect();
+    json!({ "users": { "accounts": accounts } })
+}
+
 #[test]
 fn only_new_users_need_a_password() {
-    let accounts = |names: &[&str]| {
-        let accounts: Vec<_> = names
-            .iter()
-            .map(|name| json!({ "name": name, "admin": true, "password": { "secret": name } }))
-            .collect();
-        json!({ "users": { "accounts": accounts } })
-    };
     let added = changed("arch", &accounts(&["me"]), &accounts(&["me", "ana"]));
     let secrets: Vec<_> = added
         .needs
@@ -506,4 +508,122 @@ fn a_changed_plan_gets_another_id() {
         one.plan_id,
         changed("arch", &app("firefox"), &app("vlc")).plan_id
     );
+}
+
+#[test]
+fn what_ansible_and_nix_also_manage_is_said() {
+    let setup = |app: &str, theme: &str| {
+        json!({
+            "desktop": { "environments": ["gnome"] },
+            "themes": { "theme": theme },
+            "apps": { "catalog": [app] },
+            "config_management": {
+                "ansible": { "install": true, "scaffold": true },
+                "nix": { "install": true, "home_manager": true },
+            },
+        })
+    };
+    let codes = |to: &Value| -> Vec<_> {
+        let warnings = changed("arch", &setup("firefox", "nord"), to).warnings;
+        warnings.into_iter().map(|found| found.code).collect()
+    };
+    let removes = codes(&setup("vlc", "nord"));
+    assert!(removes.contains(&"managed_by_ansible"), "{removes:?}");
+    assert!(!removes.contains(&"managed_by_nix"), "{removes:?}");
+    let themes = codes(&setup("firefox", "dracula"));
+    assert!(themes.contains(&"managed_by_nix"), "{themes:?}");
+    assert!(!themes.contains(&"managed_by_ansible"), "{themes:?}");
+    // Without them, there's nothing that undoes the change, but Nix leaves its folder.
+    let mut without = setup("vlc", "dracula");
+    without["config_management"] = json!({});
+    let without = codes(&without);
+    assert!(without.contains(&"nix_kept"), "{without:?}");
+    assert!(!without.iter().any(|code| code.starts_with("managed_by")));
+}
+
+#[test]
+fn a_release_that_is_left_out_is_cleaned_up() {
+    let plan = changed(
+        "arch",
+        &json!({ "gaming": { "proton_ge": true } }),
+        &json!({}),
+    );
+    assert_eq!(
+        ids(&plan),
+        ["preflight.check", "settings.remove", "state.write"]
+    );
+}
+
+#[test]
+fn an_image_can_not_change_to_timeshift() {
+    let image =
+        json!({ "disk": { "target": "image", "image": { "path": "a.qcow2", "size": "20G" } } });
+    let from = config("arch", &image);
+    let resolved = resolve(&from, None).unwrap();
+    let from = Applied::new(&plan(&from, None, TODAY).unwrap(), &resolved.config);
+    let change_tool = |tool: &str| {
+        let mut to = image.clone();
+        to["snapshots"] = json!({ "tool": tool });
+        change(&from, &config("arch", &to), None, &BTreeMap::new(), TODAY)
+    };
+    assert!(change_tool("none").is_ok());
+    let found = change_tool("timeshift").unwrap_err();
+    let problem = found.iter().find(|problem| problem.is_error()).unwrap();
+    assert_eq!(problem.code, "not_supported_yet");
+    assert_eq!(problem.path.as_deref(), Some("snapshots.tool"));
+}
+
+/// Copying it again would set aside the one that the others may have changed.
+#[test]
+fn only_new_users_get_the_neovim_setup_that_is_there() {
+    let setup = |names: &[&str], app: &str| {
+        let mut setup = accounts(names);
+        setup["apps"] = json!({ "catalog": [app] });
+        setup
+    };
+    let copies = |plan: &Plan| -> Vec<Value> {
+        let steps = plan.steps.iter();
+        let actions = steps.map(|step| serde_json::to_value(&step.action).unwrap());
+        let copies = actions.filter(|action| action["type"] == "clone-repository");
+        copies.map(|action| action["users"].clone()).collect()
+    };
+    let old = setup(&["me"], "lazyvim");
+    let added = changed("arch", &old, &setup(&["me", "ana"], "lazyvim"));
+    assert_eq!(copies(&added), [json!(["ana"])]);
+    assert!(steps(&added).contains("/LazyVim/starter for ana"));
+    assert!(position(&added, "users.ana") < position(&added, "packages.repository.1"));
+
+    let removed = changed("arch", &setup(&["me", "ana"], "lazyvim"), &old);
+    assert_eq!(copies(&removed), [Value::Null; 0]);
+    let another = changed("arch", &old, &setup(&["me", "ana"], "nvchad"));
+    assert_eq!(copies(&another), [json!(["me", "ana"])]);
+}
+
+#[test]
+fn an_app_with_colors_applies_the_theme_again() {
+    let setup = |apps: &[&str]| {
+        json!({
+            "desktop": { "environments": ["xfce"] },
+            "themes": { "theme": "mint-y" },
+            "apps": { "custom": { "apt": apps } },
+        })
+    };
+    let has_theme = |app: &str| {
+        let plan = changed("debian", &setup(&["cowsay"]), &setup(&["cowsay", app]));
+        ids(&plan).contains(&"configure.themes")
+    };
+    assert!(has_theme("slick-greeter"));
+    assert!(!has_theme("sl"));
+}
+
+#[test]
+fn printer_discovery_also_changes_the_firewall() {
+    let setup = |discovery: bool| {
+        json!({
+            "printing": { "cups": true, "discovery": discovery },
+            "security": { "firewall": "firewalld" },
+        })
+    };
+    let plan = changed("fedora", &setup(true), &setup(false));
+    position(&plan, "configure.security");
 }

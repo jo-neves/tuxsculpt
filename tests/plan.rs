@@ -8,7 +8,11 @@ use common::{DISK, add_disk, computer, config, manual, windows_computer};
 use jiff::civil::{Date, date};
 use serde_json::{Value, json};
 use tuxsculpt::{
-    config::{Config, layers::preset},
+    config::{
+        Config,
+        layers::{preset, preset_names},
+        system::DistroName,
+    },
     detect::{Hardware, Partition},
     plan::{NeedKind, PartitionFate, Plan, plan},
 };
@@ -1298,4 +1302,50 @@ fn the_kernel_build_follows_the_processor() {
         plan_on(&xanmod, Some(&computer(&[]))).plan_id,
         plan_on(&xanmod, Some(&older)).plan_id
     );
+}
+
+#[test]
+fn nix_is_there_before_its_service_and_home_manager() {
+    let tools =
+        json!({ "config_management": { "nix": { "install": true, "home_manager": true } } });
+    let plan = plan_for("fedora", &tools);
+    assert_order(
+        &plan,
+        &[
+            "packages.native",
+            "services.enable",
+            "configure.config_management",
+        ],
+    );
+    let code = plan
+        .runs_code
+        .iter()
+        .find(|code| code.source == "https://github.com/nix-community/home-manager");
+    assert_eq!(code.unwrap().path, "config_management.nix.home_manager");
+}
+
+#[test]
+fn every_preset_can_connect() {
+    for name in preset_names() {
+        let config = preset_config(name);
+        let distro = config.distro.as_ref().and_then(|distro| distro.name);
+        // Alpine connects by itself, and one without a distro goes on top of another.
+        if distro.is_some_and(|distro| distro != DistroName::Alpine) {
+            let network = config.network.as_ref();
+            assert!(
+                network.and_then(|network| network.manager).is_some(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_preset_that_names_a_distro_makes_a_plan() {
+    for name in preset_names() {
+        let config = preset_config(name);
+        if config.distro.is_some() {
+            plan_on(&config, Some(&computer(&["1002:744c"])));
+        }
+    }
 }

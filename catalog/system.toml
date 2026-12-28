@@ -293,10 +293,15 @@ services.any = ["snapper-timeline.timer", "snapper-cleanup.timer"]
 ["snapshots.tool.timeshift"]
 details = "Works with btrfs snapshots, or with file copies on other filesystems."
 pick_if = "You want a simple app to restore your system."
-install.arch = ["timeshift"]
-install.debian = ["timeshift"]
-install.ubuntu = ["timeshift"]
-install.fedora = ["timeshift"]
+install.arch = ["timeshift", "cronie"]
+install.debian = ["timeshift", "cron"]
+install.ubuntu = ["timeshift", "cron"]
+install.fedora = ["timeshift", "cronie"]
+# It takes its regular snapshots from there.
+services.arch = ["cronie"]
+services.debian = ["cron"]
+services.ubuntu = ["cron"]
+services.fedora = ["crond"]
 
 # --- Users, services and dotfiles ---
 ["users.privilege_tool.sudo"]

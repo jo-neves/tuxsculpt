@@ -162,10 +162,12 @@ pub enum Action {
         /// Version. The latest one when left out.
         version: Option<String>,
     },
-    /// Copy a Git repository.
+    /// Copy a Git repository with settings for users.
     CloneRepository {
         /// Address.
         url: String,
+        /// The users who get it.
+        users: Vec<String>,
     },
     /// Compile a kernel.
     BuildKernel {

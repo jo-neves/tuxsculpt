@@ -89,6 +89,15 @@ impl Catalog {
         self.entry(path)?.pinned.as_ref()
     }
 
+    /// Returns the option whose pinned release comes from the project at `homepage`, and the release.
+    #[must_use]
+    pub fn pinned_from(&self, homepage: &str) -> Option<(&str, &PinnedRelease)> {
+        self.entries().find_map(|(path, entry)| {
+            let release = entry.pinned.as_ref()?;
+            (release.homepage == homepage).then_some((path, release))
+        })
+    }
+
     /// Returns every entry with its path.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &Entry)> {
         self.entries
@@ -203,6 +212,8 @@ pub struct PinnedRelease {
     pub homepage: String,
     /// The version.
     pub version: String,
+    /// The release's name in its address, when it isn't "v" and the version.
+    tag: Option<String>,
     /// The file's name.
     pub file: String,
     /// The file's SHA-256 checksum.
@@ -213,13 +224,10 @@ impl PinnedRelease {
     /// Returns the address of the file.
     #[must_use]
     pub fn url(&self) -> String {
-        let Self {
-            homepage,
-            version,
-            file,
-            ..
-        } = self;
-        format!("{homepage}/releases/download/v{version}/{file}")
+        let Self { homepage, file, .. } = self;
+        let tag = self.tag.clone();
+        let tag = tag.unwrap_or_else(|| format!("v{}", self.version));
+        format!("{homepage}/releases/download/{tag}/{file}")
     }
 }
 
@@ -306,7 +314,7 @@ impl Entry {
             .into_iter()
             .filter(|&distro| {
                 self.unsupported.for_distro(distro).is_none()
-                    && (self.install.is_empty() || self.install.for_distro(distro).is_some())
+                    && (self.install.is_empty() || self.install.has(distro))
             })
             .collect()
     }
@@ -465,26 +473,28 @@ pub struct Repo {
     /// only used for these, so a changed file can't make other keys trusted.
     #[serde(default)]
     pub keys: Vec<String>,
-    /// Where its packages are, by the distro's ID, for the distros that `tuxsculpt` adds it to
-    /// with [`RepoSource`]s.
+    /// For apt: the `Origin` in the repo's `Release` file, to only take the packages from it that the
+    /// distro doesn't have. It's another distro's repo, whose versions of the rest would replace this
+    /// one's.
     #[serde(default)]
-    sources: BTreeMap<String, Vec<RepoSource>>,
+    pub only_missing_from: Option<String>,
+    /// Where its packages are, for the distros that `tuxsculpt` adds it to with [`RepoSource`]s.
+    #[serde(default)]
+    sources: PerDistro<Vec<RepoSource>>,
 }
 
 impl Repo {
     /// Returns whether `tuxsculpt` adds it to `distro` from its [`RepoSource`]s.
     #[must_use]
     pub fn has_sources(&self, distro: DistroName) -> bool {
-        self.sources
-            .contains_key(&distro.to_string().to_lowercase())
+        self.sources.has(distro)
     }
 
     /// Returns where its packages are for `target`, with `{codename}` filled in. Empty when it's
     /// added another way.
     #[must_use]
     pub fn sources(&self, target: &Target) -> Vec<RepoSource> {
-        let distro = target.distro.to_string().to_lowercase();
-        let sources = self.sources.get(&distro).into_iter().flatten();
+        let sources = self.sources.for_target(target).into_iter().flatten();
         sources
             .map(|source| RepoSource {
                 suite: source.suite.as_ref().map(|suite| target.fill_in(suite)),
@@ -499,9 +509,9 @@ impl Repo {
 #[serde(deny_unknown_fields)]
 pub struct RepoSource {
     /// Its address. For dnf, the folder with `repodata`, which may use dnf's `$releasever` and
-    /// `$basearch`.
+    /// `$basearch`. For pacman, it may use `$arch` and `$repo`.
     pub url: String,
-    /// apt's suite, which may contain `{codename}`. `None` for dnf.
+    /// apt's suite, which may contain `{codename}`. `None` for dnf and pacman.
     #[serde(default)]
     pub suite: Option<String>,
     /// apt's components.
@@ -631,6 +641,12 @@ impl<T> PerDistro<T> {
     /// Returns the distro's value, ignoring the values for single releases.
     fn for_distro(&self, distro: DistroName) -> Option<&T> {
         self.own(distro).or(self.any.as_ref())
+    }
+
+    /// Returns whether the distro, or one of its releases, has a value.
+    fn has(&self, distro: DistroName) -> bool {
+        let mut releases = self.releases.iter();
+        self.for_distro(distro).is_some() || releases.any(|release| release.distro == distro)
     }
 
     /// Returns the value for the target's release, or else for its distro.

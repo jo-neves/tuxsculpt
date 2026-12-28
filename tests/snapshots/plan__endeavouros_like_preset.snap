@@ -19,7 +19,7 @@ expression: steps(&plan)
   configure.graphics: Set up graphics
   configure.audio: Set up sound
   configure.security: Set up security
-  desktop.packages: Install 5 packages [sddm plasma-meta konsole noto-fonts noto-fonts-emoji]
+  desktop.packages: Install 6 packages [sddm plasma-meta konsole dolphin noto-fonts noto-fonts-emoji]
   configure.desktop: Set up the desktop
   configure.fonts: Set up fonts
   services.enable: Turn on 4 services: sddm, bluetooth, NetworkManager, firewalld

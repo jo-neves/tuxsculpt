@@ -1,0 +1,16 @@
+{
+  "distro": { "name": "ubuntu", "release": "26.04" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto" },
+  "audio": { "server": "pipewire" },
+  "hardware": { "bluetooth": true, "firmware_updates": true },
+  "printing": { "cups": true, "discovery": true },
+  "desktop": { "environments": ["cinnamon"], "display_manager": "lightdm" },
+  "fonts": { "families": ["noto", "noto-emoji"] },
+  "themes": { "theme": "mint-y" },
+  "snapshots": { "tool": "timeshift" },
+  "package_management": { "flatpak": true, "flathub": true },
+  "security": { "firewall": "ufw", "access_control": "apparmor" },
+  "apps": { "catalog": ["firefox"], "custom": { "apt": ["gnome-terminal", "lightdm-settings", "slick-greeter"] } }
+}

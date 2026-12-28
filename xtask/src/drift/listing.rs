@@ -238,14 +238,28 @@ fn run_in_container(engine: &str, image: &str, script: &str) -> Result<String, S
 fn script(target: &Target, added: &[Added], wanted: &[&str]) -> String {
     let mut script = "set -eu\n".to_owned();
     match target.distro {
-        DistroName::Arch => script.push_str(
-            "printf '\\n[multilib]\\nInclude = /etc/pacman.d/mirrorlist\\n' >> /etc/pacman.conf
-pacman -Sy --noconfirm >&2
+        DistroName::Arch => {
+            script.push_str(
+                "printf '\\n[multilib]\\nInclude = /etc/pacman.d/mirrorlist\\n' >> /etc/pacman.conf\n",
+            );
+            for Added { id, sources, .. } in added {
+                // Only the names are read, and the keys were checked already.
+                for source in sources {
+                    let _ = writeln!(
+                        script,
+                        "printf '\\n[{id}]\\nSigLevel = Never\\nServer = {}\\n' >> /etc/pacman.conf",
+                        source.url
+                    );
+                }
+            }
+            script.push_str(
+                "pacman -Sy --noconfirm >&2
 pacman -Sl | awk '$1 != repo { repo = $1; print \"# \" repo } { print $2 }'
 echo '# groups'
 pacman -Sg
 ",
-        ),
+            );
+        }
         DistroName::Debian | DistroName::Ubuntu => apt_script(&mut script, target, added),
         DistroName::Fedora => dnf_script(&mut script, target, added, wanted),
         DistroName::Alpine => {
@@ -397,6 +411,7 @@ fn repo_of(target: &Target, added: &[Added], heading: &str) -> String {
         .and_then(|rest| rest.rsplit_once('-'));
     match (target.distro, heading) {
         (DistroName::Arch, "multilib") => "multilib",
+        (DistroName::Arch, _) if added.iter().any(|added| added.id == heading) => heading,
         (DistroName::Fedora, _) if heading.starts_with("rpmfusion") => "rpmfusion",
         _ => id.map_or(MAIN, |(id, _)| id),
     }
@@ -478,8 +493,10 @@ mod tests {
         assert!(listing["rpmfusion"].contains("steam"), "{listing:?}");
 
         let arch = target(DistroName::Arch, "");
-        let output = "# core\nlinux\n# multilib\nsteam\n# groups\ngnome\n";
-        let listing = parse(&arch, &[], output);
+        let output =
+            "# core\nlinux\n# cachyos\nlinux-cachyos\n# multilib\nsteam\n# groups\ngnome\n";
+        let listing = parse(&arch, &[added("cachyos", &arch)], output);
+        assert!(listing["cachyos"].contains("linux-cachyos"), "{listing:?}");
         assert!(listing["main"].contains("gnome"), "a group: {listing:?}");
         assert!(listing["multilib"].contains("steam"), "{listing:?}");
     }

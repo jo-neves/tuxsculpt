@@ -178,7 +178,7 @@ pub(super) fn copy(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::{target::system::Chroot, testing::Recorder};
+    use crate::exec::{target::chroot::Chroot, testing::Recorder};
 
     #[test]
     fn a_running_system_is_changed_without_a_chroot() {

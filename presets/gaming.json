@@ -1,0 +1,4 @@
+{
+  "graphics": { "policy": "auto" },
+  "gaming": { "launchers": ["steam"], "proton_ge": true, "gamemode": true, "mangohud": true, "controller_rules": true }
+}

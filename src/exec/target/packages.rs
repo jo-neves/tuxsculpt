@@ -1,6 +1,6 @@
 //! Packages that don't come from the distro's main repos, and the package managers' settings.
 
-use super::system::Chroot;
+use super::chroot::Chroot;
 use crate::{
     config::software::{AurHelper, PackageManagement},
     exec::{
@@ -11,7 +11,7 @@ use crate::{
 };
 
 const PACMAN_SETTINGS: &str = "/etc/pacman.conf";
-const MULTILIB: &str = "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n";
+const MIRRORS: &str = "Include = /etc/pacman.d/mirrorlist\n";
 const FLATHUB: [&str; 2] = ["flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"];
 /// Builds packages from the AUR, because `makepkg` refuses to run as root. Removed afterwards.
 const BUILDER: &str = "tuxsculpt-build";
@@ -21,7 +21,7 @@ const BUILDER_RULE: &str = "/etc/sudoers.d/90-tuxsculpt-build";
 /// Adds a package repo that isn't on by default.
 pub(in crate::exec) fn add_repo(chroot: Chroot, repo: &str) -> Result<(), Failure> {
     if repo == "multilib" {
-        return change_pacman_settings(chroot, with_multilib);
+        return add_pacman_repo(chroot, repo, MIRRORS);
     }
     if repo == "i386" {
         // The package lists are updated before the next install.
@@ -59,13 +59,24 @@ fn change_pacman_settings(chroot: Chroot, change: impl Fn(&str) -> String) -> Re
     chroot.write(PACMAN_SETTINGS, "0644", change(&settings))
 }
 
-/// Returns the settings with the multilib repo on.
-fn with_multilib(settings: &str) -> String {
-    let has_it = settings.lines().any(|line| line.trim() == "[multilib]");
-    if has_it {
+/// Adds a repo to pacman's config, after Arch's own. `servers` has the lines with its addresses.
+pub(super) fn add_pacman_repo(chroot: Chroot, id: &str, servers: &str) -> Result<(), Failure> {
+    change_pacman_settings(chroot, |settings| with_repo(settings, id, servers))
+}
+
+/// Returns the settings with a repo on. Arch's own go before every other one, because pacman lets a
+/// repo replace the packages of those after it.
+fn with_repo(settings: &str, id: &str, servers: &str) -> String {
+    let section = format!("[{id}]");
+    if settings.lines().any(|line| line.trim() == section) {
         return settings.to_owned();
     }
-    format!("{}\n{MULTILIB}", settings.trim_end())
+    let last_own = settings
+        .rfind(&format!("\n{MIRRORS}"))
+        .filter(|_| servers == MIRRORS);
+    let end = last_own.map_or(settings.len(), |start| start + 1 + MIRRORS.len());
+    let (before, after) = settings.split_at(end);
+    format!("{}\n\n{section}\n{servers}{after}", before.trim_end())
 }
 
 /// Returns the settings with `count` as the only number of parallel downloads.
@@ -237,9 +248,21 @@ mod tests {
 
     #[test]
     fn multilib_is_added_once() {
-        let once = with_multilib(SETTINGS);
-        assert!(once.ends_with("\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n"));
-        assert_eq!(with_multilib(&once), once);
+        let once = with_repo(SETTINGS, "multilib", MIRRORS);
+        assert!(once.contains("\n\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n"));
+        assert_eq!(with_repo(&once, "multilib", MIRRORS), once);
+    }
+
+    #[test]
+    fn arch_s_own_repos_stay_before_the_others() {
+        let other = with_repo(SETTINGS, "cachyos", "Server = https://example.org\n");
+        let both = with_repo(&other, "multilib", MIRRORS);
+        let at = |section: &str| both.find(&format!("\n{section}\n")).unwrap();
+        assert!(at("[core]") < at("[multilib]") && at("[multilib]") < at("[cachyos]"));
+        assert!(
+            both.ends_with("\n\n[cachyos]\nServer = https://example.org\n"),
+            "{both}"
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ expression: steps(&plan)
   configure.audio: Set up sound
   configure.security: Set up security
   packages.flathub: Add Flathub
-  desktop.packages: Install 13 packages [sddm plasma-meta konsole noto-fonts noto-fonts-emoji zsh zsh-autosuggestions zsh-syntax-highlighting starship fzf zoxide eza bat]
+  desktop.packages: Install 14 packages [sddm plasma-meta konsole dolphin noto-fonts noto-fonts-emoji zsh zsh-autosuggestions zsh-syntax-highlighting starship fzf zoxide eza bat]
   configure.desktop: Set up the desktop
   configure.shell: Set up the shell
   configure.fonts: Set up fonts

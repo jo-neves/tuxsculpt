@@ -2,7 +2,7 @@
 
 use std::{ops::RangeInclusive, path::Path};
 
-use super::system::Chroot;
+use super::chroot::Chroot;
 use crate::{
     config::{
         security::{Account, LoginShell, PrivilegeTool},

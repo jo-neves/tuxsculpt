@@ -507,6 +507,31 @@ fn switching_the_clock_sync_off_turns_off_its_service() {
 }
 
 #[test]
+fn a_downloaded_release_goes_when_nothing_asks_for_it() {
+    let computer = Computer::new(&json!({ "gaming": { "proton_ge": true } }));
+    computer.apply(&json!({}));
+    let commands = computer.lines.borrow();
+    let removes =
+        |line: &String| line.contains("rm --recursive") && line.contains("tuxsculpt-proton-ge");
+    assert!(commands.iter().any(removes), "{commands:#?}");
+}
+
+#[test]
+fn undoing_an_unfinished_change_removes_its_release() {
+    let computer = Computer::new(&json!({}));
+    *computer.broken.borrow_mut() = Some("tar -xzf");
+    let setup = json!({ "gaming": { "proton_ge": true } });
+    computer.try_apply(&setup).unwrap_err();
+    *computer.broken.borrow_mut() = None;
+    computer.lines.borrow_mut().clear();
+    computer.undo(None).unwrap();
+    let commands = computer.lines.borrow();
+    let removes =
+        |line: &String| line.contains("rm --recursive") && line.contains("tuxsculpt-proton-ge");
+    assert!(commands.iter().any(removes), "{commands:#?}");
+}
+
+#[test]
 fn a_removed_theme_leaves_the_environment_file_as_it_was() {
     let desktop = json!({ "desktop": { "environments": ["sway"] } });
     let computer = Computer::new(&desktop);

@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Sections that only need their settings written, with the phase they belong to.
-const SECTIONS: [(&str, Phase, &str); 15] = [
+const SECTIONS: [(&str, Phase, &str); 16] = [
     (
         "locale",
         Phase::Configure,
@@ -37,6 +37,7 @@ const SECTIONS: [(&str, Phase, &str); 15] = [
     ("hardware", Phase::Packages, "Set up devices"),
     ("graphics", Phase::Packages, "Set up graphics"),
     ("audio", Phase::Packages, "Set up sound"),
+    ("printing", Phase::Packages, "Set up printing"),
     ("security", Phase::Packages, "Set up security"),
     ("privacy", Phase::Packages, "Set up privacy"),
     ("snapshots", Phase::Packages, "Set up snapshots"),
@@ -444,12 +445,22 @@ impl Builder<'_> {
                 Action::InstallRelease { url, version },
             );
         }
+        let users = self.resolved.config.users.as_ref();
+        let accounts = users.and_then(|users| users.accounts.as_ref());
+        let users: Vec<_> = accounts
+            .into_iter()
+            .flatten()
+            .map(|account| account.name.as_str().to_owned())
+            .collect();
         for (index, url) in group.repositories.into_iter().enumerate() {
             self.add(
                 phase,
                 &format!("{prefix}.repository.{}", index + 1),
                 &format!("Copy the settings from {url}"),
-                Action::CloneRepository { url },
+                Action::CloneRepository {
+                    url,
+                    users: users.clone(),
+                },
             );
         }
         if let Some(packages) = homebrew {
@@ -672,7 +683,6 @@ impl Builder<'_> {
     }
 
     fn config_management(&mut self) {
-        self.packages(Phase::ConfigManagement, "config_management");
         if self.resolved.config.config_management.is_some() {
             self.configure(
                 Phase::ConfigManagement,

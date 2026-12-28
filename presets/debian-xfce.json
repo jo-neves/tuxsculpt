@@ -1,0 +1,11 @@
+{
+  "distro": { "name": "debian" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "network": { "manager": "networkmanager" },
+  "graphics": { "policy": "auto" },
+  "audio": { "server": "pipewire" },
+  "desktop": { "environments": ["xfce"], "display_manager": "lightdm" },
+  "fonts": { "families": ["noto"] },
+  "security": { "firewall": "ufw", "access_control": "apparmor" },
+  "apps": { "catalog": ["firefox"], "custom": { "apt": ["network-manager-applet", "xfce4-terminal"] } }
+}

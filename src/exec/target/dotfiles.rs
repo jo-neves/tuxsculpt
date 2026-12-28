@@ -2,19 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use super::{
-    home::{self, Home},
-    system::Chroot,
-};
+use super::{chroot::Chroot, home::Home};
 use crate::{
     config::desktop::DotfilesMethod,
-    exec::{Failure, command::run_with_retries},
-    resolve::Resolved,
+    exec::{Failure, command::run_with_retries, succeeded},
 };
 
 /// Where the repository stays, so that the user can update it later.
 const FOLDER: &str = ".dotfiles";
 const CHEZMOI_FOLDER: &str = ".local/share/chezmoi";
+const YADM_FOLDER: &str = ".local/share/yadm/repo.git";
 const SCRIPT: &str = "install.sh";
 const NEOVIM_FOLDER: &str = ".config/nvim";
 /// Files for Git, its hosts, Stow and editors. They say nothing about the layout. Matched by whole
@@ -81,9 +78,21 @@ pub(in crate::exec) fn apply(chroot: Chroot, dotfiles: &Dotfiles) -> Result<(), 
     }
 }
 
-/// Copies a repository to `folder` in the home folder, and replaces what's there.
+/// Moves a folder in the home folder out of the way, if there is one. It may have work that's nowhere
+/// else.
+fn set_aside(home: Home, folder: &str) -> Result<(), Failure> {
+    if succeeded(home.run("test", &["-e", folder]))? {
+        let kept = format!("{folder}.before-tuxsculpt");
+        let options = ["--backup=numbered", "--no-target-directory", "--"];
+        home.run("mv", &[&options[..], &[folder, &kept]].concat())?;
+    }
+    // A link that leads nowhere can still be there.
+    home.run("rm", &["--force", "--", folder]).map(|_| ())
+}
+
+/// Copies a repository to `folder` in the home folder, and sets aside what's there.
 fn clone(home: Home, repo: &str, options: &[&str], folder: &str) -> Result<(), Failure> {
-    home.run("rm", &["--recursive", "--force", "--", folder])?;
+    set_aside(home, folder)?;
     let args = [
         ["clone", "--quiet"].as_slice(),
         options,
@@ -139,7 +148,7 @@ fn detect(files: &[&str]) -> Result<DotfilesMethod, &'static str> {
 
 /// Moves the repository to where chezmoi expects it, and applies it.
 fn chezmoi(home: Home) -> Result<(), Failure> {
-    home.run("rm", &["--recursive", "--force", "--", CHEZMOI_FOLDER])?;
+    set_aside(home, CHEZMOI_FOLDER)?;
     home.run("mkdir", &["--parents", "--", ".local/share"])?;
     home.run("mv", &["--", FOLDER, CHEZMOI_FOLDER])?;
     // Nobody is there to answer questions.
@@ -239,6 +248,7 @@ fn bare(home: Home, dotfiles: &Dotfiles) -> Result<(), Failure> {
 /// Lets yadm clone and apply the repository.
 fn yadm(home: Home, dotfiles: &Dotfiles) -> Result<(), Failure> {
     const BOOTSTRAP: &str = ".config/yadm/bootstrap";
+    set_aside(home, YADM_FOLDER)?;
     let path = home.path();
     let args = ["clone", "--no-bootstrap", "-f", dotfiles.repo];
     let command = Chroot::command_as(home.user, &path, &path, "yadm", args);
@@ -252,13 +262,15 @@ fn yadm(home: Home, dotfiles: &Dotfiles) -> Result<(), Failure> {
     }
 }
 
-/// Copies a Neovim setup for every user. It becomes the user's own, without the project's history.
+/// Copies a Neovim setup for each of the users. It becomes the user's own, without the project's
+/// history.
 pub(in crate::exec) fn install_neovim_setup(
     chroot: Chroot,
-    resolved: &Resolved,
+    users: &[String],
     repo: &str,
 ) -> Result<(), Failure> {
-    for home in home::homes(chroot, resolved) {
+    for user in users {
+        let home = Home { chroot, user };
         home.run("mkdir", &["--parents", "--", ".config"])?;
         clone(home, repo, &["--depth=1"], NEOVIM_FOLDER)?;
         let history = format!("{NEOVIM_FOLDER}/.git");
@@ -356,6 +368,41 @@ mod tests {
             for line in run(Recorder::default(), method, &[]).lines() {
                 assert!(line.contains("runuser --user ana"), "{method:?}: {line}");
             }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_there_is_set_aside() {
+        let set_aside = "mv --backup=numbered --no-target-directory -- ";
+        let runner = run(Recorder::default(), DotfilesMethod::Chezmoi, &[]);
+        runner.find(&format!("{set_aside}.dotfiles .dotfiles.before-tuxsculpt"));
+        runner.find(&format!(
+            "{set_aside}{CHEZMOI_FOLDER} {CHEZMOI_FOLDER}.before-tuxsculpt"
+        ));
+        assert!(!runner.lines().concat().contains("rm --recursive"));
+
+        let runner = Recorder::default().fail("test -e");
+        let runner = run(runner, DotfilesMethod::Copy, &[]);
+        assert!(!runner.lines().concat().contains(set_aside));
+    }
+
+    #[test]
+    fn yadm_keeps_the_repository_that_is_there() {
+        let lines = run(Recorder::default(), DotfilesMethod::Yadm, &[]).lines();
+        let at = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+        let folder = ".local/share/yadm/repo.git";
+        let kept = at(&format!("-- {folder} {folder}.before-tuxsculpt"));
+        assert!(kept < at("yadm clone"), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_neovim_setup_only_goes_to_its_users() {
+        let runner = Recorder::default();
+        let users = ["rui".to_owned()];
+        install_neovim_setup(Chroot { runner: &runner }, &users, REPO).unwrap();
+        runner.find("git clone --quiet --depth=1");
+        for line in runner.lines() {
+            assert!(line.contains("runuser --user rui"), "{line}");
         }
     }
 

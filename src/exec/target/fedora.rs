@@ -1,9 +1,6 @@
 //! Fedora.
 
-use super::{
-    init::enable_systemd_only,
-    system::{self, Chroot},
-};
+use super::{chroot::Chroot, init::enable_systemd_only, system};
 use crate::{
     config::system::{Init, Locale},
     exec::{
@@ -18,7 +15,7 @@ const REPOS_FOLDER: &str = "/run/tuxsculpt/dnf";
 const KEYS_FOLDER: &str = "/usr/share/distribution-gpg-keys/rpmfusion";
 const SELINUX_CONTEXTS: &str = "/etc/selinux/targeted/contexts/files/file_contexts";
 /// What the next steps need. Fedora labels its files for `SELinux`, so it comes with its policy.
-pub(super) const BASE_PACKAGES: [&str; 13] = [
+pub(super) const BASE_PACKAGES: [&str; 14] = [
     "bash",
     "chrony",
     "coreutils",
@@ -32,6 +29,8 @@ pub(super) const BASE_PACKAGES: [&str; 13] = [
     "systemd",
     // systemd only recommends it, and without it nobody who signs in gets a session.
     "systemd-pam",
+    // Unpacks the releases that no package has, such as Limine's.
+    "tar",
     "util-linux",
 ];
 /// Fedora's repos, and their names on a mirror.
@@ -81,6 +80,8 @@ pub(super) fn bootstrap(
         .chain(["shadow-utils"]);
     run_with_retries(chroot.runner, &Cmd::new("dnf5", args))?;
 
+    // Most programs can also ask systemd, but Nix can't.
+    chroot.share_dns()?;
     // Administrators use sudo or doas.
     chroot.run("passwd", ["--lock", "root"])?;
     chroot.write("/etc/fstab", "0644", fstab)?;
@@ -215,6 +216,9 @@ pub(super) fn configure_locale(chroot: Chroot, init: Init, locale: &Locale) -> R
 /// `SELinux` would block the new system. `kernels` is where the kernels' own FAT partition is mounted,
 /// if they have one.
 pub(super) fn label_files(chroot: Chroot, kernels: Option<&str>) -> Result<(), Failure> {
+    // It can't get a label, because this computer's file covers it. SELinux would then stop
+    // NetworkManager from replacing it, and the new system couldn't look up names.
+    chroot.stop_sharing_dns()?;
     // These aren't part of the new system, or can't have labels.
     let skipped = ["/proc", "/sys", "/dev", "/run", "/boot/efi"];
     let args = ["-F"]
@@ -280,6 +284,8 @@ mod tests {
                 .has_input("root=UUID=1 rw\n")
         );
         runner.find("passwd --lock root");
+        // Nix needs it while installing, and the system only writes it when it starts.
+        runner.find("/dev/stdin /run/tuxsculpt/target/etc/resolv.conf");
     }
 
     #[test]
@@ -368,6 +374,17 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("-e /boot/efi"), "{line}");
+    }
+
+    #[test]
+    fn the_shared_dns_file_is_gone_before_files_are_labeled() {
+        let runner = Recorder::default();
+        label_files(Chroot { runner: &runner }, None).unwrap();
+        let lines = runner.lines();
+        let at = |part: &str| lines.iter().position(|line| line.contains(part)).unwrap();
+        let removed =
+            "find /run/tuxsculpt/target/etc -maxdepth 1 -name resolv.conf -type f -empty -delete";
+        assert!(at(removed) < at("setfiles"), "{lines:#?}");
     }
 
     #[test]

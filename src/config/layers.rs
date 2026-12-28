@@ -14,12 +14,42 @@ use sha2::{Digest, Sha256};
 use super::{Config, Extends, text::CatalogId};
 use crate::diagnostic::Diagnostic;
 
-const PRESETS: [(&str, &str); 4] = [
+const PRESETS: [(&str, &str); 15] = [
+    (
+        "alpine-server",
+        include_str!("../../presets/alpine-server.json"),
+    ),
+    (
+        "cachyos-like",
+        include_str!("../../presets/cachyos-like.json"),
+    ),
+    (
+        "debian-server",
+        include_str!("../../presets/debian-server.json"),
+    ),
+    (
+        "debian-xfce",
+        include_str!("../../presets/debian-xfce.json"),
+    ),
     (
         "endeavouros-like",
         include_str!("../../presets/endeavouros-like.json"),
     ),
     ("fedora-kde", include_str!("../../presets/fedora-kde.json")),
+    (
+        "fedora-workstation",
+        include_str!("../../presets/fedora-workstation.json"),
+    ),
+    ("gaming", include_str!("../../presets/gaming.json")),
+    (
+        "kubuntu-like",
+        include_str!("../../presets/kubuntu-like.json"),
+    ),
+    (
+        "linuxmint-cinnamon-like",
+        include_str!("../../presets/linuxmint-cinnamon-like.json"),
+    ),
+    ("lmde-like", include_str!("../../presets/lmde-like.json")),
     (
         "manjaro-kde-like",
         include_str!("../../presets/manjaro-kde-like.json"),
@@ -27,6 +57,11 @@ const PRESETS: [(&str, &str); 4] = [
     (
         "omarchy-like",
         include_str!("../../presets/omarchy-like.json"),
+    ),
+    ("popos-like", include_str!("../../presets/popos-like.json")),
+    (
+        "ubuntu-desktop",
+        include_str!("../../presets/ubuntu-desktop.json"),
     ),
 ];
 

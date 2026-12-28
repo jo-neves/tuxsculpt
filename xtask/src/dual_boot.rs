@@ -15,7 +15,7 @@ use crate::{
         AGREE, LABEL, PASSWORD, USER, build, contains, folder, is_unmounted, new_disk, prepare,
         secrets, share_login, step, write,
     },
-    vm::{Firmware, Setup, Vm},
+    vm::{CONSOLE_PARAMETERS, Firmware, Setup, Vm},
 };
 
 const MEMORY: &str = "4G";
@@ -202,7 +202,7 @@ fn config(system: &System) -> Value {
             "loader": system.loader,
             "firmware": firmware,
             "timeout_seconds": 3,
-            "kernel_parameters": ["console=tty0", "console=ttyS0"],
+            "kernel_parameters": CONSOLE_PARAMETERS,
         },
         "locale": { "language": "en_US", "timezone": "Europe/Lisbon" },
         "users": { "accounts": [{

@@ -7,19 +7,16 @@ use super::{
     timeout, windows,
 };
 use crate::{
-    catalog::{Catalog, PinnedRelease},
     config::system::{DistroName, Firmware},
     exec::{
-        Failure, TARGET,
-        command::{Cmd, run_with_retries},
-        succeeded,
-        target::{storage::KEPT, system::Chroot},
+        Failure, succeeded,
+        target::{chroot::Chroot, storage::KEPT},
     },
     resolve::Resolved,
 };
 
 /// Where every distro's package puts Limine's files.
-const FILES: &str = "/usr/share/limine";
+pub(in crate::exec) const FILES: &str = "/usr/share/limine";
 /// Limine's folder on the EFI partition. Every version looks for its menu there.
 const FOLDER: &str = "/EFI/limine";
 /// The folder where a computer looks for a bootloader when none of its own entries starts one.
@@ -28,64 +25,6 @@ const PROGRAM: &str = "BOOTX64.EFI";
 const MENU: &str = "limine.conf";
 /// kernel-install runs this after it added or removed a kernel.
 const MENU_SCRIPT: &str = "/etc/kernel/install.d/95-limine.install";
-/// Where the release is downloaded to on this computer.
-const DOWNLOAD: &str = "/run/tuxsculpt/limine.tar.gz";
-
-/// Returns the release that the catalog pins, for distros that don't package Limine.
-pub(in crate::exec) fn release() -> Option<(&'static str, &'static PinnedRelease)> {
-    let release = Catalog::get().pinned("boot.loader.limine")?;
-    Some((release.homepage.as_str(), release))
-}
-
-/// Downloads the pinned release on this computer, checks it, and puts Limine where a package would.
-pub(in crate::exec) fn download(chroot: Chroot) -> Result<(), Failure> {
-    let (_, release) = release().ok_or_else(|| {
-        Failure::problem(
-            "no_release",
-            "There's no known release of Limine.".to_owned(),
-        )
-    })?;
-    let runner = chroot.runner;
-    let url = release.url();
-    let download = [
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--output",
-        DOWNLOAD,
-        "--",
-        &url,
-    ];
-    run_with_retries(runner, &Cmd::new("curl", download))?;
-    let checksum = format!("{}  {DOWNLOAD}\n", release.sha256);
-    let check = Cmd::new("sha256sum", ["-c", "-"]).input(checksum);
-    if !succeeded(runner.run(&check))? {
-        return Err(Failure::problem(
-            "unexpected_download",
-            format!("The file at {url} isn't the one that tuxsculpt knows, so it wasn't used."),
-        ));
-    }
-    let folder = format!("{TARGET}{FILES}");
-    runner.run(&Cmd::new("mkdir", ["--parents", "--", &folder]))?;
-    // Short options, because Alpine's tar only knows those.
-    let member = format!("limine-binary/{PROGRAM}");
-    let unpack = [
-        "-xzf",
-        DOWNLOAD,
-        "-C",
-        &folder,
-        "-o",
-        "--strip-components=1",
-        &member,
-    ];
-    runner.run(&Cmd::new("tar", unpack))?;
-    runner
-        .run(&Cmd::new("rm", ["--force", "--", DOWNLOAD]))
-        .map(|_| ())
-}
 
 /// Installs Limine and writes its menu.
 pub(super) fn install(
@@ -494,25 +433,5 @@ mod tests {
             );
             assert!(!fs::exists(format!("{folder}/limine.conf.new")).unwrap());
         }
-    }
-
-    #[test]
-    fn only_the_pinned_release_is_unpacked() {
-        let runner = Recorder::default();
-        download(Chroot { runner: &runner }).unwrap();
-        let (_, release) = release().unwrap();
-        runner.find(&format!(
-            "https://github.com/limine-bootloader/limine/releases/download/v{}/",
-            release.version
-        ));
-        assert!(runner.find("sha256sum").has_input(&release.sha256));
-        runner.find(&format!("tar -xzf {DOWNLOAD} -C {TARGET}/usr/share/limine"));
-
-        let runner = Recorder::default().fail("sha256sum");
-        let Err(Failure::Problem(problem)) = download(Chroot { runner: &runner }) else {
-            panic!("it should fail");
-        };
-        assert_eq!(problem.code, "unexpected_download");
-        assert!(!runner.lines().concat().contains("tar "));
     }
 }

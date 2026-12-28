@@ -1,7 +1,11 @@
 //! Files in the home folders of the new system's users.
 
-use super::{system::Chroot, users};
-use crate::{config::security::Account, exec::Failure, resolve::Resolved};
+use super::{chroot::Chroot, users};
+use crate::{
+    config::security::Account,
+    exec::{Failure, succeeded},
+    resolve::Resolved,
+};
 
 /// A user's home folder.
 #[derive(Clone, Copy)]
@@ -21,6 +25,17 @@ impl Home<'_> {
         let path = format!("{}/{path}", self.path());
         users::create_home_folders(self.chroot, self.user, &path)?;
         self.chroot.write_for_user(self.user, &path, "0644", text)
+    }
+
+    /// Writes a file that's the user's own from then on, unless there is one. It isn't recorded, so no
+    /// change replaces or removes it.
+    pub(super) fn start_file(self, path: &str, text: impl Into<Vec<u8>>) -> Result<(), Failure> {
+        let path = format!("{}/{path}", self.path());
+        if succeeded(self.chroot.run("test", ["-e", &path]))? {
+            return Ok(());
+        }
+        users::create_home_folders(self.chroot, self.user, &path)?;
+        self.chroot.give_to_user(self.user, &path, "0644", text)
     }
 
     /// Runs a program as the user, in the home folder.
@@ -73,6 +88,26 @@ mod tests {
             "--owner ana --group ana --mode 0644 -- /dev/stdin /home/ana/.config/app/settings",
         );
         assert!(file.has_input("x"));
+    }
+
+    #[test]
+    fn a_file_that_the_user_has_is_not_replaced() {
+        let start = |runner: &Recorder| {
+            let chroot = Chroot { runner };
+            let home = Home {
+                chroot,
+                user: "ana",
+            };
+            home.start_file("notes", "x").unwrap();
+        };
+        let runner = Recorder::default();
+        start(&runner);
+        assert!(!runner.lines().concat().contains("/dev/stdin"));
+
+        let runner = Recorder::default().fail("test -e");
+        start(&runner);
+        let file = runner.find("--owner ana --group ana --mode 0644 -- /dev/stdin /home/ana/notes");
+        assert!(file.has_input("x") && file.writes().is_none());
     }
 
     #[test]

@@ -7,10 +7,7 @@ use super::{
     command::{self, Runner},
     succeeded,
     target::storage::{Storage, VOLUME_PREFIX, partial_image},
-    target::{
-        alpine, apt,
-        system::{Chroot, PACMAN_LOCK},
-    },
+    target::{alpine, apt, chroot::Chroot, system::PACMAN_LOCK},
     tools::{self, HostManager},
 };
 use crate::{

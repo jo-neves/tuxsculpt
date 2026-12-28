@@ -20,16 +20,15 @@ use crate::{
         session::Work,
         state::{State, with_digests},
         target::{
-            Installer,
+            self, Installer,
+            chroot::Chroot,
             graphics::NVIDIA_FILES,
             init::{self, is_enabled},
-            inventory, snapshots,
-            system::Chroot,
-            theme, users,
+            inventory, snapshots, theme, users,
         },
         tracked::{Tracked, copy, digest, exists},
     },
-    plan::{Action, Change, Manager, Step, takes_snapshots},
+    plan::{Action, Change, Manager, Step, takes_snapshots, uses_timeshift},
     resolve::GraphicsDriver,
     text::hex,
 };
@@ -253,7 +252,29 @@ impl Changer<'_> {
             .any(|account| account.name.as_str() == name)
     }
 
+    /// Removes the downloaded releases that nothing asks for anymore.
+    fn remove_releases(&self) -> Result<(), Failure> {
+        let before = releases(&self.record.before.applied.steps);
+        let mut had: BTreeSet<_> = before.map(str::to_owned).collect();
+        // A change that didn't finish isn't in the state, but may have unpacked one.
+        for number in self
+            .record
+            .undoes
+            .into_iter()
+            .flat_map(|first| first..self.record.number)
+        {
+            let undone =
+                Record::read(self.root, number).map_err(|error| unreadable(number, &error))?;
+            had.extend(releases(&undone.after.steps).map(str::to_owned));
+        }
+        let wanted: BTreeSet<_> = releases(&self.change.complete.steps).collect();
+        had.iter()
+            .filter(|url| !wanted.contains(url.as_str()))
+            .try_for_each(|url| target::releases::remove(self.chroot(), url))
+    }
+
     fn remove_old_settings(&mut self) -> Result<(), Failure> {
+        self.remove_releases()?;
         let unused = self.unused_files();
         let has_dconf = unused
             .iter()
@@ -423,6 +444,12 @@ impl Work for Changer<'_> {
                 self.installer.use_running()?;
                 self.installer.perform(step)
             }
+            Action::Configure { section, .. }
+                if section == "snapshots" && uses_timeshift(&self.change.applied.config) =>
+            {
+                self.installer.use_running()?;
+                self.installer.perform(step)
+            }
             Action::RestoreFiles { paths } => self.restore_files(paths),
             Action::RestoreSnapshot { change } => self.restore_snapshot(*change),
             Action::RemoveOldSettings => self.remove_old_settings(),
@@ -444,6 +471,14 @@ impl Work for Changer<'_> {
     fn has_partitions_of(&self, _journal: &Journal) -> bool {
         true
     }
+}
+
+/// Returns the addresses of the releases that the steps download.
+fn releases(steps: &[Step]) -> impl Iterator<Item = &str> {
+    steps.iter().filter_map(|step| match &step.action {
+        Action::InstallRelease { url, .. } => Some(url.as_str()),
+        _ => None,
+    })
 }
 
 pub(super) fn unreadable(number: u32, error: &io::Error) -> Failure {

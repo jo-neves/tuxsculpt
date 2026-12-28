@@ -362,11 +362,11 @@ mod tests {
     #[test]
     fn repos_that_cannot_be_added_are_not_reported_missing() {
         let arch = target(DistroName::Arch, "");
-        let wanted = wants(&[repo("cachyos", "linux-cachyos")]);
+        let wanted = wants(&[repo("linux-surface", "linux-surface")]);
         let found = compare(&arch, &wanted, &listing(&[("main", &["linux"])]));
         assert_eq!(found.problems, Vec::<String>::new());
         assert_eq!(found.checked, 0);
-        assert!(found.notes[0].contains("cachyos"), "{found:?}");
+        assert!(found.notes[0].contains("linux-surface"), "{found:?}");
     }
 
     #[test]

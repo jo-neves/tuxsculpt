@@ -10,13 +10,14 @@ services.alpine = ["dbus", "elogind"]
 ["desktop.environments.kde"]
 details = "A full desktop that looks familiar to Windows users, with many settings."
 pick_if = "You want a complete desktop you can customize in detail."
-install.arch = ["plasma-meta", "konsole"]
-# SDDM's Breeze theme is only recommended, and tuxsculpt sets it when Plasma is there.
-install.debian = ["kde-plasma-desktop", "sddm-theme-breeze"]
-install.ubuntu = ["kde-plasma-desktop", "sddm-theme-breeze"]
+install.arch = ["plasma-meta", "konsole", "dolphin"]
+# Everything after the first is only recommended. tuxsculpt sets SDDM's Breeze theme when Plasma is
+# there, and the rest is what people expect in a full desktop.
+install.debian = ["kde-plasma-desktop", "sddm-theme-breeze", "systemsettings", "plasma-discover", "plasma-nm", "plasma-pa", "kscreen", "powerdevil", "bluedevil", "polkit-kde-agent-1", "xdg-desktop-portal-kde"]
+install.ubuntu = ["kde-plasma-desktop", "sddm-theme-breeze", "systemsettings", "plasma-discover", "plasma-nm", "plasma-pa", "kscreen", "powerdevil", "bluedevil", "polkit-kde-agent-1", "xdg-desktop-portal-kde"]
 # KWin loads OpenGL ES while it runs, so Fedora's packages only recommend it, and KWin crashes
 # without it.
-install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze", "libglvnd-gles"]
+install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze", "libglvnd-gles", "dolphin", "plasma-discover", "plasma-nm", "plasma-pa", "kscreen", "bluedevil"]
 install.alpine = ["plasma-desktop-meta", "dolphin", "konsole", "sddm-breeze"]
 # Its Discover needs a library that the release doesn't have, so the rest is named.
 install."alpine@3.22" = ["plasma-desktop", "plasma-workspace", "systemsettings", "plasma-nm", "plasma-pa", "kscreen", "powerdevil", "bluedevil", "dolphin", "konsole", "sddm-breeze"]
@@ -27,15 +28,19 @@ pick_if = "You want a clean desktop that works without much setup."
 install.arch = ["gnome"]
 install.debian = ["gnome-core"]
 install.ubuntu = ["gnome-core"]
-install.fedora = ["gnome-shell", "gnome-session", "gnome-terminal"]
+install.fedora = ["gnome-shell", "gnome-session", "gnome-control-center", "gnome-software", "gnome-disk-utility", "gnome-system-monitor", "gnome-text-editor", "gnome-calculator", "loupe", "nautilus", "ptyxis", "xdg-user-dirs-gtk", "desktop-backgrounds-gnome"]
 install.alpine = ["gnome"]
 
 ["desktop.environments.xfce"]
 details = "A light, traditional desktop."
 pick_if = "Your computer is old or has little memory."
 install.arch = ["xfce4"]
-install.debian = ["xfce4"]
-install.ubuntu = ["xfce4"]
+# Its wallpaper is an SVG. xfce4 only recommends these: the reader for it, notifications, and the
+# window that asks for a password.
+install.debian = ["xfce4", "librsvg2-common", "xfce4-notifyd", "mate-polkit"]
+# Its mate-polkit only starts in MATE.
+install."debian@12" = ["xfce4", "librsvg2-common", "xfce4-notifyd", "policykit-1-gnome"]
+install.ubuntu = ["xfce4", "librsvg2-common", "xfce4-notifyd", "mate-polkit"]
 install.fedora = ["xfce4-session", "xfdesktop", "xfce4-panel", "xfce4-terminal"]
 install.alpine = ["xfce4", "xfce4-terminal", "xfce4-screensaver", "gvfs", "adwaita-icon-theme", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
 
@@ -73,6 +78,8 @@ install.fedora = ["budgie-desktop"]
 ["desktop.environments.cosmic"]
 details = "A new desktop by System76, with built-in window tiling."
 install.arch = ["cosmic"]
+install.ubuntu = ["repo:pop-os/cosmic-session", "repo:pop-os/cosmic-term", "repo:pop-os/cosmic-files", "repo:pop-os/cosmic-edit", "repo:pop-os/cosmic-store"]
+unsupported."ubuntu@26.10" = "System76 has no COSMIC for Ubuntu 26.10."
 install.fedora = ["cosmic-session"]
 install.alpine = ["cosmic-session"]
 unsupported."alpine@3.22" = "Alpine 3.22 doesn't package COSMIC."
@@ -368,3 +375,16 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+
+["themes.theme.mint-y"]
+# Fedora and the AUR package it. Debian and Ubuntu only have the icons.
+install.arch = ["aur:mint-themes", "aur:mint-y-icons", "dconf"]
+install."debian@13" = ["repo:linuxmint/mint-themes", "dconf-cli"]
+install."ubuntu@24.04" = ["repo:linuxmint/mint-themes", "dconf-cli"]
+install."ubuntu@26.04" = ["repo:linuxmint/mint-themes", "dconf-cli"]
+install.fedora = ["mint-themes", "mint-y-icons", "dconf"]
+
+["themes.theme.yaru"]
+install.debian = ["yaru-theme-gtk", "yaru-theme-icon", "yaru-theme-sound", "yaru-theme-gnome-shell", "dconf-cli"]
+install.ubuntu = ["ubuntu-session", "ubuntu-settings", "ubuntu-wallpapers", "yaru-theme-gtk", "yaru-theme-icon", "yaru-theme-sound", "dconf-cli"]
+install.fedora = ["yaru-theme", "yaru-gtk3-theme", "yaru-gtk4-theme", "yaru-icon-theme", "dconf"]

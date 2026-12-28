@@ -401,6 +401,13 @@ install.any = ["wine"]
 
 ["gaming.proton_ge"]
 install.any = ["release:https://github.com/GloriousEggroll/proton-ge-custom"]
+# Steam is a Flatpak there, which can't see the rest of the system.
+install.alpine = ["flatpak:com.valvesoftware.Steam.CompatibilityTool.Proton-GE"]
+pinned.homepage = "https://github.com/GloriousEggroll/proton-ge-custom"
+pinned.version = "11-20"
+pinned.tag = "GE-Proton11-20"
+pinned.file = "GE-Proton11-20-x86_64.tar.gz"
+pinned.sha256 = "7a5212a5ef8329daebd726afa45db6281f8e9d7d7b1f9da17db3020f8c22bff1"
 
 ["gaming.gamemode"]
 install.any = ["gamemode"]
@@ -416,11 +423,18 @@ install.arch = ["repo:multilib/steam-devices"]
 
 ["config_management.ansible.install"]
 install.any = ["ansible"]
+# Ansible reads the package lists with these.
+install.debian = ["ansible", "python3-apt"]
+install.ubuntu = ["ansible", "python3-apt"]
+install.fedora = ["ansible", "python3-libdnf5"]
 
 ["config_management.nix.install"]
 install.any = ["nix"]
 install.debian = ["nix-bin", "nix-setup-systemd"]
 install.ubuntu = ["nix-bin", "nix-setup-systemd"]
+# Home Manager needs the older commands, such as nix-env.
+install.fedora = ["nix", "nix-daemon", "nix-legacy"]
+services.any = ["nix-daemon"]
 
 ["privacy.tor.tor-available"]
 pick_if = "You want to use Tor sometimes."

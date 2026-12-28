@@ -1,9 +1,9 @@
 //! Ready-made terminal shells and desktop bars.
 
 use super::{
+    chroot::Chroot,
     home::{self, Home},
     palette::Palette,
-    system::Chroot,
     users::shell_path,
 };
 use crate::{

@@ -4025,6 +4025,16 @@
           "const": "rose-pine",
           "description": "Rosé Pine.",
           "type": "string"
+        },
+        {
+          "const": "mint-y",
+          "description": "Linux Mint's look, for Cinnamon, GNOME, MATE and Budgie.",
+          "type": "string"
+        },
+        {
+          "const": "yaru",
+          "description": "Ubuntu's look, for GNOME, Cinnamon, MATE and Budgie.",
+          "type": "string"
         }
       ]
     },

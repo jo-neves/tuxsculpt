@@ -1,9 +1,6 @@
 //! Alpine.
 
-use super::{
-    init::Openrc,
-    system::{self, Chroot},
-};
+use super::{chroot::Chroot, init::Openrc, system};
 use crate::{
     config::{
         hardware::Network,
@@ -119,8 +116,7 @@ pub(super) fn bootstrap(
         .chain(keymap.map(|_| "kbd-bkeymaps"));
     run_with_retries(chroot.runner, &Cmd::new("apk", args))?;
 
-    // `arch-chroot` only shares this computer's DNS servers with a system that has this file.
-    write_outside(chroot, &format!("{TARGET}/etc/resolv.conf"), "")?;
+    chroot.share_dns()?;
     // Administrators use sudo or doas.
     chroot.run("passwd", ["--lock", "root"])?;
     chroot.write("/etc/apk/repositories", "0644", repos)?;
