@@ -19,9 +19,14 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Full-disk encryption: LUKS2, unlocked with a passphrase.
 - Bootloaders: GRUB, systemd-boot and Limine. Limine on BIOS computers only works with Arch and Alpine so far.
 - Windows dual-boot, on a disk with free space or by making Windows' partition smaller.
+- Intel Macs, next to macOS or instead of it. With a T2 chip, through t2linux on Arch, Debian, Ubuntu and Fedora. Not tested on real Macs yet.
+- Macs with an M1 or M2, and M3 as an experiment, with Fedora: `tuxsculpt apple-silicon-prepare` runs Asahi's installer in macOS. Not tested on real Macs yet.
 - Graphics drivers: open-source, or NVIDIA's own on Arch, Debian, Ubuntu and Fedora. GPU computing with CUDA, ROCm, oneAPI or OpenCL, where each distro packages them.
 - Desktops, shells, themes and dotfiles, with what each distro packages.
 - Apps from the catalog, with vendors' own repos and extra kernels on Debian, Ubuntu and Fedora.
+- Live ISO that starts with Secure Boot on, with speech and braille. Installing to another disk from a running Linux, and over the network without questions.
+- Secure Boot on installed Debian, Ubuntu and Fedora systems, with GRUB and the distro's own kernel.
+- Rescue: finds out why a system doesn't start, and repairs its bootloader or initramfs, undoes the last change, or replaces NVIDIA's driver.
 - Privacy: Tor for chosen apps or for all traffic, bridges, random MAC addresses and computer names, and sessions that are forgotten.
 - 16 presets: distro-like desktops on Arch, Debian, Ubuntu and Fedora, servers on Debian and Alpine, one for games, and one for privacy.
 - Printing, with printers on the network found automatically. ufw as a firewall, and AppArmor or SELinux where the distro uses it.
@@ -34,14 +39,12 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 ### Planned
 
 - Kernels compiled from source, with a fallback kernel.
-- Runs on Windows and macOS. Install from a running Linux, from Windows (by restarting into the installer, or with WSL2 to a second disk), from macOS (by restarting on Intel, through Asahi on Apple Silicon), or from a USB stick created on any of them.
+- Runs on Windows and macOS. Install from Windows (by restarting into the installer, or with WSL2 to a second disk), from macOS on Intel Macs (by restarting), or from a USB stick created on any of them.
 - Desktops on Debian without systemd.
 - Other init systems: runit, s6 or dinit on more distros, where the distro supports it.
 - Unlocking encrypted disks with a TPM2 chip or FIDO2 key.
 - rEFInd and EFI stub as bootloaders.
-- macOS dual-boot on Apple machines (Intel/T2, and Apple Silicon through Asahi).
 - Git setup (identity, SSH key, signing), and programming environments with optional version management (mise, native tools or distro packages).
-- Rescue, distro release upgrades, and reinstalling without losing `/home`.
-- Network boot.
+- Distro release upgrades, and reinstalling without losing `/home`.
 - Automatic migrations of a system's recorded config after tuxsculpt updates.
 - Install with `cargo install`, `npx` or `pip`, or download the binary or live ISO.

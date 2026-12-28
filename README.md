@@ -112,7 +112,7 @@ tuxsculpt report -c my.json        # save a problem report
 
 In the wizard, pick a preset or start from scratch, press `?` for help, and save with `s`. New to Linux? Press F3 for beginner mode: help stays open, and lists start with what we recommend. The last step shows what will happen. **Install** asks for passwords, then asks you to agree before anything changes. Run it with `sudo` to install.
 
-Installing needs root access and a Linux live system, or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC, all with optional disk encryption with a passphrase. Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, not Debian or Ubuntu. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. The other 4 can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all 5 with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 5, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on all 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
+Installing needs root access and a Linux live system, [tuxsculpt's toolbox](#ways-to-install), or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC, all with optional disk encryption with a passphrase. Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, or with the toolbox. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. The other 4 can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all 5 with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 5, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on all 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
 
 ```sh
 export tuxsculpt_my_password='…'
@@ -127,6 +127,57 @@ sudo --preserve-env tuxsculpt apply -c my.json --yes --i-understand-data-risk
 - **Report a problem:** `tuxsculpt report` saves your config, the plan and your hardware to 1 archive, and replaces secrets and personal details with labels. It uploads nothing. Read the files before you share them. After a crash, `tuxsculpt` prints the exact command to run.
 - **See what it does:** add `--verbose` to any command.
 - **Use it from scripts and AI agents:** add `--json` to any command. See [AGENTS.md](AGENTS.md).
+
+### Ways to install
+
+The toolbox is a small Debian system with every program that installing any of the 5 distros needs. Until the first release, build it yourself with `cargo xtask toolbox --release`, which needs [Podman](https://podman.io). It creates these files in `target/toolbox`:
+
+| File | What it's for |
+|---|---|
+| `tuxsculpt.iso` | Start a computer from a USB stick. The wizard opens by itself |
+| `toolbox.squashfs` | Install to another disk from a running Linux |
+| `vmlinuz`, `initrd.img` | Start computers over the network, together with `toolbox.squashfs` |
+
+Macs with a T2 chip need another build, from `cargo xtask toolbox --release --t2`, in `target/toolbox-t2`. It has t2linux's kernel, and only starts with Secure Boot off.
+
+**From a USB stick:** write the ISO to it, for example with `sudo dd if=tuxsculpt.iso of=/dev/sdX bs=4M conv=fsync`. This erases the stick. In the boot menu, press `s` for speech and braille, or `b` for basic graphics if the screen stays black.
+
+**From a running Linux,** to another disk. Nothing is installed on the system you're using:
+
+```sh
+sudo --preserve-env tuxsculpt apply -c my.json --via direct --toolbox toolbox.squashfs --yes --i-understand-data-risk
+```
+
+**Over the network, without questions.** Start the kernel with iPXE, and give it the address of a config and its SHA-256 hash:
+
+```text
+#!ipxe
+kernel http://192.0.2.1/vmlinuz initrd=initrd.img boot=live fetch=http://192.0.2.1/toolbox.squashfs tuxsculpt.config=https://example.com/server.json tuxsculpt.config_sha256=<hash> tuxsculpt.i_understand_data_risk
+initrd http://192.0.2.1/initrd.img
+boot
+```
+
+- The config's address has to be HTTPS. Without `tuxsculpt.i_understand_data_risk`, a disk with data is left alone. Configs that run your own scripts also need `tuxsculpt.allow_scripts`.
+- Use `password_hash` in the config, because nobody is there to type a password. The computer restarts when it's done.
+- Use a network you trust: the kernel and `toolbox.squashfs` are downloaded without a check.
+
+**Secure Boot** can stay on while you install from the ISO. Debian, Ubuntu and Fedora also start with it on, with GRUB and the distro's own kernel, and NVIDIA's own driver only on Ubuntu. For everything else, `validate` says what isn't signed. Set `"boot": { "secure_boot": "none" }` to install it anyway, then turn Secure Boot off in the firmware settings before you start it.
+
+### Repair a system that doesn't start
+
+Start the ISO, or another Linux, and run:
+
+```sh
+sudo tuxsculpt rescue                                   # list the installed systems and their problems
+sudo tuxsculpt rescue --fix bootloader --fix initramfs --yes
+sudo tuxsculpt rescue --shell                           # repair it by hand
+```
+
+- Without `--fix` or `--shell`, nothing is changed.
+- It finds a missing kernel, initramfs, bootloader or NVIDIA driver, and disks in `/etc/fstab` that aren't there. It also repairs systems that tuxsculpt didn't install, if they're Arch, Debian, Ubuntu, Fedora or Alpine with GRUB or systemd-boot.
+- `--fix undo` undoes the last change, and `--fix open-source-graphics` replaces NVIDIA's driver. Both only work on systems that tuxsculpt installed.
+- For an encrypted disk, set `tuxsculpt_disk_passphrase` and add `--preserve-env` after `sudo`. Systems on LVM or RAID aren't found yet.
+- With more than 1 system, choose one with `--system`, like `--system /dev/sda2`.
 
 ### Change an installed system
 
@@ -186,7 +237,6 @@ For example, `"privacy": { "tor": "tor-system", "randomize_mac": true, "amnesic"
 Planned:
 
 ```sh
-tuxsculpt rescue                   # repair a system that doesn't start
 tuxsculpt migrate --dry-run        # after updating tuxsculpt
 ```
 
@@ -220,12 +270,42 @@ Set `disk.scheme` to `dual-boot` and `dual_boot.system` to `windows`. Linux then
 - Before it changes the disk, it checks that Windows was shut down completely, that its files fit, and that there's room for the new partitions. Windows checks its smaller disk the next time it starts, and may restart once.
 - A partition encrypted with BitLocker can't be made smaller from Linux. Shrink it in Windows first. Have your recovery key ready, because Windows can ask for it after the bootloader changes.
 - Windows' EFI partition is shared and never formatted. Windows' files there stay as they are.
-- Secure Boot has to be off.
+- Secure Boot can stay on with GRUB on Debian, Ubuntu and Fedora, but we haven't tested that next to Windows yet. Turning it off is safer for now.
 - If Windows starts with UEFI, which it does on almost every computer since 2012, start the live system in UEFI mode too.
 - On older computers with BIOS, the disk holds up to 4 partitions, and Windows often uses 3. GRUB needs 1 more, and Limine needs 2.
 - Windows reads the computer's clock as local time. Set `dual_boot.clock` to `local` to do the same in Linux.
 
-macOS can't be kept next to Linux yet.
+### On a Mac
+
+**We haven't tested this on real Macs yet.** Back up your files first. If you try it, the [checklist](docs/mac-checklist.md) shows what to look for.
+
+| Mac | Distros | What's different |
+|---|---|---|
+| Intel, without a T2 chip | All 5 | Wi-Fi often needs Broadcom's driver. On Fedora, allow `rpmfusion` for it |
+| Intel, with a T2 chip (2018–2020) | Arch, Debian, Ubuntu, Fedora | Needs a kernel from the [t2linux](https://t2linux.org) project |
+| M1, M2, and M3 as an experiment | Fedora | Asahi's installer runs in macOS |
+
+M3 Ultra, M4 and newer don't run Linux yet. An M3 has no graphics acceleration, and needs `"apple": { "experimental": true }`.
+
+`tuxsculpt` finds out which Mac it is, and adds the drivers it needs. You can turn each one off, such as `"apple": { "fan_control": false }`.
+
+**On an Intel Mac,** macOS stays unless you set `disk.scheme` to `auto`:
+
+1. Make room in macOS. Linux can't make its partition smaller, so without enough room, `tuxsculpt` prints the `diskutil` command to run there.
+2. With a T2 chip, start macOS Recovery (hold ⌘R). In **Startup Security Utility**, choose **No Security** and allow starting from external media. Then allow the t2linux repo in your config: `"package_management": { "third_party_repos": ["t2linux"] }`, or `["arch-mact2"]` on Arch, whose packages aren't signed.
+3. Start from a USB stick: hold Option (⌥) while the Mac starts. With a T2 chip, the stick needs [the ISO for these Macs](#ways-to-install), or the keyboard doesn't work.
+
+With a T2 chip, Debian and Ubuntu can't use systemd-boot, because their package writes to the chip's memory, which can crash it.
+
+Hold Option (⌥) to choose between macOS and Linux. On a Mac with a T2 chip, Linux copies the Wi-Fi firmware from macOS the first time it starts, so Wi-Fi works after that.
+
+**On a Mac with Apple's own processor,** run this in macOS. It downloads Asahi's official installer, which asks its own questions:
+
+```sh
+tuxsculpt apple-silicon-prepare -c my.json --linux-program tuxsculpt-linux-aarch64 --yes
+```
+
+`--linux-program` puts `tuxsculpt` for Linux on the new system. Until the first release, build it yourself for `aarch64-unknown-linux-musl`. On the first start of Linux, only set a root password. Then sign in as root and run the command that `tuxsculpt` printed. It installs the rest of your config. Asahi's installer decides the disk layout, kernel, bootloader and graphics drivers, so the config can't change them.
 
 ## A note on Tor mode
 
@@ -248,6 +328,8 @@ cargo xtask schema    # after changing the config types in src/config
 - `cargo xtask dual-boot <iso> <windows-iso>` installs Linux next to Windows with GRUB, systemd-boot and Limine, and starts both. It needs the [Windows Server evaluation ISO](https://www.microsoft.com/evalcenter/evaluate-windows-server-2025) and about 40 GB. Windows is only installed the first time. Add names, like `win-arch-limine`, to run only some.
 - `cargo xtask manage <iso>` installs Arch, Debian, Fedora and Alpine, changes their desktop and apps, undoes it, and compares the result with the start. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask privacy <iso>` installs Arch, Ubuntu and Alpine with all traffic through Tor, and Fedora with Tor for chosen apps. It checks that traffic exits through Tor, and that the machine sent nothing that Tor can't have sent, such as UDP or name lookups. It can't tell a direct TCP connection from one to Tor in what was sent. Add names, like `arch-tor`, to run only some, or use `--check` instead of the ISO to skip installing again.
+- `cargo xtask toolbox` builds the toolbox and the live ISO for tests, with Podman, in about 3 minutes. `cargo xtask toolbox test` then installs all 5 distros from the ISO with Secure Boot on, breaks and repairs them, installs from a running Linux, and installs over the network. Add names, like `install` or `network`, to run only some. It also needs `python3` and `openssl`. `cargo xtask toolbox --t2` builds the one for Macs with a T2 chip, and `cargo xtask toolbox test t2` starts it.
+- Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md).
 - `cargo xtask drift` checks that everything the catalog installs still exists, in containers of each distro release and on the web. It needs Docker or Podman, `curl` and `gpg`, and takes about a minute. Add names, like `debian-13` or `web`, to check only some. CI runs it when the catalog changes, and on every merge.
 - Every feature PR updates `README.md`. `CHANGELOG.md` gets a new section at each release.
 - CI runs on pull requests and on merges into `master`.
