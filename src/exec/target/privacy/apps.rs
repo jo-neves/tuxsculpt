@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Chroot, home, tor, users};
 use crate::{
-    catalog::{Availability, Catalog, Source},
+    catalog::Source,
     config::{
         security::{AmnesicHome, SESSION_USER},
         system::DistroName,
     },
     exec::Failure,
+    readiness::support::sources,
     resolve::Resolved,
 };
 
@@ -29,16 +30,6 @@ const LINKS: &str = r#"for link in /usr/bin/*; do
 done"#;
 /// New users get a copy of what's in here.
 const NEW_HOME: &str = "/etc/skel";
-
-/// Returns where an app of the config is installed from.
-pub(in crate::exec) fn sources(resolved: &Resolved, app: &str) -> Vec<Source> {
-    let entry = Catalog::get().entry(&format!("apps.catalog.{app}"));
-    match entry.map(|entry| entry.availability(&resolved.target)) {
-        Some(Availability::Available(sources)) => sources,
-        // Validation refuses the config before.
-        Some(Availability::Unavailable(_)) | None => Vec::new(),
-    }
-}
 
 /// Makes the apps in `tor_apps` start in the group whose connections go through Tor, from the menu
 /// and by their commands.

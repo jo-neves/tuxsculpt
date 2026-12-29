@@ -92,8 +92,8 @@ fn initramfs_hooks(resolved: &Resolved) -> String {
         .encryption
         .as_ref()
         .is_some_and(|encryption| encryption.luks == Some(true));
-    // An image may start on any computer, so it gets every driver.
-    let detect = if resolved.is_image() {
+    // What it starts on may need other drivers, so it gets every one.
+    let detect = if resolved.starts_elsewhere() {
         ""
     } else {
         "autodetect "

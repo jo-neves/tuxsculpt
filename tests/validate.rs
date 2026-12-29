@@ -12,7 +12,7 @@ use tuxsculpt::{
         storage::{DiskScheme, OtherSystem},
         system::Firmware,
     },
-    detect::Hardware,
+    detect::{Hardware, Host},
     diagnostic::{Diagnostic, Severity},
     resolve::resolve,
     validate::validate,
@@ -2327,4 +2327,36 @@ fn xanmod_needs_a_processor_it_was_built_for() {
         "kernel.source",
     );
     assert_fine("debian", &xanmod);
+}
+
+#[test]
+fn windows_can_make_its_own_encrypted_partition_smaller() {
+    let shrink = json!({ "disk": { "scheme": "dual-boot" }, "dual_boot": { "system": "windows", "linux_size": "100G" } });
+    let mut computer = windows_computer("BitLocker");
+    computer.host = Some(Host::Windows);
+    let found = check_on("arch", &shrink, Some(&computer));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:?}");
+    // The recovery key can still be needed.
+    assert_has(&found, Severity::Warning, "bitlocker", "dual_boot.system");
+}
+
+#[test]
+fn macos_can_make_its_own_partition_smaller_when_it_has_room() {
+    let wanting = |size: &str| json!({ "disk": { "scheme": "dual-boot" }, "dual_boot": { "system": "macos", "linux_size": size } });
+    let mut computer = mac();
+    computer.host = Some(Host::Macos);
+    let found = check_on("arch", &wanting("100G"), Some(&computer));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:?}");
+    computer.disks[0].partitions[1].used_bytes = Some(MACOS_BYTES - 1024);
+    let found = check_on("arch", &wanting("100G"), Some(&computer));
+    assert_has(
+        &found,
+        Severity::Error,
+        "cannot_shrink",
+        "dual_boot.linux_size",
+    );
+    // Free space counts first, so macOS has nothing to give.
+    computer.disks[0].size_bytes += 100 << 30;
+    let found = check_on("arch", &wanting("100G"), Some(&computer));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:?}");
 }

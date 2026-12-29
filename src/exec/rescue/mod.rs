@@ -28,7 +28,6 @@ use super::{
     cancel::Cancel,
     command::{Cmd, Runner, System, hide_secrets},
     needs_root, no_signals, preflight, prepare, records,
-    secrets::Secrets,
     state::State,
     target::{EFI_VARIABLES, Installer, chroot::Chroot, fedora, graphics::NVIDIA_FILES},
 };
@@ -37,6 +36,7 @@ use crate::{
     detect::linux,
     diagnostic::Diagnostic,
     plan::{Mode, Plan},
+    readiness::Secrets,
     record::log,
     resolve::{Resolved, resolve},
 };

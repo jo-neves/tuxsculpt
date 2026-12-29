@@ -2,11 +2,64 @@
 
 pub mod linux;
 pub(crate) mod macos;
+mod pci;
+pub(crate) mod windows;
 
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use crate::config::system::Firmware;
+
+/// The folder of the names that disks get in Windows and macOS. `tuxsculpt` turns them into Linux's
+/// own names when it continues there.
+pub const PORTABLE_NAMES: &str = "/dev/tuxsculpt/";
+
+/// The operating system that `tuxsculpt` runs on, when it isn't Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Host {
+    /// Windows.
+    Windows,
+    /// macOS.
+    Macos,
+}
+
+impl Host {
+    /// Returns the system this runs on, or `None` on Linux.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        // The tests run on any computer.
+        #[cfg(debug_assertions)]
+        for (variable, host) in [
+            ("TUXSCULPT_TEST_WINDOWS", Self::Windows),
+            ("TUXSCULPT_TEST_MACOS", Self::Macos),
+        ] {
+            if std::env::var_os(variable).is_some() {
+                return Some(host);
+            }
+        }
+        if cfg!(windows) {
+            Some(Self::Windows)
+        } else if cfg!(target_os = "macos") {
+            Some(Self::Macos)
+        } else {
+            None
+        }
+    }
+}
+
+/// Reads the hardware of this computer.
+///
+/// # Errors
+///
+/// Says what couldn't be read.
+pub fn detect() -> Result<Hardware, String> {
+    match Host::current() {
+        None => linux::detect(),
+        Some(Host::Windows) => windows::detect(),
+        Some(Host::Macos) => macos::detect(),
+    }
+}
 
 /// The parts of a computer that affect an install.
 #[skip_serializing_none]
@@ -40,6 +93,10 @@ pub struct Hardware {
     pub facetime_camera: bool,
     /// Graphics cards.
     pub gpus: Vec<Gpu>,
+    /// The system it was detected from, when that isn't Linux. It can do things to its own disk that
+    /// Linux can't.
+    #[serde(default)]
+    pub host: Option<Host>,
     /// Disks, without loop devices and compressed memory.
     pub disks: Vec<Disk>,
 }
@@ -126,6 +183,52 @@ impl AppleChip {
             is_ultra: words.next() == Some("Ultra"),
         })
     }
+}
+
+/// Returns the virtual machine that the computer's manufacturer and model stand for.
+fn virtual_machine(vendor: Option<&str>, product: Option<&str>) -> Option<&'static str> {
+    match (vendor?, product.unwrap_or_default()) {
+        ("QEMU", _) => Some("qemu"),
+        ("innotek GmbH", _) => Some("virtualbox"),
+        ("Microsoft Corporation", "Virtual Machine") => Some("hyper-v"),
+        (vendor, _) if vendor.starts_with("VMware") => Some("vmware"),
+        _ => None,
+    }
+}
+
+/// Returns this processor's x86-64 level by asking the processor, for systems that don't list what it
+/// can do.
+fn own_x86_level() -> Option<u8> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::is_x86_feature_detected as has;
+        let levels = [
+            has!("sse3")
+                && has!("ssse3")
+                && has!("sse4.1")
+                && has!("sse4.2")
+                && has!("popcnt")
+                && has!("cmpxchg16b"),
+            has!("avx")
+                && has!("avx2")
+                && has!("bmi1")
+                && has!("bmi2")
+                && has!("f16c")
+                && has!("fma")
+                && has!("lzcnt")
+                && has!("movbe"),
+            has!("avx512f")
+                && has!("avx512bw")
+                && has!("avx512cd")
+                && has!("avx512dq")
+                && has!("avx512vl"),
+        ];
+        let higher = levels.into_iter().take_while(|has_all| *has_all).count();
+        // Every 64-bit processor has the first level.
+        u8::try_from(higher + 1).ok()
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    None
 }
 
 /// A processor.

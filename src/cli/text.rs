@@ -2,11 +2,16 @@
 
 use std::fmt::Write as _;
 
-use super::asahi::Prepared;
+use super::{
+    asahi::Prepared,
+    host::{Restart, Stick},
+};
 use crate::{
     catalog::Explanation,
+    config::text::Size,
     detect::{Disk, Hardware},
     diagnostic::{Diagnostic, Severity},
+    host::Undone,
     plan::{Action, AffectedDisk, CodeKind, Need, PartitionFate, Plan, RunsCode},
     record::report::{ISSUE_FORM, Report},
     text::{count, size},
@@ -418,6 +423,60 @@ fn need_line(need: &Need) -> String {
     }
 }
 
+/// Writes a disk so that people recognize it.
+pub(super) fn disk_name(disk: &Disk) -> String {
+    let model = disk.model.as_deref().unwrap_or("no name");
+    format!("{} ({model}, {})", disk.path, size(disk.size_bytes))
+}
+
+/// Says how the install continues after a restart.
+pub(super) fn restart(restart: &Restart) -> String {
+    let mut text = "Everything is ready. Restart this computer to install Linux.\n".to_owned();
+    if restart.choose_at_start {
+        text.push_str("Hold Option (⌥) while the Mac starts, then choose \"EFI Boot\".\n");
+    }
+    if restart.is_t2 {
+        text.push_str("Before that, allow it once: hold Command (⌘) and R while the Mac starts, open Startup Security Utility, and choose \"No Security\".\n");
+    }
+    text.push_str("The installer asks for your passwords, unless you included them.\n");
+    text.push_str(
+        "Changed your mind? Run \"tuxsculpt prepare-dualboot --undo --yes\" before you restart.\n",
+    );
+    text
+}
+
+/// Says how to use a finished USB stick.
+pub(super) fn stick(stick: &Stick) -> String {
+    let next = if stick.has_config {
+        "The wizard then opens with your answers."
+    } else {
+        "The wizard then opens."
+    };
+    format!(
+        "{} is ready. Restart the computer you want to install, and choose the USB stick in its boot menu. {next}\n",
+        stick.device
+    )
+}
+
+/// Says how to use the room that was made.
+pub(super) fn room(room: &Size) -> String {
+    format!(
+        "There's room for Linux now ({}). In the config, set \"disk.scheme\" to \"dual-boot\" and leave out \"dual_boot.linux_size\".\n",
+        size(room.bytes())
+    )
+}
+
+/// Says what undoing did.
+pub(super) const fn room_undone(undone: Undone) -> &'static str {
+    match undone {
+        Undone::Nothing => "There was nothing to undo.\n",
+        Undone::Everything => "The disk is as it was.\n",
+        Undone::KeptRoom => {
+            "The temporary partition is gone. The room for Linux stays, because it's in use or the system can't grow into it.\n"
+        }
+    }
+}
+
 /// Says what to do after Asahi's installer, which turns the Mac off when it's done.
 pub(super) fn prepared(prepared: &Prepared) -> String {
     let mut text = format!(
@@ -648,6 +707,7 @@ mod tests {
             apple_t2: false,
             broadcom_wifi: false,
             facetime_camera: false,
+            host: None,
             gpus: vec![Gpu {
                 vendor: GpuVendor::Amd,
                 pci_id: "1002:744c".to_owned(),

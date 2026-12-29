@@ -10,11 +10,13 @@ use jiff::Zoned;
 use serde_json::json;
 
 use super::{
-    FAILED, INVALID, Reply, hardware, inputs::SystemInputs, install::not_saved, with_note,
+    FAILED, INVALID, Reply, hardware, host, inputs::SystemInputs, install::not_saved, with_note,
 };
 use crate::{
     config::layers,
+    detect::Host,
     diagnostic::Diagnostic,
+    readiness::Secrets,
     wizard::{self, DEFAULT_FILE, Draft, End},
 };
 
@@ -35,6 +37,17 @@ pub(super) struct WizardArgs {
 }
 
 impl WizardArgs {
+    /// The wizard on the live ISO.
+    #[cfg(target_os = "linux")]
+    pub(super) const fn on_live_system(from: Option<String>, plain: bool) -> Self {
+        Self {
+            from,
+            plain,
+            beginner: false,
+            hardware: None,
+        }
+    }
+
     /// Returns whether the wizard draws on the whole screen, where log lines would garble it.
     pub(super) const fn draws(&self) -> bool {
         !self.plain
@@ -96,6 +109,11 @@ pub(super) fn open(
 
 /// Runs the wizard, then saves or installs what it made, as the user chose.
 pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
+    run_with(args, json, Secrets::from_environment())
+}
+
+/// Does the same with secrets that are known already.
+pub(super) fn run_with(args: WizardArgs, json: bool, given: Secrets) -> Reply {
     if let Some(refusal) = refusal(args.plain, json) {
         return refusal;
     }
@@ -131,7 +149,7 @@ pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
     let reply = match open(draft, &save_to, args.plain, args.beginner) {
         Err(reply) => reply,
         Ok(None) => Reply::success(String::new()),
-        Ok(Some(draft)) if is_this_computer => install(draft, &save_to),
+        Ok(Some(draft)) if is_this_computer => install(draft, &save_to, given),
         Ok(Some(mut draft)) => match draft.keep(&save_to) {
             Ok(file) => refuse(
                 json,
@@ -148,22 +166,29 @@ pub(super) fn run(args: WizardArgs, json: bool) -> Reply {
     with_note(reply, &note)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn install(mut draft: Draft, save_to: &Path) -> Reply {
+fn install(draft: Draft, save_to: &Path, given: Secrets) -> Reply {
+    if Host::current().is_some() {
+        return install_from_host(draft, save_to);
+    }
+    install_here(draft, save_to, given)
+}
+
+/// Saves the config, then offers what Windows and macOS can do with it.
+fn install_from_host(mut draft: Draft, save_to: &Path) -> Reply {
     let file = match draft.keep(save_to) {
         Ok(file) => file,
         Err(error) => return Reply::failure(false, &[not_saved(&error)], FAILED),
     };
-    let problem = Diagnostic::general(
-        "unsupported_host",
-        "Systems can only be installed from Linux so far.".to_owned(),
-    )
-    .fix(format!(
-        "Run \"tuxsculpt apply -c {}\" from a Linux live system.",
-        file.display()
-    ));
-    Reply::failure(false, &[problem], super::UNSUPPORTED_HOST)
+    match draft.config() {
+        Ok(config) => host::from_wizard(&config, &file.display().to_string()),
+        Err(problem) => Reply::failure(false, &[problem], INVALID),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_here(_draft: Draft, _save_to: &Path, _given: Secrets) -> Reply {
+    super::install::unsupported_host(false)
 }
 
 #[cfg(target_os = "linux")]
-use super::install::from_wizard as install;
+use super::install::from_wizard as install_here;

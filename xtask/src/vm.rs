@@ -61,9 +61,11 @@ pub(crate) struct Setup<'a> {
     pub(crate) shared: Option<(&'a Path, &'a str)>,
     /// A folder the machine sees as a USB stick.
     pub(crate) usb_stick: Option<&'a Path>,
+    /// The image of another USB stick, which the machine can write to and start from.
+    pub(crate) usb_disk: Option<&'a Path>,
     /// Disk images. The file's name without its extension is the disk's serial number.
     pub(crate) disks: &'a [PathBuf],
-    /// Connect the disks with SATA, which Windows has a driver for.
+    /// Connect the disks with SATA, and use a network card, that Windows has drivers for.
     pub(crate) has_sata: bool,
     /// Give it a graphics card that desktops can use.
     pub(crate) has_graphics: bool,
@@ -95,7 +97,13 @@ impl Vm {
             .args(["-m", setup.memory, "-smp", PROCESSORS])
             .args(["-serial", "stdio"])
             .arg("-no-reboot");
-        add_network(&mut command, setup.network_start);
+        // Windows only has drivers for the older kinds of hardware.
+        let card = if setup.has_sata {
+            "e1000e"
+        } else {
+            "virtio-net-pci"
+        };
+        add_network(&mut command, card, setup.network_start);
         // The port that virtual machine managers add for the guest agent, which needs it to start.
         command
             .args(["-device", "virtio-serial", "-chardev", "null,id=agent"])
@@ -136,8 +144,19 @@ impl Vm {
                 "if=none,id=stick,readonly=on,format=raw,file.driver=vvfat,file.dir={}",
                 stick.display()
             );
-            command.args(["-drive", &drive, "-device", "qemu-xhci"]);
-            command.args(["-device", "usb-storage,drive=stick,removable=on"]);
+            command.args(["-drive", &drive, "-device", "qemu-xhci,id=stick-port"]);
+            command.args([
+                "-device",
+                "usb-storage,bus=stick-port.0,drive=stick,removable=on",
+            ]);
+        }
+        if let Some(disk) = setup.usb_disk {
+            let serial = disk.file_stem().unwrap_or_default().to_string_lossy();
+            let drive = format!("if=none,id=usb,format=raw,file={}", disk.display());
+            let device =
+                format!("usb-storage,bus=usb-port.0,drive=usb,removable=on,serial={serial}");
+            command.args(["-drive", &drive, "-device", "qemu-xhci,id=usb-port"]);
+            command.args(["-device", &device, "-smbios", SERIAL_LOGIN]);
         }
         if let Some((shared, label)) = setup.shared {
             let drive = format!(
@@ -351,8 +370,8 @@ impl Vm {
 }
 
 /// Connects a machine to the internet. With an iPXE script, it starts from the network too.
-fn add_network(command: &mut Command, script: Option<&Path>) {
-    let mut network = "user,id=net,model=virtio-net-pci".to_owned();
+fn add_network(command: &mut Command, card: &str, script: Option<&Path>) {
+    let mut network = format!("user,id=net,model={card}");
     if let Some(script) = script {
         let folder = script.parent().unwrap_or(script);
         let name = script.file_name().unwrap_or_default();

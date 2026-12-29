@@ -11,7 +11,11 @@ pub mod detect;
 pub mod diagnostic;
 #[cfg(target_os = "linux")]
 mod exec;
+mod host;
 pub mod plan;
+mod powershell;
+mod programs;
+mod readiness;
 mod record;
 mod release;
 pub mod resolve;

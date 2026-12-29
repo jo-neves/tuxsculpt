@@ -2,13 +2,13 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It can be started from Windows and Intel Macs too. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
-- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, or `tuxsculpt` without a command, which opens one of them in a terminal. `tuxsculpt apple-silicon-prepare` starts Asahi's installer, which asks questions too.
-- **Only `apply` needs root access**, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, `rescue`, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
+- **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, `tuxsculpt continue`, or `tuxsculpt` without a command, which opens one of them in a terminal. `tuxsculpt apple-silicon-prepare` starts Asahi's installer, which asks questions too.
+- **Only `apply` needs root access** (an administrator in Windows), `make-usb`, `prepare-dualboot`, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, `rescue`, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
 | Exit code | Meaning |
@@ -143,6 +143,54 @@ When one of these downloads fails, the exit code is 3 for `apply`, because no di
 
 **Without anyone there:** a computer that starts the toolbox over the network installs the config in its boot options, `tuxsculpt.config=<https URL>` and `tuxsculpt.config_sha256=<hash>`. `tuxsculpt.i_understand_data_risk` and `tuxsculpt.allow_scripts` are the flags with the same names. It runs `tuxsculpt apply --from-boot-options`, which is only for this and refuses those flags. The code `missing_boot_option` means that one is missing.
 
+## From Windows or macOS
+
+`detect`, `validate` and `plan` work there too. `host` in `detect` is `windows` or `macos`. In Windows, disks are named `/dev/PhysicalDrive0`, or `/dev/tuxsculpt/<id>`, which stays the same after a restart.
+
+```sh
+tuxsculpt apply -c my.json --plan-id <id> --yes --i-understand-data-risk --json
+```
+
+- **`--via reboot`** (the default) makes room, and prepares a restart into the installer. **Exit code 0 means that the restart is ready, not that Linux is installed.** The result has `reboot_required: true`, and `--log-format json` prints a `reboot_required` event. Restart the computer yourself, after you ask the user.
+  - If `choose_at_start` is `true`, the user has to hold Option (⌥) while the Mac starts, and choose "EFI Boot".
+  - It always needs `--i-understand-data-risk`, because it makes the running system's partition smaller. **Ask the user first.**
+  - Secrets can be left out: the installer asks for them on its screen. With `--include-secrets`, it doesn't ask, but they're on the disk, unencrypted, until then. **Ask the user first.**
+  - `--resume` doesn't work here. Running it again starts over, and keeps the room that `prepare-dualboot` made.
+- **`--via wsl`** installs to a second internal disk while Windows runs, and only returns when it's done. It needs every secret. When it fails, standard error says where the log is.
+- **`--toolbox`** takes a file instead of downloading it: `tuxsculpt.iso` for `reboot`, and `toolbox-wsl.tar.gz` for `wsl`.
+
+To only make room, or to go back:
+
+```sh
+tuxsculpt prepare-dualboot --linux-size 100G --yes --i-understand-data-risk --json
+tuxsculpt prepare-dualboot --undo --yes --json
+```
+
+`--undo` also removes a prepared restart. `changed` says whether there was something to undo. `kept_room` is `true` when the room couldn't be given back, for example because Linux uses it.
+
+**A USB stick,** on Linux, Windows and macOS:
+
+```sh
+tuxsculpt make-usb --json        # lists the USB sticks in "fix"
+tuxsculpt make-usb -c my.json --device <disk> --yes --i-understand-data-risk --json
+```
+
+It erases the stick, so **ask the user which one.** It refuses disks that aren't removable. The installer then opens the wizard, which needs a person.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `local_file` | 2 | The option at `path` names a file on this computer, which the installer can't read. |
+| `choose_usb_stick`, `not_a_usb_stick` | 2 | Choose a USB stick with `--device`. |
+| `disk_without_table` | 2 | The disk is empty, so it has no name that stays the same after a restart. |
+| `needs_uefi`, `needs_gpt` | 3 | The computer starts in an older way. Use a USB stick. |
+| `needs_wsl`, `not_in_wsl` | 3 | WSL is missing, or can't do this. Use `--via reboot`. |
+| `needs_root` | 3 | Run it as an administrator, or with `sudo` in macOS. |
+| `cannot_shrink` | 4 | Windows or macOS can't give that much room. As an error in the config, it's 2. |
+| `windows_failed`, `macos_failed`, `wsl_failed` | 4 | A program of the system failed. `message` has what it said. Prepared changes were undone. |
+| `invalid_iso`, `toolbox_not_copied`, `usb_stick_failed` | 4 | The ISO isn't this version's, or writing failed. |
+| `unsupported_host` | 7 | This option doesn't work on this operating system. |
+| `no_boot_entry` | 0 | A warning. Linux is installed, but the user has to choose its disk in the computer's boot menu. |
+
 ## Macs
 
 **Intel:** the same as other computers. `detect` reports `apple_t2`, `broadcom_wifi` and `facetime_camera`, and the plan adds the drivers that the config's repos allow.
@@ -229,7 +277,7 @@ tuxsculpt undo --plan-id <id> --yes --json
 
 ## Planning for another computer
 
-Hardware decides drivers, firmware, which data is at risk, and which build of a kernel suits the processor. On the computer to install, from any Linux live system, so its partitions aren't in use:
+Hardware decides drivers, firmware, which data is at risk, and which build of a kernel suits the processor. On the computer to install, from Windows, macOS, or any Linux live system, so its partitions aren't in use:
 
 ```sh
 tuxsculpt detect --json > pc.json

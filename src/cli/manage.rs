@@ -79,11 +79,12 @@ mod linux {
     use crate::{
         cli::{
             INVALID,
-            install::{agree_and_apply, stopped},
+            install::{agree_and_apply, nothing_changed, stopped},
             text, wizard,
         },
         detect::linux,
-        exec::{self, Request, Secrets, Status, Stop},
+        exec::{self, Request, Status, Stop},
+        readiness::Secrets,
         wizard::{DEFAULT_FILE, Draft, Outside, System},
     };
 
@@ -108,7 +109,14 @@ mod linux {
         match draft.config() {
             Ok(config) => {
                 let other_way = "Save the config, then use \"tuxsculpt apply\".".to_owned();
-                agree_and_apply(plan, Some(&config), other_way)
+                agree_and_apply(
+                    plan,
+                    Some(&config),
+                    other_way,
+                    Secrets::from_environment(),
+                    Vec::new(),
+                )
+                .unwrap_or_else(nothing_changed)
             }
             Err(problem) => Reply::failure(false, &[problem], INVALID),
         }
@@ -172,6 +180,7 @@ mod linux {
                 agreed: agreed.map(|(_, flag)| flag).collect(),
                 secrets: &secrets,
                 install_tools: false,
+                hardware: None,
                 format: args.log_format.into(),
             },
         );

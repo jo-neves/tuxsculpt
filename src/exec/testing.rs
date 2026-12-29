@@ -19,27 +19,27 @@ use crate::{
 
 /// Records commands, and answers those that contain a known text.
 #[derive(Default)]
-pub(super) struct Recorder {
+pub(in crate::exec) struct Recorder {
     answers: Vec<(&'static str, String)>,
     failures: Vec<&'static str>,
-    pub(super) commands: RefCell<Vec<Cmd>>,
+    pub(in crate::exec) commands: RefCell<Vec<Cmd>>,
 }
 
 impl Recorder {
     /// Returns `output` for every command that contains `text`.
-    pub(super) fn answer(mut self, text: &'static str, output: &str) -> Self {
+    pub(in crate::exec) fn answer(mut self, text: &'static str, output: &str) -> Self {
         self.answers.push((text, output.to_owned()));
         self
     }
 
     /// Fails every command that contains `text`.
-    pub(super) fn fail(mut self, text: &'static str) -> Self {
+    pub(in crate::exec) fn fail(mut self, text: &'static str) -> Self {
         self.failures.push(text);
         self
     }
 
     /// Returns every command so far as text.
-    pub(super) fn lines(&self) -> Vec<String> {
+    pub(in crate::exec) fn lines(&self) -> Vec<String> {
         self.commands
             .borrow()
             .iter()
@@ -49,7 +49,7 @@ impl Recorder {
 
     /// Returns the first command that contains `text`.
     #[track_caller]
-    pub(super) fn find(&self, text: &str) -> Cmd {
+    pub(in crate::exec) fn find(&self, text: &str) -> Cmd {
         let commands = self.commands.borrow();
         let found = commands
             .iter()
@@ -83,7 +83,7 @@ impl Runner for Recorder {
     }
 }
 
-pub(super) fn config(changes: &Value) -> Config {
+pub(crate) fn config(changes: &Value) -> Config {
     let mut config = json!({
         "distro": { "name": "arch" },
         "disk": { "target": "/dev/disk/by-id/x" },
@@ -94,21 +94,21 @@ pub(super) fn config(changes: &Value) -> Config {
 }
 
 /// Returns a complete Arch config with `changes` merged in, and its defaults filled in.
-pub(super) fn resolved(changes: &Value) -> Resolved {
+pub(crate) fn resolved(changes: &Value) -> Resolved {
     resolve(&config(changes), None).unwrap()
 }
 
 /// The day that tests plan on.
-pub(super) const TODAY: jiff::civil::Date = jiff::civil::date(2026, 12, 18);
+pub(crate) const TODAY: jiff::civil::Date = jiff::civil::date(2026, 12, 18);
 
 /// Returns the plan for the same config.
 #[track_caller]
-pub(super) fn plan_for(changes: &Value) -> Plan {
+pub(crate) fn plan_for(changes: &Value) -> Plan {
     plan(&config(changes), None, TODAY).unwrap_or_else(|problems| panic!("{problems:#?}"))
 }
 
 /// Returns a computer with Windows on the disk that the configs of these tests use.
-pub(super) fn windows_computer(firmware: Firmware) -> Hardware {
+pub(crate) fn windows_computer(firmware: Firmware) -> Hardware {
     let partition = |number: u32, bytes: u64, filesystem: &str| {
         json!({
             "path": format!("/dev/sda{number}"),
@@ -141,7 +141,7 @@ pub(super) fn windows_computer(firmware: Firmware) -> Hardware {
 }
 
 /// Returns a Mac with Apple's own processor, on the disk that the configs of these tests use.
-pub(super) fn apple_silicon() -> Hardware {
+pub(crate) fn apple_silicon() -> Hardware {
     let mut hardware = windows_computer(Firmware::Uefi);
     hardware.product = Some("Apple MacBook Air (13-inch, M2, 2022)".to_owned());
     hardware.cpu.architecture = "aarch64".to_owned();
@@ -150,10 +150,10 @@ pub(super) fn apple_silicon() -> Hardware {
 }
 
 /// The size of the partition with Windows on [`windows_computer`].
-pub(super) const WINDOWS_BYTES: u64 = 190 << 30;
+pub(crate) const WINDOWS_BYTES: u64 = 190 << 30;
 
 /// Returns a config that installs next to Windows on `hardware`, with `changes` merged in.
-pub(super) fn dual_boot_config(changes: &Value) -> Config {
+pub(crate) fn dual_boot_config(changes: &Value) -> Config {
     let mut dual_boot = json!({
         "disk": { "scheme": "dual-boot" },
         "dual_boot": { "system": "windows", "linux_size": "100G" },
@@ -165,7 +165,7 @@ pub(super) fn dual_boot_config(changes: &Value) -> Config {
 /// Returns a complete Arch config that installs next to Windows, with its defaults filled in, and
 /// its plan.
 #[track_caller]
-pub(super) fn dual_boot(changes: &Value, hardware: &Hardware) -> (Resolved, Plan) {
+pub(crate) fn dual_boot(changes: &Value, hardware: &Hardware) -> (Resolved, Plan) {
     let config = dual_boot_config(changes);
     let plan = plan(&config, Some(hardware), TODAY);
     let plan = plan.unwrap_or_else(|problems| panic!("{problems:#?}"));

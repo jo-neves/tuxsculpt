@@ -29,7 +29,7 @@ const PASSPHRASE: &str = "planted-passphrase-2";
 /// Where the shared folder is on the live and the installed systems.
 const SHARED: &str = "/mnt/shared";
 /// The host's address, for a virtual machine.
-const HOST: &str = "10.0.2.2";
+pub(crate) const HOST: &str = "10.0.2.2";
 const SECURE_BOOT_IS_ON: &str = "test \"$(od -An -tu1 -j4 -N1 \
      /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | tr -d ' ')\" = 1";
 /// Deletes the bootloader and every initramfs of the system on a disk. With "foreign", also what
@@ -320,7 +320,7 @@ pub(crate) fn test(names: &[&str]) -> Result<String, String> {
     Ok("The toolbox works.".to_owned())
 }
 
-fn results(variant: Variant) -> PathBuf {
+pub(crate) fn results(variant: Variant) -> PathBuf {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     target.join(variant.folder())
 }
@@ -358,6 +358,7 @@ fn setup<'a>(
         network_start: None,
         shared: None,
         usb_stick: None,
+        usb_disk: None,
         disks,
         has_sata: false,
         has_graphics: false,
@@ -675,13 +676,7 @@ fn network() -> Result<(), String> {
     let certificate = certificate(&web)?;
     let (files, configs) = (port()?, port()?);
     let toolbox = results(Variant::Standard);
-    let _files = Server::start(
-        Command::new("python3")
-            .args(["-I", "-m", "http.server", "--bind", "127.0.0.1"])
-            .arg("--directory")
-            .arg(&toolbox)
-            .arg(files.to_string()),
-    )?;
+    let _files = Server::of_files(&toolbox, files)?;
     let _configs = Server::start(
         Command::new("openssl")
             .args(["s_server", "-quiet", "-WWW", "-cert", "certificate.pem"])
@@ -805,7 +800,7 @@ fn certificate(folder: &Path) -> Result<String, String> {
 }
 
 /// Returns a port that nothing uses.
-fn port() -> Result<u16, String> {
+pub(crate) fn port() -> Result<u16, String> {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
@@ -813,9 +808,20 @@ fn port() -> Result<u16, String> {
 }
 
 /// A server that stops when dropped.
-struct Server(Child);
+pub(crate) struct Server(Child);
 
 impl Server {
+    /// Offers the files in `folder` to virtual machines, at `http://<HOST>:<port>/`.
+    pub(crate) fn of_files(folder: &Path, port: u16) -> Result<Self, String> {
+        Self::start(
+            Command::new("python3")
+                .args(["-I", "-m", "http.server", "--bind", "127.0.0.1"])
+                .arg("--directory")
+                .arg(folder)
+                .arg(port.to_string()),
+        )
+    }
+
     fn start(command: &mut Command) -> Result<Self, String> {
         command
             .stdin(Stdio::null())

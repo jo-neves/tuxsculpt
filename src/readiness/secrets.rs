@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, fmt, fs, path::Path};
 
-use crate::{config::text::SecretRef, diagnostic::Diagnostic, record::secret};
+#[cfg(target_os = "linux")]
+use crate::config::text::SecretRef;
+use crate::{diagnostic::Diagnostic, record::secret};
 
 /// Secrets by name. They never appear when this is printed.
 #[derive(Default)]
@@ -40,6 +42,22 @@ impl Secrets {
         Ok(Self(secrets))
     }
 
+    /// Returns the secrets in the environment.
+    pub(crate) fn from_environment() -> Self {
+        let secrets = secret::from_environment();
+        secret::never_show(secrets.values().cloned());
+        Self(secrets)
+    }
+
+    /// Adds secrets that were handed over. They win.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with(mut self, given: BTreeMap<String, String>) -> Self {
+        for (name, value) in given {
+            self.add(&name, value);
+        }
+        self
+    }
+
     /// Adds a secret the user typed.
     pub(crate) fn add(&mut self, name: &str, value: String) {
         secret::never_show([value.clone()]);
@@ -52,11 +70,12 @@ impl Secrets {
     }
 
     /// Returns a secret's value. An empty one counts as missing.
-    pub(super) fn get(&self, secret: &SecretRef) -> Option<&str> {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn get(&self, secret: &SecretRef) -> Option<&str> {
         self.by_name(secret.secret.as_str())
     }
 
-    pub(super) fn by_name(&self, name: &str) -> Option<&str> {
+    pub(crate) fn by_name(&self, name: &str) -> Option<&str> {
         self.0
             .get(name)
             .map(String::as_str)

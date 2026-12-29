@@ -46,9 +46,10 @@ mod linux {
     use crate::{
         cli::{DISK_SECRET, DISK_VARIABLE, FAILED, INVALID, install::stopped, text},
         exec::{
-            Secrets, Stop,
+            Stop,
             rescue::{self, Fix},
         },
+        readiness::Secrets,
     };
 
     impl From<FixArg> for Fix {

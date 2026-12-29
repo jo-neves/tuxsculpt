@@ -129,6 +129,11 @@ pub fn plan(
 
 /// Hashes what the user reviews, so a plan can be applied later only if nothing changed.
 fn plan_id(config: &Config, disks: &[AffectedDisk], steps: &[Step]) -> String {
+    let mut disks = disks.to_vec();
+    for partition in disks.iter_mut().flat_map(|disk| &mut disk.partitions) {
+        // It changes all the time in a system that runs.
+        partition.used_bytes = None;
+    }
     let reviewed = json!({
         "tool_version": env!("CARGO_PKG_VERSION"),
         "catalog_version": CATALOG_VERSION,

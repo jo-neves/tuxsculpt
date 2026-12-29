@@ -12,9 +12,9 @@ use super::{
 };
 use crate::{
     config::system::DistroName,
-    config::system::Firmware,
     diagnostic::Diagnostic,
     plan::{Action, Plan},
+    readiness::secure_boot,
     resolve::Resolved,
 };
 
@@ -232,33 +232,6 @@ fn battery(root: &Path) -> Option<Diagnostic> {
     Some(Diagnostic::general("low_battery", message).fix("Plug in the charger, then try again."))
 }
 
-/// Finds out whether the new system would start with Secure Boot on. A config that turns it down
-/// says that the user takes care of it.
-fn secure_boot(resolved: &Resolved) -> Option<Diagnostic> {
-    let hardware = resolved.hardware.as_ref()?;
-    let is_on = hardware.secure_boot == Some(true) && resolved.target.firmware == Firmware::Uefi;
-    if !is_on || resolved.secure_boot().is_some() {
-        return None;
-    }
-    let (message, other) = match resolved.unsigned() {
-        Some(unsigned) if resolved.target.distro.has_signed_files() => (
-            format!(
-                "Secure Boot is on, and it would block the new system. {} isn't signed by {}.",
-                unsigned.name, resolved.target.distro
-            ),
-            "",
-        ),
-        _ => (
-            "Secure Boot is on, and it would block the new system.".to_owned(),
-            " Debian, Ubuntu and Fedora with GRUB also start with it on.",
-        ),
-    };
-    let fix = format!(
-        "Turn off Secure Boot in this computer's firmware settings, then try again. To install first and turn it off before the new system starts, set \"boot.secure_boot\" to \"none\".{other}"
-    );
-    Some(Diagnostic::error("secure_boot_on", "boot.secure_boot", message).fix(fix))
-}
-
 /// Planning allows a disk that isn't here, because the plan may be for another computer.
 fn target_disk(resolved: &Resolved) -> Option<Diagnostic> {
     let disk = resolved.config.disk.as_ref()?.target.as_ref()?.as_str();
@@ -429,7 +402,7 @@ mod tests {
     fn with_secure_boot(changes: &Value) -> Option<Diagnostic> {
         let hardware = Hardware {
             secure_boot: Some(true),
-            ..windows_computer(Firmware::Uefi)
+            ..windows_computer(crate::config::system::Firmware::Uefi)
         };
         secure_boot(&resolve(&config(changes), Some(&hardware)).unwrap())
     }

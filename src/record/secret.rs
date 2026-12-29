@@ -28,7 +28,6 @@ pub(crate) fn from_environment() -> BTreeMap<String, String> {
 }
 
 /// Hides more values from now on.
-#[cfg(target_os = "linux")]
 pub(crate) fn never_show(secrets: impl IntoIterator<Item = String>) {
     let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
     known.0.extend(secrets);

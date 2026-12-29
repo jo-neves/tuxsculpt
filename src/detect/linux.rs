@@ -4,22 +4,15 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use serde::{Deserialize, Deserializer};
 
-use super::{Cpu, Disk, Gpu, GpuVendor, Hardware, Partition};
+use super::{
+    Cpu, Disk, Hardware, Partition,
+    pci::{self, PciDevice},
+    virtual_machine,
+};
 use crate::config::system::Firmware;
 
 const SECURE_BOOT_VARIABLE: &str =
     "sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
-/// PCI class of every display controller.
-const DISPLAY_CLASS: &str = "0x03";
-/// PCI ID of the controller in Apple's T2 chip.
-const APPLE_T2: (&str, &str) = ("106b", "1801");
-/// Broadcom's PCI ID.
-const BROADCOM: &str = "14e4";
-/// Broadcom's Wi-Fi chips in Macs that no driver in Linux works with, or only one that needs
-/// firmware that distros can't ship.
-const CLOSED_WIFI: [&str; 4] = ["4328", "432b", "4331", "43a0"];
-/// The `FaceTime` HD camera, which isn't connected over USB like the older ones.
-const FACETIME_CAMERA: &str = "1570";
 /// The processor flags that each x86-64 level adds, from the x86-64 psABI. `lm` is 64-bit mode;
 /// `pni` is SSE3 and `abm` is LZCNT.
 const X86_LEVELS: [&[&str]; 4] = [
@@ -78,7 +71,6 @@ pub fn read(root: &Path, lsblk: &str) -> Result<Hardware, String> {
     let ids = stable_names(root);
     let (vendor, model) = (dmi(root, "sys_vendor"), dmi(root, "product_name"));
     let pci = pci_devices(root);
-    let broadcom = || pci.iter().filter(|pci| pci.vendor == BROADCOM);
     let is_uefi = root.join("sys/firmware/efi").exists();
     Ok(Hardware {
         virtual_machine: virtual_machine(vendor.as_deref(), model.as_deref()).map(str::to_owned),
@@ -95,16 +87,11 @@ pub fn read(root: &Path, lsblk: &str) -> Result<Hardware, String> {
             .ok()
             .and_then(|bytes| bytes.get(4).map(|&value| value == 1)),
         tpm2: text(root, "sys/class/tpm/tpm0/tpm_version_major").as_deref() == Some("2"),
-        apple_t2: pci
-            .iter()
-            .any(|pci| (pci.vendor.as_str(), pci.device.as_str()) == APPLE_T2),
-        broadcom_wifi: broadcom().any(|pci| CLOSED_WIFI.contains(&pci.device.as_str())),
-        facetime_camera: broadcom().any(|pci| pci.device == FACETIME_CAMERA),
-        gpus: pci
-            .iter()
-            .filter(|pci| pci.class.starts_with(DISPLAY_CLASS))
-            .map(PciDevice::to_gpu)
-            .collect(),
+        apple_t2: pci::has_apple_t2(&pci),
+        broadcom_wifi: pci::has_closed_wifi(&pci),
+        facetime_camera: pci::has_facetime_camera(&pci),
+        gpus: pci::gpus(&pci),
+        host: None,
         disks: lsblk
             .blockdevices
             .into_iter()
@@ -132,16 +119,6 @@ fn product_name(root: &Path, vendor: Option<String>, model: Option<String>) -> O
         (None, None) => {
             text(root, "proc/device-tree/model").map(|name| name.trim_end_matches('\0').to_owned())
         }
-    }
-}
-
-fn virtual_machine(vendor: Option<&str>, product: Option<&str>) -> Option<&'static str> {
-    match (vendor?, product.unwrap_or_default()) {
-        ("QEMU", _) => Some("qemu"),
-        ("innotek GmbH", _) => Some("virtualbox"),
-        ("Microsoft Corporation", "Virtual Machine") => Some("hyper-v"),
-        (vendor, _) if vendor.starts_with("VMware") => Some("vmware"),
-        _ => None,
     }
 }
 
@@ -182,26 +159,6 @@ fn memory(root: &Path) -> Option<u64> {
     Some(kibibytes * 1024)
 }
 
-struct PciDevice {
-    class: String,
-    vendor: String,
-    device: String,
-}
-
-impl PciDevice {
-    fn to_gpu(&self) -> Gpu {
-        Gpu {
-            vendor: match self.vendor.as_str() {
-                "1002" => GpuVendor::Amd,
-                "8086" => GpuVendor::Intel,
-                "10de" => GpuVendor::Nvidia,
-                _ => GpuVendor::Other,
-            },
-            pci_id: format!("{}:{}", self.vendor, self.device),
-        }
-    }
-}
-
 /// Returns the PCI devices in slot order.
 fn pci_devices(root: &Path) -> Vec<PciDevice> {
     let folder = root.join("sys/bus/pci/devices");
@@ -215,7 +172,7 @@ fn pci_devices(root: &Path) -> Vec<PciDevice> {
         .filter_map(|slot| {
             let id = |name| Some(text(slot, name)?.trim_start_matches("0x").to_owned());
             Some(PciDevice {
-                class: text(slot, "class")?,
+                class: id("class")?,
                 vendor: id("vendor")?,
                 device: id("device")?,
             })

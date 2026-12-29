@@ -3,7 +3,6 @@
 mod apps;
 mod tor;
 
-pub(in crate::exec) use apps::sources;
 pub(super) use tor::firewall_rules;
 
 use super::{chroot::Chroot, home, users};
@@ -15,6 +14,7 @@ use crate::{
         system::DistroName,
     },
     exec::Failure,
+    readiness::support::sources,
     resolve::Resolved,
 };
 
@@ -192,7 +192,7 @@ fn configure_firefox(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure>
     if !resolved.has("apps.catalog.firefox") {
         return Ok(());
     }
-    let sources = apps::sources(resolved, "firefox");
+    let sources = sources(resolved, "firefox");
     let is_flatpak = matches!(sources.first(), Some(Source::Flatpak(_)));
     let folder = if is_flatpak {
         FIREFOX_FLATPAK_FOLDER

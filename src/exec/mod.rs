@@ -1,5 +1,6 @@
 //! Installs a system by running the steps of a plan.
 
+pub(crate) mod arrival;
 mod cancel;
 mod change;
 mod command;
@@ -10,13 +11,11 @@ mod private_file;
 mod progress;
 mod records;
 pub(crate) mod rescue;
-mod secrets;
 mod session;
 mod state;
-mod support;
 mod target;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 pub(crate) mod toolbox;
 mod tools;
 mod tracked;
@@ -45,13 +44,13 @@ pub(crate) use self::{
     change::{Changed, Differences, Status, forget},
     progress::Format,
     records::{from_disk, from_this_computer},
-    secrets::Secrets,
 };
 use crate::{
-    config::{Config, text::SecretRef},
+    config::Config,
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
-    plan::{Action, Mode, NeedKind, Plan, plan},
+    plan::{Action, Mode, Plan, plan},
+    readiness::{CONFIRM, MISSING_SECRET, Secrets, missing, support},
     record::log,
     resolve::{Resolved, resolve},
 };
@@ -62,10 +61,8 @@ const FOLDER: &str = "/run/tuxsculpt";
 const TARGET: &str = "/run/tuxsculpt/target";
 /// Where they're kept on the new system.
 const INSTALLED_FOLDER: &str = "/var/log/tuxsculpt";
-const CONFIRM: &str = "--yes";
 /// The solution of a problem that only another config solves.
 const IN_CONFIG: &str = "Change the config, then install again without \"--resume\".";
-const MISSING_SECRET: &str = "missing_secret";
 
 /// Why an install step stopped.
 #[derive(Debug)]
@@ -129,6 +126,8 @@ pub(crate) struct Request<'a> {
     pub(crate) agreed: Vec<&'static str>,
     pub(crate) secrets: &'a Secrets,
     pub(crate) install_tools: bool,
+    /// The computer, when it can't be detected from here. Detected when left out.
+    pub(crate) hardware: Option<&'a Hardware>,
     pub(crate) format: Format,
 }
 
@@ -231,7 +230,7 @@ fn agreed_to(plan: &Plan, request: &Request, does_anything: bool) -> Result<(), 
         ));
     }
     let missing = if does_anything {
-        missing(plan, request)
+        missing(plan, &request.agreed, Some(request.secrets))
     } else {
         Vec::new()
     };
@@ -324,7 +323,8 @@ fn install(request: &Request, lock: Option<&Lock>) -> Result<Installed, Stop> {
     if request.resume {
         return Err(Stop::not_ready(needs_root(INSTALL_NEEDS_ROOT)));
     }
-    let hardware = linux::detect().ok();
+    let hardware = request.hardware.cloned();
+    let hardware = hardware.or_else(|| linux::detect().ok());
     let config = request.config.cloned().unwrap_or_default();
     let job = Job::new(&config, hardware, Zoned::now().date())?;
     job.check(request)?;
@@ -357,57 +357,6 @@ fn check_ready(runner: &dyn Runner, job: &Job, install_tools: bool) -> Result<()
         )),
         Err(Failure::Problem(problem)) => Err(Stop::not_ready(*problem)),
     }
-}
-
-/// Returns what the user still has to provide.
-fn missing(plan: &Plan, request: &Request) -> Vec<Diagnostic> {
-    let has = |need: &crate::plan::Need| {
-        let Some(provide_with) = need.provide_with.as_deref() else {
-            return false;
-        };
-        match need.kind {
-            NeedKind::Confirmation => request.agreed.contains(&provide_with),
-            NeedKind::Secret => provide_with
-                .strip_prefix(SecretRef::VARIABLE_PREFIX)
-                .is_some_and(|name| request.secrets.by_name(name).is_some()),
-        }
-    };
-    let needs = plan.needs.iter().filter(|need| !has(need)).map(|need| {
-        let (code, fix) = match (need.kind, &need.provide_with) {
-            (NeedKind::Confirmation, Some(flag)) => {
-                ("needs_confirmation", format!("If that's OK, add {flag}."))
-            }
-            (NeedKind::Secret, Some(variable)) => (
-                MISSING_SECRET,
-                format!("Set the environment variable {variable}, or use --secrets-file."),
-            ),
-            (_, None) => (
-                MISSING_SECRET,
-                "Name a secret there, like { \"secret\": \"my_secret\" }.".to_owned(),
-            ),
-        };
-        Diagnostic {
-            path: need.path.clone(),
-            ..Diagnostic::general(code, need.reason.clone()).fix(fix)
-        }
-    });
-    let mut missing: Vec<_> = needs.collect();
-    if !request.agreed.contains(&CONFIRM) {
-        let message = match plan.mode {
-            Mode::Install => "Installing changes this computer.",
-            Mode::Manage => "This changes the system you're using.",
-        };
-        let message = message.to_owned();
-        let problem = Diagnostic::general("needs_confirmation", message);
-        let review = match plan.mode {
-            Mode::Install => "\"tuxsculpt plan\"",
-            Mode::Manage => "\"--dry-run\"",
-        };
-        missing.push(problem.fix(format!(
-            "Check the steps with {review}. If they're OK, add {CONFIRM}."
-        )));
-    }
-    missing
 }
 
 /// Creates the folder for logs, and makes sure nothing else is installing.
@@ -548,7 +497,7 @@ fn read_installed(installer: &mut Installer, folder: &Path) -> Result<Option<Jou
 fn locked(failure: Failure, plan: &Plan, request: &Request) -> Stop {
     let problem = failure.into_diagnostic();
     if problem.code == MISSING_SECRET {
-        let mut secrets = missing(plan, request);
+        let mut secrets = missing(plan, &request.agreed, Some(request.secrets));
         secrets.retain(|problem| problem.code == MISSING_SECRET);
         return Stop::new(Reason::NeedsConfirmation, secrets);
     }
@@ -648,6 +597,7 @@ mod tests {
             agreed: agreed.to_vec(),
             secrets,
             install_tools: false,
+            hardware: None,
             format: Format::Text,
         }
     }
@@ -673,7 +623,7 @@ mod tests {
     fn everything_missing_is_listed_at_once() {
         let plan = plan_for(&json!({ "post_install": { "scripts": ["/tmp/x"] } }));
         let secrets = Secrets::default();
-        let found = missing(&plan, &request(&secrets, &[]));
+        let found = missing(&plan, &[], Some(&secrets));
         let fixes: String = found
             .iter()
             .filter_map(|problem| problem.fix.clone())
@@ -797,7 +747,7 @@ mod tests {
         let plan = plan_for(&json!({}));
         let secrets = Secrets::default();
         let agreed = ["--yes", "--i-understand-data-risk"];
-        let found = missing(&plan, &request(&secrets, &agreed));
+        let found = missing(&plan, &agreed, Some(&secrets));
         let codes: Vec<_> = found.iter().map(|problem| problem.code).collect();
         assert_eq!(codes, ["missing_secret"]);
     }

@@ -25,7 +25,7 @@ const READY: &str = "windows-is-ready";
 /// What it prints each time it starts, before it turns the machine off.
 const RUNNING: &str = "windows-is-running";
 /// Windows restarts this often at most, to install itself or to check its disk.
-const MAX_RESTARTS: usize = 6;
+pub(crate) const MAX_RESTARTS: usize = 6;
 
 /// A Linux to install next to Windows.
 struct System {
@@ -91,8 +91,15 @@ impl System {
     }
 }
 
-/// Returns the answers for an unattended installation of Windows, without a desktop.
-fn answers(firmware: Firmware) -> String {
+/// What Windows does each time it starts here: it says so, and turns itself off, because it has nobody
+/// to use it.
+fn says_that_it_runs() -> String {
+    format!(r#"/ru SYSTEM /tr "cmd /c echo {RUNNING}&gt;\\.\COM1&amp;shutdown /s /t 5""#)
+}
+
+/// Returns the answers for an unattended installation of Windows, without a desktop. `at_start` is
+/// what it runs each time it starts, as options of "schtasks" in XML.
+fn answers(firmware: Firmware, at_start: &str) -> String {
     let partition = |order: u8, kind: &str, size: &str| {
         format!(
             r#"<CreatePartition wcm:action="add"><Order>{order}</Order><Type>{kind}</Type>{size}</CreatePartition>"#
@@ -150,13 +157,10 @@ fn answers(firmware: Firmware) -> String {
             r#"<SynchronousCommand wcm:action="add"><Order>{order}</Order><CommandLine>{line}</CommandLine></SynchronousCommand>"#
         )
     };
-    // The machine has nobody to use it, so it says that it started and turns itself off.
     let commands = [
         command(
             1,
-            &format!(
-                r#"schtasks /create /tn e2e /sc onstart /ru SYSTEM /rl highest /tr "cmd /c echo {RUNNING}&gt;\\.\COM1&amp;shutdown /s /t 5""#
-            ),
+            &format!("schtasks /create /tn e2e /sc onstart /rl highest {at_start}"),
         ),
         command(2, &format!(r"cmd /c echo {READY}&gt;\\.\COM1")),
         command(3, "shutdown /s /t 5"),
@@ -233,15 +237,15 @@ fn windows_name(firmware: Firmware) -> &'static str {
     }
 }
 
-fn disk(root: &Path, name: &str) -> PathBuf {
+pub(crate) fn disk(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}.img"))
 }
 
-fn variables(root: &Path, name: &str) -> PathBuf {
+pub(crate) fn variables(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}-variables.fd"))
 }
 
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     fs::copy(from, to)
         .map(|_| ())
         .map_err(|error| format!("Couldn't copy {}: {error}.", from.display()))
@@ -262,7 +266,8 @@ pub(crate) fn run(iso: &Path, windows: &Path, names: &[&str]) -> Result<String, 
     }
     for system in systems {
         if !disk(&root, windows_name(system.firmware)).exists() {
-            install_windows(&root, windows, system.firmware)?;
+            let name = windows_name(system.firmware);
+            install_windows(&root, windows, name, system.firmware, &says_that_it_runs())?;
         }
         install(&root, iso, system)?;
         both_start(&root, system)?;
@@ -270,13 +275,22 @@ pub(crate) fn run(iso: &Path, windows: &Path, names: &[&str]) -> Result<String, 
     Ok("Linux and Windows both start.".to_owned())
 }
 
-fn install_windows(root: &Path, iso: &Path, firmware: Firmware) -> Result<(), String> {
-    let name = windows_name(firmware);
+/// Installs Windows on a new disk with this name. `at_start` is as in [`answers`].
+pub(crate) fn install_windows(
+    root: &Path,
+    iso: &Path,
+    name: &str,
+    firmware: Firmware,
+    at_start: &str,
+) -> Result<(), String> {
     step(&format!("Installing Windows: {name}"));
     let answers_folder = root.join(format!("{name}-answers"));
     fs::create_dir_all(&answers_folder)
         .map_err(|error| format!("Couldn't create a folder: {error}."))?;
-    write(&answers_folder.join("autounattend.xml"), &answers(firmware))?;
+    write(
+        &answers_folder.join("autounattend.xml"),
+        &answers(firmware, at_start),
+    )?;
     // It only gets its real name when it's complete.
     let unfinished = disk(root, &format!("{name}-new"));
     new_disk(&unfinished, DISK_BYTES)?;
@@ -293,6 +307,7 @@ fn install_windows(root: &Path, iso: &Path, firmware: Firmware) -> Result<(), St
                 network_start: None,
                 shared: None,
                 usb_stick: Some(&answers_folder),
+                usb_disk: None,
                 disks: std::slice::from_ref(&unfinished),
                 has_sata: true,
                 has_graphics: false,
@@ -333,6 +348,7 @@ fn machine<'a>(name: &'a str, system: &System, computer: &'a str, disk: &'a Path
         network_start: None,
         shared: None,
         usb_stick: None,
+        usb_disk: None,
         disks: std::slice::from_ref(disk),
         has_sata: true,
         has_graphics: false,
@@ -488,12 +504,12 @@ mod tests {
 
     #[test]
     fn windows_goes_on_the_partition_after_the_ones_it_starts_from() {
-        let uefi = answers(Firmware::Uefi);
+        let uefi = answers(Firmware::Uefi, "");
         assert!(
             uefi.contains("<Type>EFI</Type>")
                 && uefi.contains("<PartitionID>3</PartitionID></InstallTo>")
         );
-        let bios = answers(Firmware::Bios);
+        let bios = answers(Firmware::Bios, "");
         assert!(
             bios.contains("<Active>true</Active>")
                 && bios.contains("<PartitionID>2</PartitionID></InstallTo>")

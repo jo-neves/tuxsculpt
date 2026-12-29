@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs "tuxsculpt" with these arguments in WSL, where nothing else starts. Its input is for tuxsculpt.
+set -eu
+log=/var/log/tuxsculpt-start.log
+
+# "set -e" does nothing in a function that "if" calls, so each command needs the one before.
+start() {
+    # udev names the disks.
+    /usr/local/lib/tuxsculpt/prepare &&
+        /usr/lib/systemd/systemd-udevd --daemon &&
+        udevadm trigger --action=add &&
+        udevadm settle
+}
+
+if ! start < /dev/null > "$log" 2>&1; then
+    cat "$log" >&2
+    exit 1
+fi
+exec tuxsculpt "$@"

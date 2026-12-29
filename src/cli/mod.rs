@@ -4,6 +4,10 @@
 mod asahi;
 #[cfg(target_os = "linux")]
 mod boot_options;
+mod consent;
+#[cfg(target_os = "linux")]
+mod continuing;
+mod host;
 mod inputs;
 mod install;
 mod manage;
@@ -25,6 +29,7 @@ use serde_json::json;
 
 use self::{
     asahi::PrepareArgs,
+    host::{DualBootArgs, MakeUsbArgs},
     inputs::SystemInputs,
     install::{ApplyArgs, ModeArg, PreflightArgs},
     manage::{ForgetArgs, ManageArgs, UndoArgs},
@@ -34,8 +39,9 @@ use self::{
 use crate::{
     catalog::{Catalog, ExplainError, Explanation, explain},
     config::{Config, layers, system::DistroName},
-    detect::{Hardware, linux},
+    detect::{self, Hardware, Host},
     diagnostic::{Diagnostic, Severity},
+    host::with_portable_names,
     plan::{Plan, plan},
     record::{
         crash::{self, Crash},
@@ -92,6 +98,14 @@ enum Command {
     Preflight(PreflightArgs),
     /// Install a system, or change this one. Never asks anything.
     Apply(ApplyArgs),
+    /// Write the live ISO to a USB stick, with your config on it. Erases the USB stick.
+    MakeUsb(MakeUsbArgs),
+    /// Make room for Linux on the disk with Windows or macOS, from there.
+    PrepareDualboot(DualBootArgs),
+    /// Continue what was prepared in Windows or macOS. The toolbox runs it when it starts.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Continue(continuing::ContinueArgs),
     /// Install Linux on this Mac with Apple's own processor. Runs Asahi's installer, which asks its
     /// own questions, and leaves the config on the new system.
     AppleSiliconPrepare(PrepareArgs),
@@ -349,6 +363,10 @@ fn execute(cli: Cli) -> Reply {
         }
         Command::Preflight(args) => install::preflight(&args, json),
         Command::Apply(args) => install::apply(args, json, cli.verbose),
+        Command::MakeUsb(args) => host::make_usb(&args, json),
+        Command::PrepareDualboot(args) => host::prepare_dual_boot(&args, json),
+        #[cfg(target_os = "linux")]
+        Command::Continue(args) => continuing::run(&args, json),
         Command::AppleSiliconPrepare(args) => asahi::prepare(&args, json),
         Command::Status => manage::status(json),
         Command::Undo(args) => manage::undo(&args, json),
@@ -462,8 +480,7 @@ fn save_report(args: &ReportArgs, json: bool) -> Reply {
     };
     let hardware = match detected {
         Ok((Some(hardware), _)) => Ok(hardware),
-        Ok((None, reason)) if !reason.is_empty() => Err(reason.trim_end().to_owned()),
-        Ok((None, _)) => Err("It can only be detected on Linux.".to_owned()),
+        Ok((None, reason)) => Err(reason.trim_end().to_owned()),
         Err(problem) => Err(note(problem)),
     };
     let plan = match &config {
@@ -521,19 +538,13 @@ fn show_preset(name: &str, json: bool) -> Reply {
 }
 
 fn detect(json: bool) -> Reply {
-    if !cfg!(target_os = "linux") {
-        let problem = Diagnostic::general(
-            "unsupported_host",
-            "Hardware can only be detected on Linux.".to_owned(),
-        )
-        .fix("Run this on the computer you're installing, from a Linux live system.");
-        return Reply::failure(json, &[problem], UNSUPPORTED_HOST);
-    }
-    match linux::detect() {
+    match detect::detect() {
         Ok(hardware) => Reply::result(json, &hardware, text::hardware),
         Err(reason) => {
-            let problem = Diagnostic::general("detection_failed", reason)
-                .fix("Install util-linux, which has lsblk, and try again.");
+            let mut problem = Diagnostic::general("detection_failed", reason);
+            if Host::current().is_none() {
+                problem = problem.fix("Install util-linux, which has lsblk, and try again.");
+            }
             Reply::failure(json, &[problem], NOT_READY)
         }
     }
@@ -604,6 +615,16 @@ fn plan_config(args: &ConfigArgs) -> (Result<Plan, Unplanned>, String) {
         Ok(found) => found,
         Err(problem) => return fail(problem),
     };
+    let config = match &hardware {
+        // As "apply" does, so that the plan is the same one.
+        Some(hardware) if args.hardware.is_none() && hardware.host.is_some() => {
+            match with_portable_names(&config, hardware) {
+                Ok(config) => config,
+                Err(problems) => return (Err(Unplanned::invalid(problems)), note),
+            }
+        }
+        _ => config,
+    };
     let today = Zoned::now().date();
     let plan = plan(&config, hardware.as_ref(), today);
     (plan.map_err(Unplanned::invalid), note)
@@ -636,10 +657,7 @@ fn hardware(report: Option<&Path>) -> Result<(Option<Hardware>, String), Diagnos
     if let Some(path) = report {
         return read_report(path).map(|hardware| (Some(hardware), String::new()));
     }
-    if !cfg!(target_os = "linux") {
-        return Ok((None, String::new()));
-    }
-    Ok(match linux::detect() {
+    Ok(match detect::detect() {
         Ok(hardware) => (Some(hardware), String::new()),
         Err(reason) => (None, format!("Hardware checks were skipped. {reason}\n")),
     })

@@ -552,6 +552,19 @@ fn repos_are_added_before_their_packages() {
 }
 
 #[test]
+fn the_plan_id_ignores_how_full_a_running_system_is() {
+    let dual_boot =
+        json!({ "disk": { "scheme": "dual-boot" }, "dual_boot": { "system": "windows" } });
+    let config = config("arch", &dual_boot);
+    let id = |used| {
+        let mut computer = windows_computer("ntfs");
+        computer.disks[0].partitions[1].used_bytes = Some(used);
+        plan_on(&config, Some(&computer)).plan_id
+    };
+    assert_eq!(id(20_000_000_000), id(20_000_004_096));
+}
+
+#[test]
 fn the_plan_id_changes_with_the_config_and_the_disk() {
     let base = config("arch", &json!({}));
     let id = |config: &Config, hardware: &Hardware| plan_on(config, Some(hardware)).plan_id;

@@ -43,7 +43,7 @@ done
 
 ## Each release
 
-1. Go through [the checklist for Macs](mac-checklist.md).
+1. Go through the checklists for [Macs](mac-checklist.md) and [Windows](windows-checklist.md).
 2. Set `version` under `[workspace.package]` in `Cargo.toml`, and run `cargo check` to update `Cargo.lock`. Every package gets its version from there.
 3. Give the section in `CHANGELOG.md` its date, like `## [1.2.0] - 2027-01-31`. It becomes the text of the GitHub Release.
 4. Merge into `master`, and wait until CI passes.
@@ -76,6 +76,7 @@ cargo binstall tuxsculpt@1.2.0
 | `tuxsculpt.schema.json` | The config format |
 | `tuxsculpt.iso`, `tuxsculpt-t2.iso` | The live ISO, and the one for Macs with a T2 chip |
 | `toolbox.squashfs`, `vmlinuz`, `initrd.img` | The toolbox, for `--via direct` and for the network |
+| `toolbox-wsl.tar.gz` | The toolbox for `--via wsl` in Windows |
 | `toolbox-packages.txt`, `toolbox-t2-packages.txt` | The packages in each ISO |
 | `toolbox-source.tar.*`, `toolbox-t2-source.tar.*` | Their source code, which the GPL requires. Join the parts with `cat` |
 | `checksums.txt`, `checksums.txt.minisig` | The hashes of the programs, ISOs, toolbox and source code, and their signature |

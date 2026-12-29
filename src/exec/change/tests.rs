@@ -3,11 +3,14 @@ use std::{cell::RefCell, fmt::Write as _, time::Duration};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::exec::{
-    Format, Secrets,
-    command::Cmd,
-    command::Files,
-    testing::{TODAY, apple_silicon, config, plan_for, resolved},
+use crate::{
+    exec::{
+        Format,
+        command::Cmd,
+        command::Files,
+        testing::{TODAY, apple_silicon, config, plan_for, resolved},
+    },
+    readiness::Secrets,
 };
 
 /// An Arch computer with real files in a temporary folder, and pretended packages and services.
@@ -209,6 +212,7 @@ fn request(secrets: &Secrets) -> Request<'_> {
         agreed: vec!["--yes", "--allow-risky-changes"],
         secrets,
         install_tools: false,
+        hardware: None,
         format: Format::Text,
     }
 }

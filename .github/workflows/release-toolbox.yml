@@ -55,7 +55,7 @@ jobs:
             mv "$part" "$GITHUB_WORKSPACE/release/$FOLDER-source.tar.${part##*.}"
           done
           if [ "$FOLDER" = toolbox ]; then
-            mv tuxsculpt.iso toolbox.squashfs vmlinuz initrd.img "$GITHUB_WORKSPACE/release/"
+            mv tuxsculpt.iso toolbox.squashfs toolbox-wsl.tar.gz vmlinuz initrd.img "$GITHUB_WORKSPACE/release/"
           else
             mv tuxsculpt.iso "$GITHUB_WORKSPACE/release/tuxsculpt-t2.iso"
           fi

@@ -252,12 +252,12 @@ mod tests {
     use super::{
         super::{
             command::Files,
-            secrets::Secrets,
             target::Installer,
             testing::{Recorder, plan_for, resolved},
         },
         *,
     };
+    use crate::readiness::Secrets;
 
     const PARTITIONS: &str = r#"{ "partitiontable": { "id": "A", "label": "gpt", "partitions": [{ "node": "/dev/sda1", "uuid": "P1" }, { "node": "/dev/sda2", "uuid": "P2" }] } }"#;
 

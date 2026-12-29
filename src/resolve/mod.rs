@@ -61,6 +61,14 @@ impl Resolved {
         is_image(&self.config)
     }
 
+    /// Returns whether the new system doesn't start on what runs the install: a disk image can start on
+    /// any computer, and WSL is a virtual machine. So nothing may be guessed from the running system.
+    #[must_use]
+    pub fn starts_elsewhere(&self) -> bool {
+        let host = self.hardware.as_ref().and_then(|hardware| hardware.host);
+        self.is_image() || host.is_some()
+    }
+
     /// Returns whether it's for a Mac with a T2 chip.
     #[must_use]
     pub fn is_t2(&self) -> bool {

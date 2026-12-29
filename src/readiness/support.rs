@@ -4,7 +4,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::{
-    catalog::{Catalog, Source, Target},
+    catalog::{Availability, Catalog, Source, Target},
     config::{
         desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
@@ -13,11 +13,12 @@ use crate::{
         system::{Bootloader, DistroName, Firmware, Init, SecureBoot, SnapshotTool},
     },
     diagnostic::Diagnostic,
-    exec::target::{privacy, releases},
     plan::{Action, Manager, Plan},
     resolve::Resolved,
 };
 
+/// The entries whose pinned release can be unpacked.
+const RELEASES: [&str; 2] = ["boot.loader.limine", "gaming.proton_ge"];
 /// The config fields that can be installed. Everything inside a field counts too.
 const SUPPORTED: [&str; 77] = [
     "apple.broadcom_wifi",
@@ -155,7 +156,7 @@ fn is_supported_field(path: &str, distro: DistroName, init: Init) -> bool {
 
 /// Returns a problem for everything in the config that can't be installed yet. `today` is the day
 /// of the plan.
-pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<Diagnostic> {
+pub(crate) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<Diagnostic> {
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     let json = serde_json::to_value(&resolved.config).expect("a config converts to JSON");
     let mut fields = Vec::new();
@@ -188,6 +189,22 @@ pub(super) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<
             }),
     );
     problems
+}
+
+/// Returns where an app of the config is installed from.
+pub(crate) fn sources(resolved: &Resolved, app: &str) -> Vec<Source> {
+    let entry = Catalog::get().entry(&format!("apps.catalog.{app}"));
+    match entry.map(|entry| entry.availability(&resolved.target)) {
+        Some(Availability::Available(sources)) => sources,
+        // Validation refuses the config before.
+        Some(Availability::Unavailable(_)) | None => Vec::new(),
+    }
+}
+
+/// Returns whether the release from the project at `homepage` can be installed.
+pub(crate) fn is_known_release(homepage: &str) -> bool {
+    let pinned = Catalog::get().pinned_from(homepage);
+    pinned.is_some_and(|(path, _)| RELEASES.contains(&path))
 }
 
 fn not_yet(path: &str, message: &str) -> Diagnostic {
@@ -337,7 +354,7 @@ fn tor_apps_start(resolved: &Resolved) -> bool {
     apps.all(|app| {
         // The others' package only installs the parts of it.
         let is_empty = app.as_str() == "libreoffice" && resolved.target.distro != DistroName::Arch;
-        let sources = privacy::sources(resolved, app.as_str());
+        let sources = sources(resolved, app.as_str());
         !is_empty
             && sources.iter().all(|source| {
                 matches!(
@@ -686,11 +703,11 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::CreateVolumes { .. }
         | Action::RunInstaller { .. }
         | Action::BuildKernel { .. } => false,
-        Action::InstallRelease { url, .. } => releases::is_known(url),
+        Action::InstallRelease { url, .. } => is_known_release(url),
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use serde_json::{Value, json};
 

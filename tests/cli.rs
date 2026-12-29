@@ -379,12 +379,29 @@ fn an_unreadable_hardware_report_is_an_error() {
     );
 }
 
-#[cfg(not(target_os = "linux"))]
+/// On every system, because each one is asked in its own way.
 #[test]
-fn detect_needs_linux() {
+fn detect_finds_this_computer() {
     let output = run(&["detect", "--json"]);
-    assert_eq!(output.code, 7);
-    assert_eq!(output.json()["problems"][0]["code"], "unsupported_host");
+    // Containers don't always have "lsblk".
+    if output.code == 3 {
+        assert_eq!(output.json()["problems"][0]["code"], "detection_failed");
+        return;
+    }
+    assert_eq!(output.code, 0);
+    let hardware = output.json();
+    assert!(
+        hardware["cpu"]["threads"].as_u64() > Some(0),
+        "{hardware:#}"
+    );
+    let host = if cfg!(windows) {
+        json!("windows")
+    } else if cfg!(target_os = "macos") {
+        json!("macos")
+    } else {
+        Value::Null
+    };
+    assert_eq!(hardware["host"], host);
 }
 
 #[cfg(target_os = "linux")]

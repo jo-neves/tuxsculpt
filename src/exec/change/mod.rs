@@ -25,7 +25,6 @@ use super::{
     needs_root, preflight, prepare,
     session::{Awake, Session},
     state::{STATE_FILE, Software, State},
-    support,
     target::{Installer, chroot::Chroot, init::is_enabled, inventory, snapshots},
     tracked::Tracked,
 };
@@ -35,6 +34,7 @@ use crate::{
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
     plan::{self, Action, Change, Mode, PasswordSource, Plan, Recorded},
+    readiness::support,
     record::log,
     resolve::{Resolved, resolve},
     text::hex,

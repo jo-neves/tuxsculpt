@@ -4,14 +4,14 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 
-use super::{ConfigArgs, Reply, plan_config, planned, with_note};
+use super::{ConfigArgs, Reply, host, plan_config, planned, with_note};
 #[cfg(target_os = "linux")]
 use crate::exec::Format;
-use crate::{diagnostic::Diagnostic, plan::Mode};
+use crate::{detect::Host, diagnostic::Diagnostic, plan::Mode};
 
 /// The user stopped it.
 #[cfg(target_os = "linux")]
-const CANCELLED: u8 = 8;
+pub(super) const CANCELLED: u8 = 8;
 /// Another tuxsculpt is running.
 #[cfg(target_os = "linux")]
 const LOCKED: u8 = 9;
@@ -26,13 +26,13 @@ pub(super) struct ApplyArgs {
         value_name = "CONFIG",
         required_unless_present_any = ["resume", "from_boot_options"]
     )]
-    config: Vec<String>,
+    pub(super) config: Vec<String>,
     /// Change 1 value, as in "tuxsculpt plan".
     #[arg(long, value_name = "FIELD=VALUE", requires = "config")]
-    set: Vec<String>,
+    pub(super) set: Vec<String>,
     /// Install a system, or change this one. Decided by the config when left out.
     #[arg(long, value_enum)]
-    mode: Option<ModeArg>,
+    pub(super) mode: Option<ModeArg>,
     /// Only show the plan. Changes nothing.
     #[arg(long, conflicts_with = "resume")]
     dry_run: bool,
@@ -53,52 +53,81 @@ pub(super) struct ApplyArgs {
     overwrite_edited_files: bool,
     /// Stop if the plan isn't this one anymore.
     #[arg(long, value_name = "ID")]
-    plan_id: Option<String>,
+    pub(super) plan_id: Option<String>,
     /// Continue an interrupted install or change.
     #[arg(long)]
-    resume: bool,
+    pub(super) resume: bool,
     /// A JSON file with the value of each secret, by name.
     #[arg(long, value_name = "FILE")]
-    secrets_file: Option<PathBuf>,
+    pub(super) secrets_file: Option<PathBuf>,
     /// Install missing programs. Only works on a live system.
     #[arg(long)]
     auto_install_tools: bool,
-    /// Install without installing anything on this system first.
+    /// Choose where the install runs. From Windows and macOS, it's "reboot" when left out.
     #[arg(long, value_enum, conflicts_with_all = ["dry_run", "auto_install_tools"])]
-    via: Option<Route>,
-    /// The toolbox to use, "toolbox.squashfs" of the same tuxsculpt version. Downloaded when left out.
+    pub(super) via: Option<Via>,
+    /// The toolbox to use, from the same tuxsculpt version: "toolbox.squashfs" for "direct",
+    /// "tuxsculpt.iso" for "reboot" and "toolbox-wsl.tar.gz" for "wsl". Downloaded when left out.
     #[arg(long, value_name = "FILE", requires = "via")]
-    toolbox: Option<PathBuf>,
+    pub(super) toolbox: Option<PathBuf>,
+    /// Keep the secrets in the toolbox until it installs, so that it doesn't ask for them. Only for
+    /// "reboot".
+    #[arg(long)]
+    pub(super) include_secrets: bool,
     /// Read the config's address, and what you agree to, from the boot options. For installs that
     /// start over the network.
     #[arg(long, conflicts_with_all = [
         "config", "set", "mode", "dry_run", "yes", "i_understand_data_risk", "allow_scripts",
         "allow_risky_changes", "overwrite_edited_files", "resume", "via",
     ])]
-    from_boot_options: bool,
+    pub(super) from_boot_options: bool,
     /// How to show progress.
     #[arg(long, value_enum, default_value_t = LogFormat::Text)]
-    log_format: LogFormat,
+    pub(super) log_format: LogFormat,
 }
 
 #[derive(Debug, Args)]
 pub(super) struct PreflightArgs {
     /// A config, as in "tuxsculpt plan".
     #[arg(short, long = "config", value_name = "CONFIG", required = true)]
-    config: Vec<String>,
+    pub(super) config: Vec<String>,
     /// Change 1 value, as in "tuxsculpt plan".
     #[arg(long, value_name = "FIELD=VALUE")]
-    set: Vec<String>,
+    pub(super) set: Vec<String>,
     /// Install missing programs. Only works on a live system.
     #[arg(long)]
     auto_install_tools: bool,
 }
 
-/// Where an install gets its programs from.
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum Route {
-    /// The toolbox, on a running Linux. Installs to another disk.
+impl ApplyArgs {
+    /// Returns whether it's about changing the running system.
+    pub(super) const fn manages(&self) -> bool {
+        matches!(self.mode, Some(ModeArg::Manage))
+    }
+
+    /// Returns the flags that were given to agree to something.
+    pub(super) fn agreed(&self) -> Vec<&'static str> {
+        let flags = [
+            (self.yes, "--yes"),
+            (self.i_understand_data_risk, "--i-understand-data-risk"),
+            (self.allow_scripts, "--allow-scripts"),
+            (self.allow_risky_changes, "--allow-risky-changes"),
+            (self.overwrite_edited_files, "--overwrite-edited-files"),
+        ];
+        let given = flags.into_iter().filter(|(is_given, _)| *is_given);
+        given.map(|(_, flag)| flag).collect()
+    }
+}
+
+/// Where an install runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum Via {
+    /// In the toolbox, on a running Linux. Installs to another disk.
     Direct,
+    /// In the toolbox, after a restart. From Windows, or macOS on an Intel Mac.
+    Reboot,
+    /// In the toolbox, in WSL while Windows runs. Installs to a second disk inside the computer.
+    Wsl,
 }
 
 /// Whether a config is for a new system or for this one.
@@ -147,7 +176,18 @@ pub(super) fn apply(args: ApplyArgs, json: bool, verbose: bool) -> Reply {
         });
         return with_note(planned(result, json), &note);
     }
+    if Host::current().is_some() {
+        return host::apply(&args, json);
+    }
     run(&args, json, verbose)
+}
+
+/// Checks that this computer can run an install.
+pub(super) fn preflight(args: &PreflightArgs, json: bool) -> Reply {
+    if Host::current().is_some() {
+        return host::preflight(args, json);
+    }
+    check(args, json)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -156,24 +196,21 @@ fn run(_args: &ApplyArgs, json: bool, _verbose: bool) -> Reply {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn preflight(_args: &PreflightArgs, json: bool) -> Reply {
+fn check(_args: &PreflightArgs, json: bool) -> Reply {
     unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn unsupported_host(json: bool) -> Reply {
-    let problem = Diagnostic::general(
-        "unsupported_host",
-        "Systems can only be installed from Linux so far.".to_owned(),
-    )
-    .fix("Run this on the computer you're installing, from a Linux live system.");
+    let problem = Diagnostic::general("unsupported_host", "This only works on Linux.".to_owned())
+        .fix("Start this computer with a USB stick from \"tuxsculpt make-usb\".");
     Reply::failure(json, &[problem], super::UNSUPPORTED_HOST)
 }
 
 #[cfg(target_os = "linux")]
-use linux::run;
+pub(super) use linux::{agree_and_apply, exit_code, from_wizard, nothing_changed, stopped};
 #[cfg(target_os = "linux")]
-pub(super) use linux::{agree_and_apply, exit_code, from_wizard, preflight, stopped};
+use linux::{check, run};
 
 /// Returns the problem for a config the wizard couldn't save.
 pub(super) fn not_saved(error: &std::io::Error) -> Diagnostic {
@@ -184,47 +221,41 @@ pub(super) fn not_saved(error: &std::io::Error) -> Diagnostic {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{
-        ffi::OsString,
-        io::{self, Write as _},
-        path::Path,
-        thread,
-        time::Duration,
-    };
+    use std::{ffi::OsString, path::Path, thread, time::Duration};
 
     use serde_json::json;
 
     use super::{
-        ApplyArgs, CANCELLED, LOCKED, LogFormat, ModeArg, PreflightArgs, Reply, not_saved,
+        ApplyArgs, CANCELLED, LOCKED, LogFormat, ModeArg, PreflightArgs, Reply, Via, not_saved,
     };
     use crate::{
         cli::{
-            FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, boot_options, inputs::SystemInputs,
+            FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, UNSUPPORTED_HOST, boot_options,
+            consent::{ask, ask_secret, consent},
+            inputs::SystemInputs,
             text, to_json,
         },
-        config::{Config, layers, text::SecretRef},
+        config::{Config, layers},
         diagnostic::Diagnostic,
-        exec::{self, Format, Reason, Request, Secrets, Stop},
-        plan::{CodeKind, Mode, NeedKind, Plan},
+        exec::{self, Format, Reason, Request, Stop},
+        plan::{Mode, Plan},
+        readiness::Secrets,
         wizard::Draft,
     };
 
     const MAX_ATTEMPTS: u32 = 6;
     const FIRST_DELAY: Duration = Duration::from_secs(2);
 
-    /// The flags the wizard can ask for.
-    const FLAGS: [&str; 5] = [
-        "--yes",
-        "--i-understand-data-risk",
-        "--allow-scripts",
-        "--allow-risky-changes",
-        "--overwrite-edited-files",
-    ];
-
     /// Installs the config in `args`, or continues an install.
     pub(super) fn run(args: &ApplyArgs, json: bool, verbose: bool) -> Reply {
         if args.from_boot_options {
             return from_boot_options(args, json);
+        }
+        if matches!(args.via, Some(Via::Reboot | Via::Wsl)) || args.include_secrets {
+            let message = "This only works from Windows and macOS.".to_owned();
+            let problem = Diagnostic::general("unsupported_host", message)
+                .fix("On Linux, use \"--via direct\", or no \"--via\" at all.");
+            return Reply::failure(json, &[problem], UNSUPPORTED_HOST);
         }
         if args.via.is_some() && matches!(args.mode, Some(ModeArg::Manage)) {
             let message = "The toolbox can only install a system, not change this one.".to_owned();
@@ -240,24 +271,15 @@ mod linux {
             Ok(secrets) => secrets,
             Err(problem) => return Reply::failure(json, &[*problem], INVALID),
         };
-        let agreed = [
-            (args.yes, "--yes"),
-            (args.i_understand_data_risk, "--i-understand-data-risk"),
-            (args.allow_scripts, "--allow-scripts"),
-            (args.allow_risky_changes, "--allow-risky-changes"),
-            (args.overwrite_edited_files, "--overwrite-edited-files"),
-        ];
         let request = Request {
             config: config.as_ref(),
             mode: args.mode.map(Mode::from),
             resume: args.resume,
             plan_id: args.plan_id.as_deref(),
-            agreed: agreed
-                .into_iter()
-                .filter_map(|(is_set, flag)| is_set.then_some(flag))
-                .collect(),
+            agreed: args.agreed(),
             secrets: &secrets,
             install_tools: args.auto_install_tools,
+            hardware: None,
             format: args.log_format.into(),
         };
         if args.via.is_some() {
@@ -342,6 +364,7 @@ mod linux {
                 .collect(),
             secrets: &secrets,
             install_tools: args.auto_install_tools,
+            hardware: None,
             format: args.log_format.into(),
         });
         match result {
@@ -352,7 +375,7 @@ mod linux {
 
     /// Installs what the wizard made. Asks for each consent and secret the plan needs, then
     /// does what "apply" does.
-    pub(in crate::cli) fn from_wizard(mut draft: Draft, save_to: &Path) -> Reply {
+    pub(in crate::cli) fn from_wizard(mut draft: Draft, save_to: &Path, given: Secrets) -> Reply {
         let Some(plan) = draft.plan().cloned() else {
             return Reply::failure(false, draft.problems(), INVALID);
         };
@@ -368,27 +391,32 @@ mod linux {
         // Printed at once, because the questions below are about it.
         println!("The config is in {file}.");
         let other_way = format!("Install with \"tuxsculpt apply -c {file}\".");
-        agree_and_apply(&plan, config.as_ref(), other_way)
+        agree_and_apply(&plan, config.as_ref(), other_way, given, Vec::new())
+            .unwrap_or_else(nothing_changed)
     }
 
-    /// Asks for each consent and secret the plan needs, then does what "apply" does. `other_way`
-    /// says how to do it when the questions can't be answered.
+    /// Returns the reply for a user who didn't agree.
+    pub(in crate::cli) fn nothing_changed() -> Reply {
+        Reply::success("Nothing was changed.\n".to_owned())
+    }
+
+    /// Asks for each consent and secret that the plan needs and that isn't in `agreed` or `secrets`,
+    /// then does what "apply" does. `other_way` says how to do it when the questions can't be answered.
+    /// Returns `None` when the user didn't agree, so that nobody takes that for a finished install.
     pub(in crate::cli) fn agree_and_apply(
         plan: &Plan,
         config: Option<&Config>,
         other_way: String,
-    ) -> Reply {
-        let mut secrets = match Secrets::load(None) {
-            Ok(secrets) => secrets,
-            Err(problem) => return Reply::failure(false, &[*problem], INVALID),
-        };
-        let agreed = match consent(plan, &mut secrets, ask, ask_secret) {
+        mut secrets: Secrets,
+        agreed: Vec<&'static str>,
+    ) -> Option<Reply> {
+        let agreed = match consent(plan, agreed, Some(&mut secrets), ask, ask_secret) {
             Ok(Some(agreed)) => agreed,
-            Ok(None) => return Reply::success("Nothing was changed.\n".to_owned()),
+            Ok(None) => return None,
             Err(error) => {
                 let message = format!("Couldn't read your answer: {error}.");
                 let problem = Diagnostic::general("terminal", message).fix(other_way);
-                return Reply::failure(false, &[problem], FAILED);
+                return Some(Reply::failure(false, &[problem], FAILED));
             }
         };
         let result = exec::apply(&Request {
@@ -399,120 +427,16 @@ mod linux {
             agreed,
             secrets: &secrets,
             install_tools: false,
+            hardware: None,
             format: Format::Text,
         });
-        match result {
+        Some(match result {
             Ok(outcome) => Reply::result(false, &outcome, text::outcome),
             Err(stop) => stopped(&stop, false),
-        }
+        })
     }
 
-    /// Asks for what the plan needs. Returns the flags agreed to, or `None` to stop.
-    fn consent(
-        plan: &Plan,
-        secrets: &mut Secrets,
-        mut ask: impl FnMut(&str) -> io::Result<String>,
-        mut ask_secret: impl FnMut(&str) -> io::Result<Option<String>>,
-    ) -> io::Result<Option<Vec<&'static str>>> {
-        let mut agreed = Vec::new();
-        for need in &plan.needs {
-            // Without it, the config has to change, and "apply" says how.
-            let Some(provide_with) = need.provide_with.as_deref() else {
-                continue;
-            };
-            match need.kind {
-                NeedKind::Secret => {
-                    let Some(name) = provide_with.strip_prefix(SecretRef::VARIABLE_PREFIX) else {
-                        continue;
-                    };
-                    if secrets.has(name) {
-                        continue;
-                    }
-                    let Some(value) = ask_secret(&need.reason)? else {
-                        return Ok(None);
-                    };
-                    secrets.add(name, value);
-                }
-                NeedKind::Confirmation => {
-                    let Some(flag) = FLAGS.into_iter().find(|flag| *flag == provide_with) else {
-                        continue;
-                    };
-                    if flag == "--allow-scripts" {
-                        show_scripts(plan);
-                    }
-                    let word = if flag == "--i-understand-data-risk" {
-                        show_disks(plan);
-                        "erase"
-                    } else {
-                        "yes"
-                    };
-                    println!("\n{}", need.reason);
-                    if ask(&format!("Type {word} to agree: "))? != word {
-                        return Ok(None);
-                    }
-                    agreed.push(flag);
-                }
-            }
-        }
-        // "apply" requires it besides what the plan needs.
-        let question = match plan.mode {
-            Mode::Install => "\nType yes to install: ",
-            Mode::Manage => "\nType yes to change the system: ",
-        };
-        if ask(question)? != "yes" {
-            return Ok(None);
-        }
-        agreed.push("--yes");
-        Ok(Some(agreed))
-    }
-
-    /// Asks a question and returns the answer, trimmed. An empty one when there's no more input.
-    fn ask(prompt: &str) -> io::Result<String> {
-        print!("{prompt}");
-        io::stdout().flush()?;
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        Ok(line.trim().to_owned())
-    }
-
-    /// Asks for a secret twice without showing it. An empty answer stops.
-    fn ask_secret(reason: &str) -> io::Result<Option<String>> {
-        println!("\n{reason}");
-        loop {
-            let value = rpassword::prompt_password("Type it (leave empty to stop): ")?;
-            if value.is_empty() {
-                return Ok(None);
-            }
-            if rpassword::prompt_password("Type it again: ")? == value {
-                return Ok(Some(value));
-            }
-            println!("They don't match. Try again.");
-        }
-    }
-
-    /// Shows the code the config runs, so it can be read before agreeing.
-    fn show_scripts(plan: &Plan) {
-        for code in &plan.runs_code {
-            println!("\n{} (runs as {})", code.source, code.user);
-            if code.kind == CodeKind::Script {
-                match std::fs::read_to_string(&code.source) {
-                    Ok(script) => println!("{script}"),
-                    Err(error) => println!("Couldn't read it: {error}."),
-                }
-            }
-        }
-    }
-
-    /// Shows what happens to each disk, as "plan" does, so it can be read before agreeing.
-    fn show_disks(plan: &Plan) {
-        let mut shown = String::new();
-        for disk in &plan.disks {
-            text::affected_disk(&mut shown, disk);
-        }
-        print!("\n{shown}");
-    }
-
-    pub(in crate::cli) fn preflight(args: &PreflightArgs, json: bool) -> Reply {
+    pub(super) fn check(args: &PreflightArgs, json: bool) -> Reply {
         let config = match load(&args.config, &args.set) {
             Ok(config) => config.unwrap_or_default(),
             Err(problem) => return Reply::failure(json, &[problem], INVALID),
@@ -596,78 +520,6 @@ mod linux {
             stdout: String::new(),
             stderr,
             code,
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use jiff::civil::Date;
-        use serde_json::json;
-
-        use super::*;
-
-        fn plan() -> Plan {
-            let document = json!({
-                "extends": "omarchy-like",
-                "disk": {
-                    "target": "image",
-                    "image": {"path": "a.raw", "format": "raw", "size": "30G"},
-                },
-                "users": {"accounts": [
-                    {"name": "me", "admin": true, "password": {"secret": "password"}},
-                ]},
-            });
-            let draft = Draft::new(document, None, Date::constant(2026, 12, 21));
-            draft.plan().unwrap().clone()
-        }
-
-        fn agree(answer: &'static str) -> Option<Vec<&'static str>> {
-            consent(
-                &plan(),
-                &mut Secrets::default(),
-                |_| Ok(answer.to_owned()),
-                |_| Ok(Some("value-typed".to_owned())),
-            )
-            .unwrap()
-        }
-
-        #[test]
-        fn saying_yes_gives_apply_the_consent_it_requires() {
-            let agreed = agree("yes").unwrap();
-            assert!(agreed.contains(&"--yes"), "{agreed:?}");
-        }
-
-        #[test]
-        fn secrets_are_asked_and_erasing_needs_its_own_word() {
-            let document = json!({
-                "extends": "omarchy-like",
-                "disk": {"target": "/dev/disk/by-id/nvme-Example"},
-                "users": {"accounts": [
-                    {"name": "me", "admin": true, "password": {"secret": "password"}},
-                ]},
-            });
-            let draft = Draft::new(document, None, Date::constant(2026, 12, 21));
-            let plan = draft.plan().unwrap().clone();
-            let answer = |word: &'static str| {
-                move |prompt: &str| {
-                    let wants_erase = prompt.contains("erase");
-                    Ok(if wants_erase { word } else { "yes" }.to_owned())
-                }
-            };
-            let typed = |_: &str| Ok(Some("value-typed".to_owned()));
-            let mut secrets = Secrets::default();
-            let agreed = consent(&plan, &mut secrets, answer("erase"), typed).unwrap();
-            let agreed = agreed.unwrap();
-            assert!(agreed.contains(&"--i-understand-data-risk"), "{agreed:?}");
-            assert!(secrets.has("password"));
-            let refused = consent(&plan, &mut Secrets::default(), answer("yes"), typed).unwrap();
-            assert_eq!(refused, None);
-        }
-
-        #[test]
-        fn anything_else_stops() {
-            assert_eq!(agree("no"), None);
-            assert_eq!(agree(""), None);
         }
     }
 }

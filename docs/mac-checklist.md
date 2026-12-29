@@ -20,6 +20,18 @@ Install next to macOS, with a desktop and an encrypted disk.
 - [ ] Fans get faster under load.
 - [ ] Sleep and waking up work.
 
+## Installing from macOS
+
+On an Intel Mac with a T2 chip, and on one without.
+
+- [ ] `tuxsculpt detect` lists the disks, and shows how full macOS is.
+- [ ] `sudo tuxsculpt prepare-dualboot --linux-size 60G` makes room while macOS runs, and `--undo` gives it back.
+- [ ] `sudo tuxsculpt make-usb` writes a stick that starts, and the wizard has the config's answers.
+- [ ] After `sudo tuxsculpt apply`, holding Option (⌥) shows "EFI Boot", and it installs next to macOS.
+- [ ] The temporary partition is gone after the install, and macOS starts.
+- [ ] Without choosing "EFI Boot", macOS starts as before. `prepare-dualboot --undo` removes everything.
+- [ ] With a T2 chip, the message after `apply` says what to change in Startup Security Utility.
+
 ## Without a T2 chip
 
 Use 1 Mac with Broadcom Wi-Fi that needs `wl` (such as a 2013–2015 MacBook), and 1 that doesn't.

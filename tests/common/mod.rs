@@ -39,6 +39,7 @@ pub fn computer(gpus: &[&str]) -> Hardware {
         apple_t2: false,
         broadcom_wifi: false,
         facetime_camera: false,
+        host: None,
         gpus: gpus.iter().map(|id| gpu(id)).collect(),
         disks: vec![Disk {
             path: "/dev/nvme0n1".to_owned(),

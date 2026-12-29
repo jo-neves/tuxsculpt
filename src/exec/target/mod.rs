@@ -39,7 +39,6 @@ use super::{
     Failure, TARGET,
     command::Runner,
     journal::Journal,
-    secrets::Secrets,
     session::Work,
     state::{STATE_FILE, State, with_digests},
     succeeded,
@@ -53,6 +52,7 @@ use crate::{
         system::{DistroName, Locale, SnapshotTool},
     },
     plan::{Action, Manager, PasswordSource, Plan, Step},
+    readiness::Secrets,
     resolve::Resolved,
 };
 
@@ -311,7 +311,7 @@ impl<'a> Installer<'a> {
             luks_id: luks_id.as_deref(),
             subvolume: storage.root_subvolume(),
             // A T2 chip can crash when Linux changes what it remembers.
-            has_firmware_access: !self.resolved.is_image()
+            has_firmware_access: !self.resolved.starts_elsewhere()
                 && !self.resolved.is_t2()
                 && Path::new(EFI_VARIABLES).exists(),
             esp: esp_mount,

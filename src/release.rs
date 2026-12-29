@@ -78,7 +78,6 @@ impl Release {
 
     /// Makes sure that the file `name` of the release is at `path`. Only downloads it when what's
     /// there isn't that file.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn save(&self, name: &str, path: &Path) -> Result<(), Diagnostic> {
         let hash = self.hash(name)?;
         let not_saved = |error: io::Error| {
@@ -168,7 +167,6 @@ impl Release {
 }
 
 /// Hashes what's written to a file, because reading it again takes long.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Hashing {
     file: File,
     hasher: Sha256,
@@ -197,7 +195,6 @@ impl Write for Hashing {
     }
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn hash_of(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = File::open(path)?;

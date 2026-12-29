@@ -67,7 +67,7 @@ lb config \
 
 # Newer drivers, and the "arch-chroot" and btrfs tools that go with newer systems.
 mkdir -p config/apt config/package-lists config/includes.chroot_after_packages \
-    config/hooks/normal config/bootloaders/grub-pc
+    config/hooks/normal config/bootloaders/grub-pc config/includes.binary/tuxsculpt
 cat > config/apt/preferences <<-END
 	Package: linux-image-amd64 linux-base firmware-* arch-install-scripts btrfs-progs
 	Pin: release n=$RELEASE-backports
@@ -81,7 +81,7 @@ bin=config/includes.chroot_after_packages/usr/local/bin
 curl --fail --silent --show-error --location --retry 5 --output "$bin/apk" "$APK_URL"
 echo "$APK_SHA256  $bin/apk" | sha256sum --check --quiet
 install -m 755 /tuxsculpt "$bin/tuxsculpt"
-chmod 755 "$bin"/* config/includes.chroot_after_packages/usr/local/lib/tuxsculpt/prepare
+chmod 755 "$bin"/* config/includes.chroot_after_packages/usr/local/lib/tuxsculpt/*
 chown -R root:root config/includes.chroot_after_packages
 if [ "$VARIANT" = t2 ]; then
     mkdir -p config/archives
@@ -98,6 +98,13 @@ if [ "$VARIANT" = t2 ]; then
     chown -R root:root config/includes.chroot_after_packages
     cp /recipe/hook-t2.sh config/hooks/normal/9001-t2.hook.chroot
 fi
+# "tuxsculpt make-usb" replaces this file while it writes the ISO. It has to be exactly what
+# "src/host/handover.rs" expects.
+mark=tuxsculpt-handover-1
+{
+    echo "$mark"
+    yes '' | head --bytes $((1048576 - ${#mark} - 1))
+} > config/includes.binary/tuxsculpt/handover
 cp /recipe/hook.sh config/hooks/normal/9000-tuxsculpt.hook.chroot
 cp /recipe/grub.cfg config/bootloaders/grub-pc/grub.cfg
 if [ "$VARIANT" = t2 ]; then
@@ -116,3 +123,10 @@ cp binary/live/vmlinuz-* /out/vmlinuz
 cp binary/live/initrd.img-* /out/initrd.img
 cp tuxsculpt-amd64.hybrid.iso /out/tuxsculpt.iso
 cp chroot.packages.live /out/packages.txt
+if [ "$VARIANT" = standard ]; then
+    # WSL has its own kernel, so everything for real hardware stays out.
+    tar --create --gzip --file /out/toolbox-wsl.tar.gz --directory chroot --numeric-owner \
+        --exclude './boot/*' --exclude './dev/*' --exclude './proc/*' --exclude './sys/*' \
+        --exclude './run/*' --exclude './tmp/*' --exclude './usr/lib/firmware' \
+        --exclude './usr/lib/modules' .
+fi

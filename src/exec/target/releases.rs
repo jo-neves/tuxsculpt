@@ -43,11 +43,6 @@ fn known(homepage: &str) -> Option<(&'static PinnedRelease, Layout)> {
     Some((release, layout))
 }
 
-/// Returns whether the release from the project at `homepage` can be installed.
-pub(in crate::exec) fn is_known(homepage: &str) -> bool {
-    known(homepage).is_some()
-}
-
 /// Downloads the pinned release of the project at `homepage`, checks it, and unpacks it.
 pub(super) fn install(chroot: Chroot, homepage: &str) -> Result<(), Failure> {
     let (release, layout) = known(homepage).ok_or_else(|| {
@@ -117,6 +112,7 @@ fn unpack(chroot: Chroot, layout: &Layout) -> Result<(), Failure> {
 mod tests {
     use super::*;
     use crate::exec::testing::Recorder;
+    use crate::readiness::support::is_known_release;
 
     const LIMINE: &str = "https://github.com/limine-bootloader/limine";
     const PROTON_GE: &str = "https://github.com/GloriousEggroll/proton-ge-custom";
@@ -162,8 +158,8 @@ mod tests {
 
     #[test]
     fn releases_that_nobody_checked_are_not_installed() {
-        assert!(is_known(LIMINE) && is_known(PROTON_GE));
-        assert!(!is_known("https://github.com/someone/else"));
+        assert!(is_known_release(LIMINE) && is_known_release(PROTON_GE));
+        assert!(!is_known_release("https://github.com/someone/else"));
     }
 
     #[test]

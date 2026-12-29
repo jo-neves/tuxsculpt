@@ -16,7 +16,7 @@ use crate::{
         system::{Firmware, KernelBuild, SnapshotTool},
         text::{DevicePath, DiskTarget, Size},
     },
-    detect::{self, Hardware},
+    detect::{self, Hardware, Host},
     diagnostic::Diagnostic,
     text::size,
 };
@@ -96,7 +96,7 @@ impl Checker<'_> {
             return;
         }
         let found = detected.and_then(|hardware| hardware.disk(target));
-        let is_stable = ["/dev/disk/", "/dev/mapper/"]
+        let is_stable = ["/dev/disk/", "/dev/mapper/", detect::PORTABLE_NAMES]
             .iter()
             .any(|prefix| target.starts_with(prefix));
         // The disk inside these Macs is always the first one.
@@ -430,9 +430,11 @@ impl Checker<'_> {
                 .iter()
                 .any(|partition| partition.filesystem.as_deref() == Some("BitLocker"))
         });
+        // Windows can shrink its own partition anyway.
         if dual_boot.system == Some(OtherSystem::Windows)
             && dual_boot.linux_size.is_some()
             && has_bitlocker
+            && !self.runs_on(Host::Windows)
         {
             self.report(
                 Diagnostic::error(
@@ -440,7 +442,7 @@ impl Checker<'_> {
                     "dual_boot.linux_size",
                     "Windows is encrypted with BitLocker, so Linux can't make room on its partition.".to_owned(),
                 )
-                .fix("Shrink the partition in Windows Disk Management, then remove \"linux_size\"."),
+                .fix("Run \"tuxsculpt prepare-dualboot\" in Windows, then remove \"linux_size\"."),
             );
         }
         if dual_boot.system == Some(OtherSystem::Windows) {
@@ -457,7 +459,7 @@ impl Checker<'_> {
 
     /// Warns about what changes for Windows.
     fn windows_changes(&mut self, dual_boot: &DualBoot, has_bitlocker: bool) {
-        if has_bitlocker && dual_boot.linux_size.is_none() {
+        if has_bitlocker && (dual_boot.linux_size.is_none() || self.runs_on(Host::Windows)) {
             self.report(
                 Diagnostic::warning(
                     "bitlocker",
@@ -538,26 +540,38 @@ impl Checker<'_> {
             );
             return;
         }
+        self.space_in(largest, wanted);
+        if let Some(partition) = largest.filter(|partition| partition.mounted) {
+            self.in_use(&partition.path, PATH);
+        }
+    }
+
+    /// Returns whether the config is checked in `host`, on the computer that it's for.
+    fn runs_on(&self, host: Host) -> bool {
+        let hardware = self.resolved.hardware.as_ref();
+        hardware.is_some_and(|hardware| hardware.host == Some(host))
+    }
+
+    /// Checks that the other system's partition can give `wanted` bytes.
+    fn space_in(&mut self, largest: Option<&detect::Partition>, wanted: u64) {
         let spare = largest.map_or(0, |partition| {
             let used = partition.used_bytes.unwrap_or_default();
             partition.size_bytes.saturating_sub(used)
         });
-        if wanted >= spare {
-            self.report(
-                Diagnostic::error(
-                    "cannot_shrink",
-                    PATH,
-                    format!(
-                        "The disk's largest partition only has {} to spare.",
-                        size(spare)
-                    ),
-                )
-                .fix("Use a smaller size. If the disk already has free space, remove \"linux_size\"."),
-            );
+        if wanted < spare {
+            return;
         }
-        if let Some(partition) = largest.filter(|partition| partition.mounted) {
-            self.in_use(&partition.path, PATH);
-        }
+        self.report(
+            Diagnostic::error(
+                "cannot_shrink",
+                "dual_boot.linux_size",
+                format!(
+                    "The disk's largest partition only has {} to spare.",
+                    size(spare)
+                ),
+            )
+            .fix("Use a smaller size. If the disk already has free space, remove \"linux_size\"."),
+        );
     }
 
     /// Checks that macOS already made room. Nothing in Linux can shrink its partition safely.
@@ -573,6 +587,10 @@ impl Checker<'_> {
         let Some(missing) = missing else {
             return;
         };
+        if self.runs_on(Host::Macos) {
+            self.space_in(target.macos(), missing);
+            return;
+        }
         let fix = target.macos().map_or_else(
             || "Make room on the disk in macOS, with Disk Utility.".to_owned(),
             |macos| shrink_macos(macos, missing),

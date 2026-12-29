@@ -8,7 +8,7 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use serde_json::Value;
@@ -18,6 +18,7 @@ use crate::{
     config::{Config, text::DiskTarget},
     detect::{Hardware, macos},
     diagnostic::Diagnostic,
+    programs::output,
     release::Release,
 };
 
@@ -241,20 +242,6 @@ fn read(file: &Path) -> Result<String, Diagnostic> {
         let message = format!("Couldn't read {}: {error}.", file.display());
         Diagnostic::general("download_failed", message).fix("Try again.")
     })
-}
-
-/// Runs a program and returns what it prints, or why it failed.
-fn output(program: &str, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
-    let output = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("Couldn't run {program}: {error}."))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    Err(format!("{program} said: {}", said.trim()))
 }
 
 #[cfg(test)]

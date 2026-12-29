@@ -18,6 +18,8 @@ mod release;
 mod toolbox;
 #[cfg(unix)]
 mod vm;
+#[cfg(unix)]
+mod windows_host;
 
 use std::{path::Path, process::ExitCode};
 
@@ -33,6 +35,7 @@ const USAGE: &str = "Usage:
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
   cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine
   cargo xtask dual-boot <iso> <windows-iso> [name...]  The same next to Windows
+  cargo xtask windows <windows-iso> <tuxsculpt.exe> [name...]  Run tuxsculpt in Windows: reboot, usb
   cargo xtask manage <iso> [name...]    Install, change the desktop and apps, and undo it
   cargo xtask manage --check [name...]  Only change and undo what the last run installed
   cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
@@ -87,6 +90,9 @@ fn machine_task(args: &[&str]) -> Result<String, String> {
         ["distros", iso, names @ ..] => distros::run(Path::new(iso), names),
         ["dual-boot", iso, windows, names @ ..] => {
             dual_boot::run(Path::new(iso), Path::new(windows), names)
+        }
+        ["windows", windows, program, names @ ..] => {
+            windows_host::run(Path::new(windows), Path::new(program), names)
         }
         ["manage", "--check", names @ ..] => manage::check(names),
         ["manage", iso, names @ ..] => manage::run(Path::new(iso), names),
