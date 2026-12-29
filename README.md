@@ -75,7 +75,7 @@ Or download it from [the releases](https://github.com/jo-neves/tuxsculpt/release
 
 **To check a download,** compare it with `checksums.txt`. That list is signed: `minisign -Vm checksums.txt -p src/release.pub`, with [the key from this repo](src/release.pub).
 
-### What works on each OS (planned)
+### What works on each OS
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
@@ -88,7 +88,9 @@ Or download it from [the releases](https://github.com/jo-neves/tuxsculpt/release
 **From Windows**, pick how to install in the wizard:
 - **Restart and install** (default): works on any internal disk, including the one Windows is on. Your PC restarts into the installer once.
 - **Install with WSL2:** installs to a second internal disk while Windows keeps running.
-- **USB stick:** run `tuxsculpt make-usb`, then boot from it.
+- **USB stick:** run `tuxsculpt make-usb`, then start from it.
+
+See [From Windows or macOS](#from-windows-or-macos) for how to do it.
 
 **From macOS:**
 - **Intel Macs:** `tuxsculpt` prepares the installer on your disk. Restart, hold Option (⌥) and pick "EFI Boot". Or use a USB stick.
@@ -105,7 +107,7 @@ tuxsculpt                          # the wizard, when run in a terminal
 tuxsculpt wizard --from my.json    # change a config in the wizard
 tuxsculpt wizard --plain           # 1 question per line, for screen readers
 tuxsculpt wizard --beginner        # keep help open, and list recommended choices first
-tuxsculpt detect                   # this computer's hardware (Linux only)
+tuxsculpt detect                   # this computer's hardware
 tuxsculpt presets list
 tuxsculpt catalog search editor --distro fedora
 tuxsculpt explain audio.pro_audio  # what does this option do?
@@ -140,11 +142,19 @@ The toolbox is a small Debian system with every program that installing any of t
 |---|---|
 | `tuxsculpt.iso` | Start a computer from a USB stick. The wizard opens by itself |
 | `toolbox.squashfs` | Install to another disk from a running Linux |
+| `toolbox-wsl.tar.gz` | Install to another disk from Windows, with WSL2 |
 | `vmlinuz`, `initrd.img` | Start computers over the network, together with `toolbox.squashfs` |
 
 Macs with a T2 chip need another ISO: `tuxsculpt-t2.iso`, or `cargo xtask toolbox --release --t2`, which writes it to `target/toolbox-t2`. It has t2linux's kernel, and only starts with Secure Boot off.
 
-**From a USB stick:** write the ISO to it, for example with `sudo dd if=tuxsculpt.iso of=/dev/sdX bs=4M conv=fsync`. This erases the stick. In the boot menu, press `s` for speech and braille, or `b` for basic graphics if the screen stays black.
+**From a USB stick,** which you can make on Linux, Windows and macOS. This erases the stick:
+
+```sh
+tuxsculpt make-usb                 # lists your USB sticks
+sudo tuxsculpt make-usb -c my.json --device /dev/sdX --yes --i-understand-data-risk
+```
+
+It downloads the ISO, writes it and checks what was written. With `-c`, the wizard starts with your answers. Passwords stay out, so the wizard asks for them, unless you add `--include-secrets`. For a Mac with a T2 chip, add `--t2`, unless your config already has its kernel. Other programs that write ISO files work too, but can't add your config. In the boot menu, press `s` for speech and braille, or `b` for basic graphics if the screen stays black.
 
 **From a running Linux,** to another disk. Nothing is installed on the system you're using:
 
@@ -154,7 +164,36 @@ sudo --preserve-env tuxsculpt apply -c my.json --via direct --yes --i-understand
 
 This downloads the toolbox of your version, about 700 MB, checks its signature, and keeps it in `/var/cache/tuxsculpt`. To use your own, add `--toolbox toolbox.squashfs`.
 
-**Over the network, without questions.** Start the kernel with iPXE, and give it the address of a config and its SHA-256 hash:
+#### From Windows or macOS
+
+**We've only tested this with Windows Server 2025 in a virtual machine, and not on a real computer or Mac yet.** Back up your files first.
+
+Open the wizard with `tuxsculpt`, or use a config. In Windows, run it as an administrator, and in macOS with `sudo`:
+
+```sh
+tuxsculpt detect                   # the names of your disks
+tuxsculpt plan -c my.json
+tuxsculpt apply -c my.json --yes --i-understand-data-risk             # restart into the installer
+tuxsculpt apply -c my.json --via wsl --yes --i-understand-data-risk   # to a second disk, in Windows
+```
+
+**Restarting into the installer:**
+
+- It makes the partition of Windows or macOS about 1 GB smaller for the installer, and by `dual_boot.linux_size` for Linux. Then it says to restart. Nothing else changes before that.
+- **In Windows,** only the next start uses the installer. If it doesn't start, the one after it is Windows again. Fast Startup is turned off, and BitLocker is paused until Windows starts again. It needs UEFI.
+- **On an Intel Mac,** hold Option (⌥) while it starts, and choose "EFI Boot". With a T2 chip, first allow it in [Startup Security Utility](#on-a-mac).
+- After the restart, it installs without questions, except for passwords and Wi-Fi. With `--include-secrets`, it doesn't ask for passwords either. They're then on the disk, unencrypted, until it installs.
+- **Changed your mind?** `tuxsculpt prepare-dualboot --undo --yes` removes the installer and gives the room back.
+
+**With WSL2:** run `wsl --install --no-distribution` first if you don't have it. It can't use USB disks, the disk that Windows is on, or ZFS. A new disk without partitions has to be initialized as GPT in Disk Management first.
+
+**To only make room for Linux,** for example before you install from a USB stick: `tuxsculpt prepare-dualboot --linux-size 100G --yes --i-understand-data-risk`.
+
+A config with files from your computer, such as a wallpaper, can't be installed this way, because the installer can't read them. Add them on the new system.
+
+#### Over the network
+
+**Without questions.** Start the kernel with iPXE, and give it the address of a config and its SHA-256 hash:
 
 ```text
 #!ipxe
@@ -274,7 +313,7 @@ Set `disk.scheme` to `dual-boot` and `dual_boot.system` to `windows`. Linux then
 
 - With `dual_boot.linux_size`, tuxsculpt makes the disk's largest partition smaller, which has to be Windows'. Without it, Linux uses the largest free space on the disk.
 - Before it changes the disk, it checks that Windows was shut down completely, that its files fit, and that there's room for the new partitions. Windows checks its smaller disk the next time it starts, and may restart once.
-- A partition encrypted with BitLocker can't be made smaller from Linux. Shrink it in Windows first. Have your recovery key ready, because Windows can ask for it after the bootloader changes.
+- A partition encrypted with BitLocker can't be made smaller from Linux. Run `tuxsculpt prepare-dualboot` in Windows first, or [install from Windows](#from-windows-or-macos). Have your recovery key ready, because Windows can ask for it after the bootloader changes.
 - Windows' EFI partition is shared and never formatted. Windows' files there stay as they are.
 - Secure Boot can stay on with GRUB on Debian, Ubuntu and Fedora, but we haven't tested that next to Windows yet. Turning it off is safer for now.
 - If Windows starts with UEFI, which it does on almost every computer since 2012, start the live system in UEFI mode too.
@@ -297,9 +336,9 @@ M3 Ultra, M4 and newer don't run Linux yet. An M3 has no graphics acceleration, 
 
 **On an Intel Mac,** macOS stays unless you set `disk.scheme` to `auto`:
 
-1. Make room in macOS. Linux can't make its partition smaller, so without enough room, `tuxsculpt` prints the `diskutil` command to run there.
+1. Make room in macOS, with `sudo tuxsculpt prepare-dualboot --linux-size 100G --yes --i-understand-data-risk`. Linux can't make its partition smaller.
 2. With a T2 chip, start macOS Recovery (hold ⌘R). In **Startup Security Utility**, choose **No Security** and allow starting from external media. Then allow the t2linux repo in your config: `"package_management": { "third_party_repos": ["t2linux"] }`, or `["arch-mact2"]` on Arch, whose packages aren't signed.
-3. Start from a USB stick: hold Option (⌥) while the Mac starts. With a T2 chip, the stick needs [the ISO for these Macs](#ways-to-install), or the keyboard doesn't work.
+3. [Install from macOS](#from-windows-or-macos), or start from a USB stick: hold Option (⌥) while the Mac starts. With a T2 chip, the stick needs [the ISO for these Macs](#ways-to-install), or the keyboard doesn't work.
 
 With a T2 chip, Debian and Ubuntu can't use systemd-boot, because their package writes to the chip's memory, which can crash it.
 
@@ -332,10 +371,11 @@ cargo xtask schema    # after changing the config types in src/config
 - `cargo xtask distros <iso>` installs Debian, Ubuntu, Fedora and Alpine from the same Arch ISO and starts them, also from the presets for servers.
 - `cargo xtask desktops <iso>` does the same for desktops: KDE, GNOME and Hyprland on Arch, KDE and i3 on Debian, GNOME on Ubuntu, KDE and Sway on Fedora, every preset with a desktop, and KDE, GNOME, Xfce, LXQt, MATE and Sway on Alpine. It also installs NVIDIA's driver for 3 kernels. Add names, like `kde` or `fedora-sway`, to run only some. It saves screenshots to `target/e2e`.
 - `cargo xtask dual-boot <iso> <windows-iso>` installs Linux next to Windows with GRUB, systemd-boot and Limine, and starts both. It needs the [Windows Server evaluation ISO](https://www.microsoft.com/evalcenter/evaluate-windows-server-2025) and about 40 GB. Windows is only installed the first time. Add names, like `win-arch-limine`, to run only some.
+- `cargo xtask windows <windows-iso> <tuxsculpt.exe>` runs `tuxsculpt` in Windows: it installs Debian next to it by restarting, starts both, and makes a USB stick and starts from it. It uses the last toolbox from `cargo xtask toolbox`, and needs about 50 GB. Add `reboot` or `usb` to run only one.
 - `cargo xtask manage <iso>` installs Arch, Debian, Fedora and Alpine, changes their desktop and apps, undoes it, and compares the result with the start. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask privacy <iso>` installs Arch, Ubuntu and Alpine with all traffic through Tor, and Fedora with Tor for chosen apps. It checks that traffic exits through Tor, and that the machine sent nothing that Tor can't have sent, such as UDP or name lookups. It can't tell a direct TCP connection from one to Tor in what was sent. Add names, like `arch-tor`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask toolbox` builds the toolbox and the live ISO for tests, with Podman, in about 3 minutes. `cargo xtask toolbox test` then installs all 5 distros from the ISO with Secure Boot on, breaks and repairs them, installs from a running Linux, and installs over the network. Add names, like `install` or `network`, to run only some. It also needs `python3` and `openssl`. `cargo xtask toolbox --t2` builds the one for Macs with a T2 chip, and `cargo xtask toolbox test t2` starts it.
-- Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md).
+- Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md) and [the one for Windows](docs/windows-checklist.md).
 - `cargo xtask drift` checks that everything the catalog installs still exists, in containers of each distro release and on the web. It needs Docker or Podman, `curl` and `gpg`, and takes about a minute. Add names, like `debian-13` or `web`, to check only some. CI runs it when the catalog changes, and on every merge.
 - Every feature PR updates `README.md`. `CHANGELOG.md` gets a new section at each release.
 - [Releasing](docs/releasing.md) describes how a release is made. A pull request builds all of it, and tries the packages for `npx`, `uvx` and `cargo install` on every system.

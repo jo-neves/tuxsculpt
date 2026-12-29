@@ -21,6 +21,8 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Windows dual-boot, on a disk with free space or by making Windows' partition smaller.
 - Intel Macs, next to macOS or instead of it. With a T2 chip, through t2linux on Arch, Debian, Ubuntu and Fedora. Not tested on real Macs yet.
 - Macs with an M1 or M2, and M3 as an experiment, with Fedora: `tuxsculpt apple-silicon-prepare` runs Asahi's installer in macOS. Not tested on real Macs yet.
+- Running on Windows and macOS. Installing from Windows by restarting into the installer, or with WSL2 to a second disk, and from macOS on Intel Macs by restarting. `tuxsculpt prepare-dualboot` makes room for Linux, and can give it back. Only tested with Windows in a virtual machine so far, and not on macOS yet.
+- `tuxsculpt make-usb` writes the live ISO and your config to a USB stick, on Linux, Windows and macOS.
 - Graphics drivers: open-source, or NVIDIA's own on Arch, Debian, Ubuntu and Fedora. GPU computing with CUDA, ROCm, oneAPI or OpenCL, where each distro packages them.
 - Desktops, shells, themes and dotfiles, with what each distro packages.
 - Apps from the catalog, with vendors' own repos and extra kernels on Debian, Ubuntu and Fedora.
@@ -40,7 +42,6 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 ### Planned
 
 - Kernels compiled from source, with a fallback kernel.
-- Runs on Windows and macOS. Install from Windows (by restarting into the installer, or with WSL2 to a second disk), from macOS on Intel Macs (by restarting), or from a USB stick created on any of them.
 - Desktops on Debian without systemd.
 - Other init systems: runit, s6 or dinit on more distros, where the distro supports it.
 - Unlocking encrypted disks with a TPM2 chip or FIDO2 key.
