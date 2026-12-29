@@ -80,7 +80,7 @@ tuxsculpt catalog search editor --distro fedora --json
 tuxsculpt validate -c my.json --json
 ```
 
-`runs_code` lists the code from outside the distro that the config runs or installs. Show it to the user.
+`runs_code` lists the code from outside the distro that the config runs or installs. Show it to the user. `user` says who it runs as: tools for programming run as each user, never as `root`.
 
 **4. Plan it.**
 
@@ -128,6 +128,26 @@ tuxsculpt apply -c my.json --plan-id <id> --yes --json
 - Ctrl+C or SIGTERM stops after the current step. A second one stops the step too, unless that would leave it half done, like while packages are being installed.
 
 For a disk image, set `disk.target` to `image`. The result has its path in `image`.
+
+**Git:** with `apps.git`, the result has `git`, also after a change:
+
+- `public_key` is the public half of the new SSH key. It's left out when there's none.
+- `add_key_with` lists commands that add the key to the user's account. **Let the user run them,** because they have to sign in.
+- `ssh_key_missing` is `true` when the key was made earlier and is gone. Changing other Git settings or undoing a change doesn't make a new one. **Tell the user,** because signing and signing in with it fail until they make one with `ssh-keygen`.
+- `has_own_settings` is `true` when the user's dotfiles have their own `~/.config/git/config`. The settings in the config weren't used then.
+
+Codes about programming environments and Git:
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `invalid_version` | 2 | The version at `path` can't be used. |
+| `conflict` | 2 | 2 options don't work together, such as 2 managers for Java. |
+| `passphrase_too_short` | 5 | The passphrase of the new SSH key needs at least 5 characters. |
+| `unexpected_download` | 4 | A downloaded release isn't the one that `tuxsculpt` knows. **Don't work around it.** Tell the user. |
+| `version_not_used` | 0 | A warning. The distro decides the version. |
+| `needs_user` | 0 | A warning. What's at `path` is installed for each user, and there are none. |
+| `no_language_server` | 0 | A warning. A language has no language server on this distro. |
+| `tools_kept`, `ssh_key_kept` | 0 | Warnings for installed systems. Files in home folders are never removed. |
 
 **From an installed Linux** to another disk, add `--via direct`. It downloads the toolbox of this version, about 700 MB, and checks its signature. The toolbox has every program an install needs, so nothing is installed on this system. To use a file instead, add `--toolbox toolbox.squashfs`. Without `--via direct`, `apply` uses this system's own programs. Combine `--resume` with the same options.
 

@@ -707,7 +707,7 @@ fn catalog_entries(query: &str, distro: Option<DistroName>) -> Vec<Explanation> 
     let query = query.to_lowercase();
     Catalog::get()
         .entries()
-        .filter(|(_, entry)| distro.is_none_or(|distro| entry.distros().contains(&distro)))
+        .filter(|(_, entry)| distro.is_none_or(|distro| entry.is_offered_on(distro)))
         .filter_map(|(path, _)| explain(path).ok())
         .filter(|entry| {
             entry.path.contains(&query) || entry.summary.to_lowercase().contains(&query)

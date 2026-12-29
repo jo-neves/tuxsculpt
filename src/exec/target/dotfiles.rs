@@ -153,7 +153,10 @@ fn chezmoi(home: Home) -> Result<(), Failure> {
     home.run("mv", &["--", FOLDER, CHEZMOI_FOLDER])?;
     // Nobody is there to answer questions.
     let args = ["init", "--apply", "--force", "--no-tty", "--promptDefaults"];
-    home.run("chezmoi", &args).map(|_| ())
+    // Debian and Ubuntu don't package it, so it's in the user's own folder there.
+    let run = "PATH=$HOME/.local/bin:$PATH exec chezmoi \"$@\"";
+    home.run("sh", &[&["-c", run, "sh"], &args[..]].concat())
+        .map(|_| ())
 }
 
 /// Runs the repository's own install script.

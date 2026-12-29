@@ -270,8 +270,7 @@ install."alpine@3.22" = ["limine", "limine-sys", "limine-x86_64", "efibootmgr"]
 # When changing this, check the file's signature with the key that Arch's package lists.
 pinned.homepage = "https://github.com/limine-bootloader/limine"
 pinned.version = "12.12.0"
-pinned.file = "limine-binary.tar.gz"
-pinned.sha256 = "c79f417dbda8f431c6907f1306da83205fe4200130d7d5011786d290e860ff40"
+pinned.files.any = { name = "limine-binary.tar.gz", sha256 = "c79f417dbda8f431c6907f1306da83205fe4200130d7d5011786d290e860ff40" }
 
 ["boot.loader.refind"]
 details = "Needs UEFI. Finds other systems by itself and shows them as icons."
@@ -372,8 +371,8 @@ install.any = ["stow", "git"]
 ["dotfiles.method.chezmoi"]
 details = "Supports templates and secrets, so 1 repository can work on several computers."
 install.arch = ["chezmoi", "git"]
-install.debian = ["script:https://get.chezmoi.io", "git"]
-install.ubuntu = ["script:https://get.chezmoi.io", "git"]
+install.debian = ["recipe:chezmoi", "git"]
+install.ubuntu = ["recipe:chezmoi", "git"]
 install.fedora = ["chezmoi", "git"]
 install.alpine = ["chezmoi", "git", "bash"]
 

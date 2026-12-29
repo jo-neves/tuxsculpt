@@ -618,6 +618,68 @@ fn only_new_users_get_the_neovim_setup_that_is_there() {
     assert_eq!(copies(&another), [json!(["me", "ana"])]);
 }
 
+fn actions(plan: &Plan, kind: &str) -> Vec<Value> {
+    let steps = plan.steps.iter();
+    let actions = steps.map(|step| serde_json::to_value(&step.action).unwrap());
+    actions.filter(|action| action["type"] == kind).collect()
+}
+
+#[track_caller]
+fn warning<'a>(plan: &'a Plan, code: &str) -> &'a Diagnostic {
+    let found = plan.warnings.iter().find(|problem| problem.code == code);
+    found.unwrap_or_else(|| panic!("no {code} in {:#?}", plan.warnings))
+}
+
+#[test]
+fn new_users_get_the_programming_tools_that_are_there() {
+    let setup = |names: &[&str], envs: Value| {
+        let mut setup = accounts(names);
+        setup["dev_envs"] = json!({ "version_manager": "mise", "envs": envs });
+        setup
+    };
+    let old = setup(&["me"], json!({ "go": {}, "rust": {} }));
+    let added = changed(
+        "arch",
+        &old,
+        &setup(&["me", "ana"], json!({ "go": {}, "rust": {} })),
+    );
+    let mise = actions(&added, "install-with-mise");
+    assert_eq!(mise[0]["users"], json!(["ana"]));
+    let rust = actions(&added, "install-tool");
+    assert_eq!(rust[0]["users"], json!(["ana"]), "{rust:#?}");
+    assert!(position(&added, "users.ana") < position(&added, "packages.mise"));
+
+    // mise gets the whole list, because it removes what isn't in it.
+    let version = json!({ "go": { "version": "1.26" }, "rust": {}, "zig": {} });
+    let other = changed("arch", &old, &setup(&["me"], version));
+    let mise = actions(&other, "install-with-mise");
+    assert_eq!(mise[0]["tools"], json!(["go@1.26", "zig@latest"]));
+    assert_eq!(mise[0]["users"], json!(["me"]));
+    assert_eq!(actions(&other, "install-tool"), [Value::Null; 0]);
+}
+
+#[test]
+fn what_stays_in_home_folders_is_said() {
+    let before = json!({
+        "dev_envs": { "version_manager": "mise", "envs": { "go": {}, "rust": {} } },
+        "apps": { "git": { "user": "me", "ssh_key": "generate", "ssh_key_passphrase": "none" } },
+    });
+    let plan = changed("arch", &before, &json!({}));
+    let tools = &warning(&plan, "tools_kept").message;
+    assert!(
+        tools.contains("rust") && tools.contains("~/.local/share/mise"),
+        "{tools}"
+    );
+    let go = |version: &str| json!({ "dev_envs": { "version_manager": "native", "envs": { "go": { "version": version } } } });
+    let newer = changed("arch", &go("1.25"), &go("1.26"));
+    let codes: Vec<_> = newer.warnings.iter().map(|found| found.code).collect();
+    assert!(!codes.contains(&"tools_kept"), "{codes:?}");
+    assert_eq!(
+        warning(&plan, "ssh_key_kept").message,
+        "The SSH key of me stays."
+    );
+}
+
 #[test]
 fn an_app_with_colors_applies_the_theme_again() {
     let setup = |apps: &[&str]| {

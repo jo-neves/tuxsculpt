@@ -11,7 +11,7 @@ use std::{
 
 use jiff::civil::Date;
 use tuxsculpt::{
-    catalog::{Availability, Catalog, Entry, Extra, Source, Target},
+    catalog::{Availability, Catalog, Entry, Extra, Route, Source, Target},
     config::system::{DistroName, Firmware},
     resolve::CURRENT_NVIDIA_BRANCH,
 };
@@ -196,6 +196,11 @@ fn every_source(entry: &Entry, target: &Target) -> BTreeSet<Source> {
                 firmware,
                 ..target.clone()
             };
+            for route in [Route::Mise, Route::Native] {
+                if let Availability::Available(sources) = entry.availability_by(&target, route) {
+                    found.extend(sources);
+                }
+            }
             // Nothing of what's unavailable is ever installed there, extras included.
             let Availability::Available(sources) = entry.availability(&target) else {
                 continue;
@@ -243,7 +248,8 @@ fn wanted(target: &Target) -> Wanted {
         if let Some(pinned) = pinned
             && sources.contains(&Source::Release(pinned.homepage.clone()))
         {
-            sources.insert(Source::Release(pinned.url()));
+            let file = pinned.file(target.distro);
+            sources.extend(file.map(|file| Source::Release(pinned.url(file))));
         }
         for source in sources {
             wanted.entry(source).or_default().insert(path);

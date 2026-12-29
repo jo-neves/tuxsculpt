@@ -105,9 +105,72 @@ fn page(source: &Source) -> Option<(&str, String)> {
             let escaped = name.replace('/', "%2F");
             Some((name, format!("https://registry.npmjs.org/{escaped}")))
         }
+        Source::Mise(tool) => {
+            let name = tool.split('@').next().unwrap_or(tool);
+            Some((tool, mise_page(name)))
+        }
+        Source::Recipe(recipe) => Some((recipe, recipe_page(recipe)?)),
         Source::Script(url) | Source::Release(url) | Source::Git(url) => Some((url, url.clone())),
         Source::Package(_) | Source::Repo { .. } | Source::Aur(_) => None,
     }
+}
+
+/// Returns the page of a tool that mise installs.
+fn mise_page(tool: &str) -> String {
+    match tool.split_once(':') {
+        Some(("go", module)) => format!("https://proxy.golang.org/{module}/@latest"),
+        Some(("pipx", package)) => format!("https://pypi.org/pypi/{package}/json"),
+        _ => format!("https://raw.githubusercontent.com/jdx/mise/main/registry/{tool}.toml"),
+    }
+}
+
+/// Returns what a recipe of `assets/dev_envs/tools.sh` downloads first. `None` for the ones that
+/// only use tools from other recipes.
+fn recipe_page(recipe: &str) -> Option<String> {
+    let mut words = recipe.split(' ');
+    let kind = words.next()?;
+    let name = words.next().unwrap_or_default();
+    let page = match kind {
+        "clojure" => {
+            "https://github.com/clojure/brew-install/releases/latest/download/linux-install.sh"
+        }
+        "clojure-lsp" => {
+            "https://github.com/clojure-lsp/clojure-lsp/releases/latest/download/clojure-lsp-native-linux-amd64.zip"
+        }
+        "composer" => return Some(format!("https://repo.packagist.org/p2/{name}.json")),
+        "chezmoi" => "https://get.chezmoi.io",
+        "starship" => "https://starship.rs/install.sh",
+        "coursier" | "scala" => {
+            "https://github.com/coursier/coursier/releases/latest/download/cs-x86_64-pc-linux-static.gz"
+        }
+        "dotnet" => "https://dot.net/v1/dotnet-install.sh",
+        "dotnet-tool" => {
+            return Some(format!(
+                "https://api.nuget.org/v3-flatcontainer/{name}/index.json"
+            ));
+        }
+        "gem" => return Some(format!("https://rubygems.org/api/v1/gems/{name}.json")),
+        "ghcup" => "https://get-ghcup.haskell.org",
+        "go" => "https://go.dev/dl/?mode=json",
+        "go-tool" => {
+            let module = name.split('@').next().unwrap_or(name);
+            return Some(format!("https://proxy.golang.org/{module}/@latest"));
+        }
+        "jdtls" => "https://download.eclipse.org/jdtls/snapshots/latest.txt",
+        "leiningen" => "https://codeberg.org/leiningen/leiningen/raw/branch/stable/bin/lein",
+        "opam" => return Some(format!("https://opam.ocaml.org/packages/{name}/")),
+        "ocaml-lsp" => "https://opam.ocaml.org/packages/ocaml-lsp-server/",
+        "phoenix" => "https://hex.pm/api/packages/phx_new",
+        "rust" => "https://sh.rustup.rs",
+        "sdkman" => return Some(format!("https://api.sdkman.io/2/candidates/default/{name}")),
+        "uv-tool" => return Some(format!("https://pypi.org/pypi/{name}/json")),
+        "zig" => "https://ziglang.org/download/index.json",
+        "zls" => {
+            "https://releases.zigtools.org/v1/zls/select-version?zig_version=0.16.0&compatibility=only-runtime"
+        }
+        _ => return None,
+    };
+    Some(page.to_owned())
 }
 
 /// Asks for a page.
@@ -132,7 +195,10 @@ fn ask(url: &str) -> Result<Outcome, String> {
 fn judge(url: &str, status: u16, reached: &str) -> Result<Outcome, String> {
     let plain = |url: &str| url.trim_end_matches('/').to_lowercase();
     // GitHub keeps the files of releases on another server.
-    let is_project = url.starts_with("https://github.com/") && !url.contains("/releases/download/");
+    let is_file = ["/releases/download/", "/releases/latest/download/"]
+        .iter()
+        .any(|part| url.contains(part));
+    let is_project = url.starts_with("https://github.com/") && !is_file;
     match status {
         // Someone else can take a GitHub project's old name, so the new one has to be used.
         200..=299 if is_project && plain(url) != plain(reached) => {
@@ -217,7 +283,23 @@ mod tests {
         let file = "https://github.com/some/project/releases/download/v1/file.tar.gz";
         let reached = "https://release-assets.githubusercontent.com/1/2?name=file.tar.gz";
         assert_eq!(judge(file, 200, reached), Ok(Outcome::Exists));
+        let latest = "https://github.com/some/project/releases/latest/download/file.tar.gz";
+        assert_eq!(judge(latest, 200, reached), Ok(Outcome::Exists));
         assert!(matches!(judge(file, 404, file), Ok(Outcome::Gone(_))));
+    }
+
+    #[test]
+    fn tools_for_users_are_checked_where_they_come_from() {
+        let url = |source: Source| page(&source).map(|(_, url)| url);
+        let mise = |tool: &str| url(Source::Mise(tool.to_owned())).unwrap();
+        assert!(mise("node@{version}").ends_with("/registry/node.toml"));
+        assert_eq!(mise("pipx:poetry"), "https://pypi.org/pypi/poetry/json");
+        let recipe = |text: &str| url(Source::Recipe(text.to_owned()));
+        assert_eq!(
+            recipe("gem rails").unwrap(),
+            "https://rubygems.org/api/v1/gems/rails.json"
+        );
+        assert_eq!(recipe("rust-component clippy"), None);
     }
 
     #[test]

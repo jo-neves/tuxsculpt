@@ -19,7 +19,7 @@ use crate::{
         state::{Software, State},
         tracked::exists,
     },
-    plan::{Applied, Change, Need, Step},
+    plan::{self, Applied, Change, Need, Step},
 };
 
 const FILE_NAME: &str = "change.json";
@@ -54,6 +54,13 @@ pub(super) struct Record {
 pub(super) type Originals = BTreeMap<String, Option<PathBuf>>;
 
 impl Record {
+    /// Returns whether the change creates an SSH key if there is none.
+    pub(super) fn may_create_ssh_key(&self) -> bool {
+        // Undoing never asks for a passphrase.
+        self.undoes.is_none()
+            && plan::may_create_ssh_key(&self.before.applied.config, &self.after.config)
+    }
+
     pub(super) fn new(number: u32, undoes: Option<u32>, before: State, change: &Change) -> Self {
         Self {
             number,

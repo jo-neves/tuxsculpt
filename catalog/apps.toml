@@ -225,9 +225,13 @@ category = "Terminal tools"
 summary = "A file manager for the terminal."
 install.arch = ["yazi"]
 install.alpine = ["yazi"]
-install.debian = ["release:https://github.com/sxyazi/yazi"]
-install.ubuntu = ["release:https://github.com/sxyazi/yazi"]
-install.fedora = ["release:https://github.com/sxyazi/yazi"]
+install.debian = ["release:https://github.com/sxyazi/yazi", "file", "unzip"]
+install.ubuntu = ["release:https://github.com/sxyazi/yazi", "file", "unzip"]
+install.fedora = ["release:https://github.com/sxyazi/yazi", "file", "unzip"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/sxyazi/yazi"
+pinned.version = "26.9.1"
+pinned.files.any = { name = "yazi-x86_64-unknown-linux-musl.zip", sha256 = "9b9c39decccf8cb0ff53a7d637d38f8a79d93bbd0099f4ea9c619ef6bb392f5d" }
 
 ["apps.catalog.lazygit"]
 category = "Terminal tools"
@@ -237,6 +241,10 @@ install.any = ["lazygit"]
 install.fedora = ["release:https://github.com/jesseduffield/lazygit"]
 install."debian@12" = ["release:https://github.com/jesseduffield/lazygit"]
 install."ubuntu@24.04" = ["release:https://github.com/jesseduffield/lazygit"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/jesseduffield/lazygit"
+pinned.version = "0.69.0"
+pinned.files.any = { name = "lazygit_0.69.0_linux_x86_64.tar.gz", sha256 = "d4455e225c3bf0647175fec5469ba0bd0e356f165d6606c0ea7691d7d1f08108" }
 
 ["apps.catalog.lazydocker"]
 category = "Terminal tools"
@@ -247,6 +255,10 @@ install.alpine = ["lazydocker"]
 install.debian = ["release:https://github.com/jesseduffield/lazydocker"]
 install.ubuntu = ["release:https://github.com/jesseduffield/lazydocker"]
 install.fedora = ["release:https://github.com/jesseduffield/lazydocker"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/jesseduffield/lazydocker"
+pinned.version = "0.25.2"
+pinned.files.any = { name = "lazydocker_0.25.2_Linux_x86_64.tar.gz", sha256 = "0d9dbfc26068b218e7ed84b104748cadc6e3cf733c0afd35465306fb39b9523c" }
 
 ["apps.catalog.tmux"]
 category = "Terminal tools"
@@ -261,6 +273,10 @@ install.alpine = ["zellij"]
 install.debian = ["release:https://github.com/zellij-org/zellij"]
 install.ubuntu = ["release:https://github.com/zellij-org/zellij"]
 install.fedora = ["release:https://github.com/zellij-org/zellij"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/zellij-org/zellij"
+pinned.version = "0.46.2"
+pinned.files.any = { name = "zellij-x86_64-unknown-linux-musl.tar.gz", sha256 = "f2b958c18cbb44dd05b6bc470e49fa96e1e20954de2b7c6436f9e8f2afc0e838" }
 
 ["apps.catalog.btop"]
 category = "Terminal tools"
@@ -272,6 +288,23 @@ install.any = ["btop"]
 category = "Git"
 summary = "Tracks changes to code and other files."
 install.any = ["git"]
+
+["apps.git.ssh_key.generate"]
+install.any = ["openssh"]
+install.debian = ["openssh-client"]
+install.ubuntu = ["openssh-client"]
+install.alpine = ["openssh-client-default", "openssh-keygen"]
+
+["apps.git.signing.gpg"]
+install.any = ["gnupg"]
+install.fedora = ["gnupg2"]
+
+["apps.git.credential_helper.libsecret"]
+install.arch = ["libsecret"]
+install.fedora = ["git-credential-libsecret"]
+install.alpine = ["git-credential-libsecret"]
+unsupported.debian = "Debian doesn't package the part of Git that uses the desktop's password store."
+unsupported.ubuntu = "Ubuntu doesn't package the part of Git that uses the desktop's password store."
 
 ["apps.catalog.git-lfs"]
 category = "Git"
@@ -324,9 +357,17 @@ install.any = ["repo:docker/docker-compose-plugin"]
 category = "Containers"
 summary = "Docker with a graphical app. Larger companies need a paid plan."
 install.arch = ["aur:docker-desktop"]
-install.debian = ["release:https://docs.docker.com/desktop/setup/install/linux/debian/"]
-install.ubuntu = ["release:https://docs.docker.com/desktop/setup/install/linux/ubuntu/"]
-install.fedora = ["release:https://docs.docker.com/desktop/setup/install/linux/fedora/"]
+# Its command-line program comes from Docker's repo.
+install.debian = ["repo:docker/docker-ce-cli", "release:https://docs.docker.com/desktop/setup/install/linux/"]
+install.ubuntu = ["repo:docker/docker-ce-cli", "release:https://docs.docker.com/desktop/setup/install/linux/"]
+install.fedora = ["repo:docker/docker-ce-cli", "release:https://docs.docker.com/desktop/setup/install/linux/"]
+not_on_apple_silicon = true
+pinned.homepage = "https://docs.docker.com/desktop/setup/install/linux/"
+pinned.version = "4.103.0"
+pinned.folder = "https://desktop.docker.com/linux/main/amd64/249122"
+pinned.files.debian = { name = "docker-desktop-amd64.deb", sha256 = "fb26576409a815f89f5e3ecb2fcb9988dbd371dc989870b7582c74af6ef5e06c" }
+pinned.files.ubuntu = { name = "docker-desktop-amd64.deb", sha256 = "fb26576409a815f89f5e3ecb2fcb9988dbd371dc989870b7582c74af6ef5e06c" }
+pinned.files.fedora = { name = "docker-desktop-x86_64.rpm", sha256 = "a00b3e747ab76a6c60788d4b4d14ddeb491a79dce86232cc8931522a975dc2ae" }
 unsupported.alpine = "Docker Desktop doesn't support Alpine. Use \"docker\" instead."
 
 ["apps.catalog.podman"]

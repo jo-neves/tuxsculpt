@@ -9,6 +9,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
+    dev_envs,
     e2e::{
         AGREE, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted, new_disk,
         prepare, secrets, share_login, step, write,
@@ -20,6 +21,7 @@ const LIVE: &str = "live-distros";
 const HOSTNAME: &str = "planted-host";
 const PASSPHRASE: &str = "planted-passphrase-2";
 const DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const DEV_DISK_BYTES: u64 = 48 * 1024 * 1024 * 1024;
 const MEMORY: &str = "4G";
 /// Shows the end of the log, and what still uses the new system's disk.
 pub(crate) const WHAT_WENT_WRONG: &str = "tail -c 6000 /run/tuxsculpt/tuxsculpt.log; dmsetup info; lsblk; \
@@ -52,9 +54,11 @@ struct System {
     /// The preset it starts from, which is then checked too. It also gets Ansible, and Nix where
     /// that works.
     preset: Option<&'static str>,
+    /// The version manager to install every programming environment with. It also sets up Git.
+    dev_envs: Option<&'static str>,
 }
 
-const SYSTEMS: [System; 17] = [
+const SYSTEMS: [System; 20] = [
     System {
         name: "fedora-limine",
         distro: "fedora",
@@ -70,6 +74,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "debian",
@@ -86,6 +91,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "debian-luks",
@@ -102,6 +108,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "ubuntu",
@@ -118,6 +125,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "ubuntu-luks",
@@ -134,6 +142,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "fedora",
@@ -150,6 +159,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "fedora-luks",
@@ -166,6 +176,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "debian-systemd-boot",
@@ -182,6 +193,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "bpo",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "ubuntu-systemd-boot",
@@ -198,6 +210,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "fedora-systemd-boot",
@@ -214,6 +227,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "vanilla",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "alpine",
@@ -230,6 +244,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "alpine-luks",
@@ -246,6 +261,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "alpine-image",
@@ -262,6 +278,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: true,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "debian-openrc",
@@ -278,6 +295,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "debian-runit",
@@ -294,6 +312,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: true,
         preset: None,
+        dev_envs: None,
     },
     System {
         name: "debian-server",
@@ -310,6 +329,7 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: Some("debian-server"),
+        dev_envs: None,
     },
     System {
         name: "alpine-server",
@@ -326,10 +346,84 @@ const SYSTEMS: [System; 17] = [
         kernel_mark: "",
         is_image: false,
         preset: Some("alpine-server"),
+        dev_envs: None,
+    },
+    System {
+        name: "debian-dev",
+        distro: "debian",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: Some("networkmanager"),
+        loader: "grub",
+        apps: &[
+            "claude-code",
+            "codex",
+            "docker-desktop",
+            "lazydocker",
+            "lazygit",
+            "opencode",
+            "yazi",
+            "zellij",
+        ],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: Some("dev-workstation"),
+        dev_envs: Some("mise"),
+    },
+    System {
+        name: "fedora-dev",
+        distro: "fedora",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: Some("networkmanager"),
+        loader: "grub",
+        apps: &["claude-code", "docker-desktop", "lazygit"],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: Some("dev-workstation"),
+        dev_envs: Some("native"),
+    },
+    System {
+        name: "alpine-dev",
+        distro: "alpine",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: None,
+        loader: "grub",
+        apps: &["lazygit", "yazi", "zellij"],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: None,
+        dev_envs: Some("none"),
     },
 ];
 
 impl System {
+    /// Returns whether it starts from a preset for servers.
+    fn is_server(&self) -> bool {
+        self.preset.is_some() && self.dev_envs.is_none()
+    }
+
+    /// Programming environments need more room.
+    fn disk_bytes(&self) -> u64 {
+        if self.dev_envs.is_some() {
+            return DEV_DISK_BYTES;
+        }
+        DISK_BYTES
+    }
+
     fn is_alpine(&self) -> bool {
         self.distro == "alpine"
     }
@@ -365,11 +459,12 @@ fn config(system: &System) -> Value {
     // Alpine's own shell doesn't tell the console when it's ready. Its keymaps have other names.
     let shell = system.is_alpine().then_some("bash");
     let keymap = system.is_alpine().then_some("pt");
-    let security = match system.preset {
-        Some(_) => json!({}),
-        None => json!({ "firewall": "nftables", "ssh": { "enable": true, "root_login": false } }),
+    let security = if system.is_server() {
+        json!({})
+    } else {
+        json!({ "firewall": "nftables", "ssh": { "enable": true, "root_login": false } })
     };
-    let tools = system.preset.map(|_| {
+    let tools = system.is_server().then(|| {
         let nix = (!system.is_alpine()).then(|| json!({ "install": true, "home_manager": true }));
         json!({ "ansible": { "install": true, "scaffold": true }, "nix": nix })
     });
@@ -401,7 +496,8 @@ fn config(system: &System) -> Value {
             "login_shell": shell,
         }] },
         "graphics": graphics,
-        "apps": { "catalog": apps },
+        "apps": { "catalog": apps, "git": system.dev_envs.map(|_| dev_envs::git()) },
+        "dev_envs": system.dev_envs.map(|manager| dev_envs::config(system.distro, manager)),
         "security": security,
         "config_management": tools,
     })
@@ -442,7 +538,7 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         let text = format!("{:#}\n", config(system));
         write(&shared.join(format!("{}.json", system.name)), &text)?;
         disks.push(disk(&root, system.name));
-        new_disk(&disk(&root, system.name), DISK_BYTES)?;
+        new_disk(&disk(&root, system.name), system.disk_bytes())?;
     }
     let builds_images = systems.iter().any(|system| system.is_image);
     if builds_images {
@@ -586,7 +682,7 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     } else {
         ("/etc/default/keyboard", "ssh", "sudo apt-get update")
     };
-    let firewall = if system.preset.is_some() {
+    let firewall = if system.is_server() {
         "sudo ufw status | grep -E '^22/tcp +ALLOW'"
     } else {
         "sudo nft list ruleset | grep 'tcp dport 22'"
@@ -767,7 +863,10 @@ pub(crate) fn uses_preset(name: &str) -> bool {
 
 /// Returns the commands that show that a preset did what the rest doesn't check.
 fn preset_checks(system: &System) -> Vec<String> {
-    if system.preset.is_none() {
+    if let Some(manager) = system.dev_envs {
+        return dev_envs::checks(system.distro, manager);
+    }
+    if !system.is_server() {
         return Vec::new();
     }
     // Nothing is left to do, because it was written from what was installed.
@@ -819,6 +918,11 @@ fn app_checks(system: &System) -> Vec<String> {
             "brave" => checks.push(package("brave-browser")),
             "signal" => checks.push(package("signal-desktop")),
             "1password" => checks.push(package("1password")),
+            "claude-code" => checks.push("claude --version".to_owned()),
+            "docker-desktop" => checks.push(package("docker-desktop")),
+            app @ ("codex" | "lazydocker" | "lazygit" | "opencode" | "yazi" | "zellij") => {
+                checks.push(format!("{app} --version"));
+            }
             other => checks.push(format!("false 'no check for {other}'")),
         }
     }
@@ -842,6 +946,15 @@ mod tests {
             let parsed: Result<tuxsculpt::config::Config, _> =
                 serde_json::from_value(config(system));
             assert!(parsed.is_ok(), "{}: {parsed:?}", system.name);
+            // The presets are merged by the CLI.
+            if system.preset.is_none() {
+                let today = jiff::Zoned::now().date();
+                let errors: Vec<_> = tuxsculpt::validate::validate(&parsed.unwrap(), None, today)
+                    .into_iter()
+                    .filter(|problem| problem.severity == tuxsculpt::diagnostic::Severity::Error)
+                    .collect();
+                assert!(errors.is_empty(), "{}: {errors:#?}", system.name);
+            }
         }
     }
 }

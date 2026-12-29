@@ -179,6 +179,17 @@ pub struct Entry {
     unsupported: PerDistro<String>,
     #[serde(default)]
     install: PerDistro<Vec<String>>,
+    /// For programming environments: what to install when mise manages the language. An empty list
+    /// says that mise doesn't work well there, so the next way is used.
+    #[serde(default)]
+    mise: PerDistro<Vec<String>>,
+    /// For programming environments: what to install when the language's own tool manages it. An
+    /// empty list says that the distro's packages are better there.
+    #[serde(default)]
+    native: PerDistro<Vec<String>>,
+    /// Whether it gives editors code completion, so `dev_envs.language_servers` adds it.
+    #[serde(default)]
+    pub language_server: bool,
     /// What to install instead on BIOS computers.
     #[serde(default)]
     install_bios: PerDistro<Vec<String>>,
@@ -207,7 +218,7 @@ pub struct Entry {
     cuda: PerDistro<Vec<String>>,
 }
 
-/// A release of a project on GitHub, checked against its checksum.
+/// A release of a project, checked against its checksum.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinnedRelease {
@@ -217,20 +228,38 @@ pub struct PinnedRelease {
     pub version: String,
     /// The release's name in its address, when it isn't "v" and the version.
     tag: Option<String>,
-    /// The file's name.
-    pub file: String,
-    /// The file's SHA-256 checksum.
+    /// Address of the folder with the files, when they aren't on GitHub.
+    folder: Option<String>,
+    files: PerDistro<PinnedFile>,
+}
+
+/// A file of a [`PinnedRelease`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedFile {
+    /// Its name.
+    pub name: String,
+    /// Its SHA-256 checksum.
     pub sha256: String,
 }
 
 impl PinnedRelease {
-    /// Returns the address of the file.
+    /// Returns the file for a distro.
     #[must_use]
-    pub fn url(&self) -> String {
-        let Self { homepage, file, .. } = self;
+    pub fn file(&self, distro: DistroName) -> Option<&PinnedFile> {
+        self.files.for_distro(distro)
+    }
+
+    /// Returns the address of one of its files.
+    #[must_use]
+    pub fn url(&self, file: &PinnedFile) -> String {
+        let name = &file.name;
+        if let Some(folder) = &self.folder {
+            return format!("{folder}/{name}");
+        }
         let tag = self.tag.clone();
         let tag = tag.unwrap_or_else(|| format!("v{}", self.version));
-        format!("{homepage}/releases/download/{tag}/{file}")
+        format!("{}/releases/download/{tag}/{name}", self.homepage)
     }
 }
 
@@ -283,6 +312,35 @@ impl Entry {
         )
     }
 
+    /// Returns what to install on `target` when `route` manages the language, or why it isn't
+    /// available there. The ways after it are used where it doesn't work.
+    #[must_use]
+    pub fn availability_by(&self, target: &Target, route: Route) -> Availability {
+        let routes: &[_] = match route {
+            Route::Mise => &[&self.mise, &self.native],
+            Route::Native => &[&self.native],
+            Route::Distro => &[],
+        };
+        let mut lists = routes.iter().filter_map(|route| route.for_target(target));
+        let Some(sources) = lists.find(|sources| !sources.is_empty()) else {
+            return self.availability(target);
+        };
+        let sources = sources.iter().map(|source| self.source(target, source));
+        Availability::Available(sources.collect())
+    }
+
+    /// Returns whether mise installs it on some distro.
+    #[must_use]
+    pub fn uses_mise(&self) -> bool {
+        !self.mise.is_empty()
+    }
+
+    /// Returns whether another way than the distro's packages installs it on some distro.
+    #[must_use]
+    pub fn has_version_manager(&self) -> bool {
+        !self.mise.is_empty() || !self.native.is_empty()
+    }
+
     /// Returns the lowest x86-64 level it's built for, when `target`'s processor is older than
     /// that.
     #[must_use]
@@ -324,6 +382,17 @@ impl Entry {
                     && (self.install.is_empty() || self.install.has(distro))
             })
             .collect()
+    }
+
+    /// Returns whether `distro` can have it in some way: from its packages, or from what manages a
+    /// programming language.
+    #[must_use]
+    pub fn is_offered_on(&self, distro: DistroName) -> bool {
+        let is_managed = [&self.mise, &self.native].into_iter().any(|sources| {
+            let sources = sources.for_distro(distro);
+            sources.is_some_and(|sources| !sources.is_empty())
+        });
+        is_managed || self.distros().contains(&distro)
     }
 
     /// Returns what to add for an option that isn't always wanted.
@@ -369,6 +438,17 @@ impl Entry {
             .or_else(|| self.services.for_distro(distro))
             .map_or(&[], Vec::as_slice)
     }
+}
+
+/// What manages a programming language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// mise, or the next ones for what it doesn't cover.
+    Mise,
+    /// The language's own tool, or the distro's packages when there's none.
+    Native,
+    /// The distro's packages.
+    Distro,
 }
 
 /// The system an entry is installed on.
@@ -428,9 +508,13 @@ pub enum Source {
     Flatpak(String),
     /// The Snap Store.
     Snap(String),
-    /// npm.
+    /// npm, for each user.
     Npm(String),
-    /// The vendor's install script.
+    /// mise, for each user.
+    Mise(String),
+    /// A recipe in `assets/dev_envs/tools.sh`, with its arguments, for each user.
+    Recipe(String),
+    /// The vendor's install script, for each user.
     Script(String),
     /// A download from the project's site.
     Release(String),
@@ -439,6 +523,18 @@ pub enum Source {
 }
 
 impl Source {
+    /// What a source says where the version in the config goes.
+    pub const VERSION: &str = "{version}";
+
+    /// Returns whether it's installed in the home folder of each user, with their permissions.
+    #[must_use]
+    pub fn is_for_users(&self) -> bool {
+        matches!(
+            self,
+            Self::Npm(_) | Self::Mise(_) | Self::Recipe(_) | Self::Script(_)
+        )
+    }
+
     /// Reads the catalog's short form, such as `aur:paru` or `repo:docker/docker-ce`. Text with no
     /// known prefix is a distro package.
     fn parse(text: &str) -> Self {
@@ -460,6 +556,8 @@ impl Source {
             "flatpak" => Self::Flatpak(value),
             "snap" => Self::Snap(value),
             "npm" => Self::Npm(value),
+            "mise" => Self::Mise(value),
+            "recipe" => Self::Recipe(value),
             "script" => Self::Script(value),
             "release" => Self::Release(value),
             "git" => Self::Git(value),

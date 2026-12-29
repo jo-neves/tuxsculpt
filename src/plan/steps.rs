@@ -24,8 +24,10 @@ use crate::{
     text::count,
 };
 
+/// The settings for Git, which get a step of their own.
+const GIT_SECTION: &str = "apps.git";
 /// Sections that only need their settings written, with the phase they belong to.
-const SECTIONS: [(&str, Phase, &str); 16] = [
+const SECTIONS: [(&str, Phase, &str); 15] = [
     (
         "locale",
         Phase::Configure,
@@ -41,16 +43,32 @@ const SECTIONS: [(&str, Phase, &str); 16] = [
     ("security", Phase::Packages, "Set up security"),
     ("privacy", Phase::Packages, "Set up privacy"),
     ("snapshots", Phase::Packages, "Set up snapshots"),
-    (
-        "dev_envs",
-        Phase::Packages,
-        "Set up programming environments",
-    ),
     ("desktop", Phase::Desktop, "Set up the desktop"),
     ("shell", Phase::Desktop, "Set up the shell"),
     ("fonts", Phase::Desktop, "Set up fonts"),
     ("themes", Phase::Desktop, "Apply the theme"),
 ];
+
+/// Returns what a recipe installs, for people: "ruff with uv", or the recipe's own name.
+fn tool_name(recipe: &str) -> String {
+    let (kind, rest) = recipe.split_once(' ').unwrap_or((recipe, ""));
+    let with = match kind {
+        "composer" => "Composer",
+        "coursier" => "Coursier",
+        "dotnet-tool" => ".NET",
+        "gem" => "RubyGems",
+        "ghcup" => "GHCup",
+        "go-tool" => "Go",
+        "npm" => "npm",
+        "opam" => "opam",
+        "rust-component" => "rustup",
+        "sdkman" => "SDKMAN!",
+        "uv-tool" => "uv",
+        "uv-python" => return format!("Python {rest}").trim_end().to_owned() + " with uv",
+        _ => return recipe.to_owned(),
+    };
+    format!("{} with {with}", rest.replace(" --version", ""))
+}
 
 pub(super) fn steps(resolved: &Resolved, erases_data: bool) -> Vec<Step> {
     let mut builder = Builder {
@@ -402,7 +420,6 @@ impl Builder<'_> {
             Manager::Snap => ("snap", " from the Snap Store"),
             Manager::Homebrew => ("homebrew", " with Homebrew"),
             Manager::Nix => ("nix", " with Nix"),
-            Manager::Npm => ("npm", " with npm"),
         };
         let description = format!("Install {}{from}", count(packages.len(), "package"));
         self.add(
@@ -411,6 +428,60 @@ impl Builder<'_> {
             &description,
             Action::InstallPackages { manager, packages },
         );
+    }
+    /// Returns the names of the users in the config.
+    fn users(&self) -> Vec<String> {
+        let users = self.resolved.config.users.as_ref();
+        let accounts = users.and_then(|users| users.accounts.as_ref());
+        let names = accounts.into_iter().flatten();
+        names
+            .map(|account| account.name.as_str().to_owned())
+            .collect()
+    }
+
+    /// Installs what goes into the users' home folders. The scripts come first, because they bring
+    /// tools such as uv, and npm last, because Node.js may come from mise.
+    fn for_users(
+        &mut self,
+        phase: Phase,
+        prefix: &str,
+        users: &[String],
+        (installers, mise, recipes, npm): (Vec<String>, Vec<String>, Vec<String>, Vec<String>),
+    ) {
+        if users.is_empty() {
+            return;
+        }
+        for (index, url) in installers.into_iter().enumerate() {
+            self.add(
+                phase,
+                &format!("{prefix}.installer.{}", index + 1),
+                &format!("Run the installer from {url}"),
+                Action::RunInstaller {
+                    url,
+                    users: users.to_vec(),
+                },
+            );
+        }
+        if !mise.is_empty() {
+            let description = format!("Install {} with mise", count(mise.len(), "tool"));
+            let action = Action::InstallWithMise {
+                tools: mise,
+                users: users.to_vec(),
+            };
+            self.add(phase, &format!("{prefix}.mise"), &description, action);
+        }
+        let npm = npm.into_iter().map(|package| format!("npm {package}"));
+        for (index, recipe) in recipes.into_iter().chain(npm).enumerate() {
+            self.add(
+                phase,
+                &format!("{prefix}.tool.{}", index + 1),
+                &format!("Install {}", tool_name(&recipe)),
+                Action::InstallTool {
+                    recipe,
+                    users: users.to_vec(),
+                },
+            );
+        }
     }
 
     /// Adds the steps that install a phase's packages. `prefix` starts their IDs.
@@ -441,12 +512,15 @@ impl Builder<'_> {
                 },
             );
         }
-        for (index, url) in group.installers.into_iter().enumerate() {
+        if let Some(url) = group.homebrew {
             self.add(
                 phase,
-                &format!("{prefix}.installer.{}", index + 1),
+                &format!("{prefix}.installer.homebrew"),
                 &format!("Run the installer from {url}"),
-                Action::RunInstaller { url },
+                Action::RunInstaller {
+                    url,
+                    users: Vec::new(),
+                },
             );
         }
         for (index, Release { url, version }) in group.releases.into_iter().enumerate() {
@@ -461,13 +535,14 @@ impl Builder<'_> {
                 Action::InstallRelease { url, version },
             );
         }
-        let users = self.resolved.config.users.as_ref();
-        let accounts = users.and_then(|users| users.accounts.as_ref());
-        let users: Vec<_> = accounts
-            .into_iter()
-            .flatten()
-            .map(|account| account.name.as_str().to_owned())
-            .collect();
+        let users = self.users();
+        // After the packages, which bring what these need.
+        self.for_users(
+            phase,
+            prefix,
+            &users,
+            (group.installers, group.mise, group.recipes, group.npm),
+        );
         for (index, url) in group.repositories.into_iter().enumerate() {
             self.add(
                 phase,
@@ -533,16 +608,8 @@ impl Builder<'_> {
         {
             self.user(account);
         }
-        // A version manager may provide Node.js, and the sections set it up.
-        let npm = self
-            .groups
-            .get_mut(&Phase::Packages)
-            .and_then(|group| group.packages.remove(&Manager::Npm));
         self.packages(Phase::Packages, "packages");
         self.sections(Phase::Packages);
-        if let Some(packages) = npm {
-            self.install(Phase::Packages, "packages", Manager::Npm, packages);
-        }
         let wants_flathub = self
             .resolved
             .config
@@ -560,7 +627,7 @@ impl Builder<'_> {
             .and_then(|apps| apps.git.as_ref());
         if let Some(user) = git.and_then(|git| git.user.as_ref()) {
             let description = format!("Set up Git for {}", user.as_str());
-            self.configure(Phase::Packages, "apps.git", &description);
+            self.configure(Phase::Packages, GIT_SECTION, &description);
         }
     }
 

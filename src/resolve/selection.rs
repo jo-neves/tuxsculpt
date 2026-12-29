@@ -7,11 +7,11 @@ use serde_json::Value;
 
 use super::{GraphicsDriver, apple};
 use crate::{
-    catalog::{Availability, Catalog, Target},
+    catalog::{Availability, Catalog, Route, Target},
     config::{
         Config,
         hardware::AudioServer,
-        software::{CredentialHelper, DevEnvManager, PackageManager, VersionManager},
+        software::{CredentialHelper, DevEnv, DevEnvManager, PackageManager, VersionManager},
         system::{DistroName, Firmware, InputFramework, KernelBuild},
     },
     detect::Hardware,
@@ -27,8 +27,11 @@ const ID_LISTS: [&str; 4] = [
 /// Lists of catalog IDs inside each programming environment.
 const DEV_ENV_LISTS: [&str; 4] = ["components", "frameworks", "package_managers", "tools"];
 const DEV_ENVS: &str = "dev_envs.envs.";
-/// Environments that always use the distro's packages. No version manager covers them well.
-const DISTRO_ONLY_ENVS: [&str; 3] = ["cpp", "lua", "php"];
+/// Language servers that only work with this version of their language, or a newer one.
+const NEEDS_VERSION: [(&str, u32); 2] = [
+    ("dev_envs.envs.dotnet.tools.csharp-ls", 10),
+    ("dev_envs.envs.java.tools.jdtls", 21),
+];
 /// Sections with their own rules, handled separately.
 const NOT_WALKED: [&str; 4] = [
     "apple",
@@ -50,10 +53,11 @@ pub struct Selection {
 
 pub(super) fn select(
     config: &Config,
-    distro: DistroName,
+    target: &Target,
     graphics: &[GraphicsDriver],
     hardware: Option<&Hardware>,
 ) -> Vec<Selection> {
+    let distro = target.distro;
     // Asahi's installer brings the kernel, the firmware and the bootloader of these.
     let has_asahi = apple::is_apple_silicon(hardware);
     let mut selector = Selector {
@@ -77,6 +81,7 @@ pub(super) fn select(
     selector.input_engines(config);
     selector.git_tools(config);
     selector.version_managers(config);
+    selector.language_servers(config, target);
     selector.nix(config);
     for driver in graphics {
         let name = serde_json::to_value(driver.driver).expect("a driver converts to JSON");
@@ -297,16 +302,47 @@ impl Selector {
 
     /// Adds mise when an environment asks for it, even if the others don't use it.
     fn version_managers(&mut self, config: &Config) {
-        let envs = config.dev_envs.iter().flat_map(|envs| &envs.envs);
-        for (name, env) in envs.flatten() {
-            let name = format!("{name:?}").to_lowercase();
-            if env.manager == Some(DevEnvManager::Mise)
-                && !DISTRO_ONLY_ENVS.contains(&name.as_str())
-            {
+        for (name, env) in dev_envs(config) {
+            // The tools of a language can come from mise even when the language doesn't.
+            let has_mise = || {
+                let env = format!("{DEV_ENVS}{name}");
+                let tools = format!("{env}.");
+                let mut entries = Catalog::get().entries();
+                entries.any(|(key, entry)| {
+                    (key == env || key.starts_with(&tools)) && entry.uses_mise()
+                })
+            };
+            if env.manager == Some(DevEnvManager::Mise) && has_mise() {
                 self.add(
                     "dev_envs.version_manager.mise",
                     &format!("{DEV_ENVS}{name}.manager"),
                 );
+            }
+        }
+    }
+
+    /// Adds what gives editors code completion for each environment, where there's something.
+    fn language_servers(&mut self, config: &Config, target: &Target) {
+        const FIELD: &str = "dev_envs.language_servers";
+        let options = config.dev_envs.as_ref();
+        if options.is_none_or(|options| options.language_servers != Some(true)) {
+            return;
+        }
+        for (name, _) in dev_envs(config) {
+            let route = route_of(config, &name);
+            let env = format!("{DEV_ENVS}{name}.");
+            let servers = Catalog::get().entries().filter(|(key, entry)| {
+                let is_available = matches!(
+                    entry.availability_by(target, route),
+                    Availability::Available(_)
+                );
+                key.starts_with(&env)
+                    && entry.language_server
+                    && is_available
+                    && needed_version(config, key).is_none()
+            });
+            for (key, _) in servers {
+                self.add(key, FIELD);
             }
         }
     }
@@ -342,35 +378,70 @@ impl Selector {
     }
 }
 
-/// Returns whether a version manager installs this language, instead of the distro's packages.
-pub(super) fn uses_version_manager(config: &Config, selection: &Selection) -> bool {
-    let Some(name) = selection.key.strip_prefix(DEV_ENVS) else {
-        return false;
-    };
-    if selection.added_by.is_some() || DISTRO_ONLY_ENVS.contains(&name) {
-        return false;
+/// Returns every programming environment in a config, with its name in the catalog.
+fn dev_envs(config: &Config) -> impl Iterator<Item = (String, &DevEnv)> {
+    let envs = config.dev_envs.iter().flat_map(|envs| &envs.envs);
+    envs.flatten()
+        .map(|(name, env)| (format!("{name:?}").to_lowercase(), env))
+}
+
+/// Returns the environment that a catalog entry belongs to, such as the one of
+/// `dev_envs.envs.python.tools.ruff`.
+pub(super) fn dev_env<'a>(config: &'a Config, key: &str) -> Option<&'a DevEnv> {
+    let name = key.strip_prefix(DEV_ENVS)?.split('.').next()?;
+    let mut envs = dev_envs(config);
+    envs.find_map(|(env, options)| (env == name).then_some(options))
+}
+
+/// Returns the version that a language server needs, when the config asks for an older one.
+pub(super) fn needed_version(config: &Config, key: &str) -> Option<u32> {
+    let (_, needed) = NEEDS_VERSION.iter().find(|(server, _)| *server == key)?;
+    let version = dev_env(config, key)?.version.as_ref()?;
+    // "latest" and "lts" are new enough.
+    let major: u32 = version.split('.').next()?.parse().ok()?;
+    (major < *needed).then_some(*needed)
+}
+
+/// Returns what manages the language of a selection. Extras follow their environment.
+pub(super) fn route(config: &Config, selection: &Selection) -> Route {
+    // Something else needs it, and works with any version.
+    if selection.added_by.is_some() {
+        return Route::Distro;
     }
-    let Some(dev_envs) = &config.dev_envs else {
-        return false;
-    };
-    let manager = dev_envs
-        .envs
-        .iter()
-        .flatten()
-        .find(|(env, _)| format!("{env:?}").eq_ignore_ascii_case(name))
-        .and_then(|(_, env)| env.manager);
-    match manager {
-        Some(DevEnvManager::Distro) => false,
-        Some(DevEnvManager::Mise | DevEnvManager::Native) => true,
-        None => matches!(
-            dev_envs.version_manager,
-            Some(VersionManager::Mise | VersionManager::Native)
-        ),
+    selection
+        .key
+        .strip_prefix(DEV_ENVS)
+        .and_then(|rest| rest.split('.').next())
+        .map_or(Route::Distro, |name| route_of(config, name))
+}
+
+/// Returns what manages the environment `name`.
+fn route_of(config: &Config, name: &str) -> Route {
+    let own = dev_env(config, &format!("{DEV_ENVS}{name}")).and_then(|env| env.manager);
+    let options = config.dev_envs.as_ref();
+    match (own, options.and_then(|options| options.version_manager)) {
+        (Some(DevEnvManager::Mise), _) | (None, Some(VersionManager::Mise)) => Route::Mise,
+        // Without a choice, each language works the way its own guides say.
+        (Some(DevEnvManager::Native), _) | (None, Some(VersionManager::Native) | None) => {
+            Route::Native
+        }
+        (Some(DevEnvManager::Distro), _) | (None, Some(VersionManager::None)) => Route::Distro,
     }
 }
 
 fn is_available(key: &str, distro: DistroName) -> bool {
-    let target = Target {
+    let entry = Catalog::get().entry(key);
+    entry.is_some_and(|entry| {
+        matches!(
+            entry.availability(&any_target(distro)),
+            Availability::Available(_)
+        )
+    })
+}
+
+/// Returns a system with `distro` whose details don't matter yet.
+fn any_target(distro: DistroName) -> Target {
+    Target {
         distro,
         release: String::new(),
         nvidia_branch: String::new(),
@@ -380,10 +451,7 @@ fn is_available(key: &str, distro: DistroName) -> bool {
         x86_level: None,
         // Checked with the rest of the config.
         is_apple_silicon: false,
-    };
-    Catalog::get()
-        .entry(key)
-        .is_some_and(|entry| matches!(entry.availability(&target), Availability::Available(_)))
+    }
 }
 
 fn is_id_list(path: &str) -> bool {

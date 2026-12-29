@@ -1,0 +1,8 @@
+{
+  "apps": { "catalog": ["neovim", "vscode", "docker", "docker-compose", "git"] },
+  "dev_envs": {
+    "version_manager": "mise",
+    "language_servers": true,
+    "envs": { "node": { "version": "lts" }, "python": {}, "go": {}, "rust": {}, "cpp": {} }
+  }
+}

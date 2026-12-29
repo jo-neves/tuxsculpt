@@ -108,6 +108,31 @@ pub(in crate::exec) fn set_password(
     Ok(())
 }
 
+/// Returns a user's home folder.
+pub(super) fn home_folder(user: &str) -> String {
+    if user == "root" {
+        return "/root".to_owned();
+    }
+    format!("/home/{user}")
+}
+
+/// Creates the folder for a user's SSH keys, which only they can read.
+pub(super) fn create_ssh_folder(chroot: Chroot, user: &str) -> Result<(), Failure> {
+    let folder = format!("{}/.ssh", home_folder(user));
+    let args = [
+        "--directory",
+        "--owner",
+        user,
+        "--group",
+        user,
+        "--mode",
+        "0700",
+        "--",
+        &folder,
+    ];
+    chroot.run("install", args).map(|_| ())
+}
+
 /// Lets a user sign in with the SSH keys in the config.
 fn allow_keys(chroot: Chroot, account: &Account) -> Result<(), Failure> {
     let name = account.name.as_str();
@@ -119,20 +144,9 @@ fn allow_keys(chroot: Chroot, account: &Account) -> Result<(), Failure> {
     if keys.is_empty() {
         return Ok(());
     }
-    let folder = format!("/home/{name}/.ssh");
-    let args = [
-        "--directory",
-        "--owner",
-        name,
-        "--group",
-        name,
-        "--mode",
-        "0700",
-        "--",
-        &folder,
-    ];
-    chroot.run("install", args)?;
-    chroot.write_for_user(name, &format!("{folder}/authorized_keys"), "0600", keys)
+    create_ssh_folder(chroot, name)?;
+    let file = format!("{}/.ssh/authorized_keys", home_folder(name));
+    chroot.write_for_user(name, &file, "0600", keys)
 }
 
 /// Returns whether an interrupted install created the user already. Fails when the name belongs to
@@ -160,7 +174,7 @@ pub(in crate::exec) fn create_home_folders(
     user: &str,
     file: &str,
 ) -> Result<(), Failure> {
-    let home = format!("/home/{user}");
+    let home = home_folder(user);
     let home = Path::new(&home);
     let parents = Path::new(file)
         .ancestors()

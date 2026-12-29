@@ -25,9 +25,9 @@ pub use self::change::{Applied, Change, Recorded, change, installed_by_asahi, re
 pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };
-pub(crate) use change::{changed_options, is_fixed, options};
 #[cfg(target_os = "linux")]
-pub(crate) use change::{takes_snapshots, uses_timeshift};
+pub(crate) use change::{GIT_STEP, may_create_ssh_key, takes_snapshots, uses_timeshift};
+pub(crate) use change::{changed_options, is_fixed, options};
 
 /// What a plan is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

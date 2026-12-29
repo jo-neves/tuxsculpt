@@ -85,6 +85,9 @@ fn uses_network(plan: &Plan) -> bool {
             Action::AddRepo { .. }
                 | Action::InstallPackages { .. }
                 | Action::InstallRelease { .. }
+                | Action::InstallTool { .. }
+                | Action::InstallWithMise { .. }
+                | Action::RunInstaller { .. }
                 | Action::CloneRepository { .. }
                 | Action::ApplyDotfiles { .. }
         )

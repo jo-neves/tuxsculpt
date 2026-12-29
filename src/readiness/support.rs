@@ -18,9 +18,18 @@ use crate::{
 };
 
 /// The entries whose pinned release can be unpacked.
-const RELEASES: [&str; 2] = ["boot.loader.limine", "gaming.proton_ge"];
+const RELEASES: [&str; 8] = [
+    "apps.catalog.docker-desktop",
+    "apps.catalog.lazydocker",
+    "apps.catalog.lazygit",
+    "apps.catalog.yazi",
+    "apps.catalog.zellij",
+    "boot.loader.limine",
+    "desktop.file_managers.sigma-file-manager",
+    "gaming.proton_ge",
+];
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 77] = [
+const SUPPORTED: [&str; 79] = [
     "apple.broadcom_wifi",
     "apple.experimental",
     "apple.facetime_camera",
@@ -80,6 +89,8 @@ const SUPPORTED: [&str; 77] = [
     "users",
     "apps.catalog",
     "apps.custom",
+    "apps.git",
+    "dev_envs",
     "post_install",
     "printing",
     "privacy.amnesic",
@@ -649,12 +660,15 @@ fn is_supported(action: &Action, target: &Target) -> bool {
                         | (DistroName::Fedora, "rpmfusion")
                 )
         }
+        // Homebrew has a folder that every user shares, so it's for nobody in particular.
+        Action::RunInstaller { users, .. } => !users.is_empty(),
         // LunarVim needs its own installer.
         Action::CloneRepository { url, .. } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } => {
             matches!(
                 section.as_str(),
                 "apple"
+                    | "apps.git"
                     | "audio"
                     | "boot"
                     | "config_management"
@@ -692,6 +706,8 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::CopyFile { .. }
         | Action::RunScript { .. }
         | Action::ApplyDotfiles { .. }
+        | Action::InstallTool { .. }
+        | Action::InstallWithMise { .. }
         | Action::TakeSnapshot
         | Action::BackUpBoot
         | Action::RestoreSnapshot { .. }
@@ -699,10 +715,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::RemoveOldSettings
         | Action::WriteState
         | Action::Unmount => true,
-        Action::Raid { .. }
-        | Action::CreateVolumes { .. }
-        | Action::RunInstaller { .. }
-        | Action::BuildKernel { .. } => false,
+        Action::Raid { .. } | Action::CreateVolumes { .. } | Action::BuildKernel { .. } => false,
         Action::InstallRelease { url, .. } => is_known_release(url),
     }
 }
@@ -811,10 +824,6 @@ mod tests {
             (
                 json!({ "locale": { "keyboard_layouts": ["us\"\nexec"] } }),
                 "locale.keyboard_layouts",
-            ),
-            (
-                json!({ "apps": { "git": { "user": "ana" } } }),
-                "apps.git.user",
             ),
         ] {
             let found = paths(&changes);
@@ -933,9 +942,8 @@ mod tests {
     fn packages_from_elsewhere_are_refused() {
         for changes in [
             json!({ "apps": { "custom": { "snap": ["x"] } } }),
-            json!({ "apps": { "catalog": ["claude-code"] } }),
+            json!({ "apps": { "custom": { "homebrew": ["x"] } } }),
             json!({ "apps": { "catalog": ["lunarvim"] } }),
-            json!({ "desktop": { "file_managers": ["xplorer"] } }),
         ] {
             assert_ne!(paths(&changes), [""; 0], "{changes}");
         }

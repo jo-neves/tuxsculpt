@@ -4,6 +4,7 @@
 mod apple;
 pub(crate) use apple::is_set_by_asahi;
 mod base;
+mod dev_envs;
 mod graphics;
 mod partitions;
 mod privacy;
@@ -48,6 +49,7 @@ pub fn validate(config: &Config, hardware: Option<&Hardware>, today: Date) -> Ve
     checker.apple_silicon(config);
     checker.graphics();
     checker.catalog_choices();
+    checker.dev_envs();
     checker.packages();
     checker.theme();
     checker.users();

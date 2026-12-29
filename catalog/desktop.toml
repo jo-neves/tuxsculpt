@@ -182,10 +182,14 @@ install.fedora = ["Thunar"]
 ["desktop.file_managers.pcmanfm-qt"]
 install.any = ["pcmanfm-qt"]
 ["desktop.file_managers.xplorer"]
-warning = "Xplorer gets few updates."
-install.any = ["release:https://github.com/kimlimjustin/xplorer"]
+unsupported.any = "Xplorer only has test versions."
 ["desktop.file_managers.sigma-file-manager"]
-install.any = ["release:https://github.com/aleksey-hoffman/sigma-file-manager"]
+install.arch = ["aur:sigma-file-manager-bin"]
+install.debian = ["release:https://github.com/aleksey-hoffman/sigma-file-manager"]
+install.ubuntu = ["release:https://github.com/aleksey-hoffman/sigma-file-manager"]
+pinned.homepage = "https://github.com/aleksey-hoffman/sigma-file-manager"
+pinned.version = "2.3.0"
+pinned.files.any = { name = "Sigma-File-Manager-2.3.0-linux.deb", sha256 = "74e39362251479cf10ce0f220ad1192aa4d4e82f524a9231d61015f24f4742f4" }
 
 ["shell.profile.minimal"]
 pick_if = "You want a plain terminal, or run a server."
@@ -195,20 +199,20 @@ install.any = ["bash"]
 details = "Adds suggestions, highlighting, fuzzy search and modern versions of common tools."
 pick_if = "You want a helpful terminal that still works like Bash."
 install.any = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "starship", "fzf", "zoxide", "eza", "bat"]
-install.fedora = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "script:https://starship.rs/install.sh", "fzf", "zoxide", "eza", "bat"]
+install.fedora = ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "recipe:starship", "fzf", "zoxide", "eza", "bat"]
 unsupported."debian@12" = "Debian 12 doesn't package Starship, and its fzf is too old for this profile."
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf is too old for this profile."
 
 ["shell.profile.fish-friendly"]
 pick_if = "You're new to the terminal and don't need Bash syntax."
 install.any = ["fish", "starship", "fzf", "zoxide", "eza", "bat"]
-install.fedora = ["fish", "script:https://starship.rs/install.sh", "fzf", "zoxide", "eza", "bat"]
+install.fedora = ["fish", "recipe:starship", "fzf", "zoxide", "eza", "bat"]
 unsupported."debian@12" = "Debian 12 doesn't package Starship, and its fzf is too old for this profile."
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf is too old for this profile."
 
 ["shell.profile.nushell"]
 install.arch = ["nushell", "starship"]
-install.fedora = ["nushell", "script:https://starship.rs/install.sh"]
+install.fedora = ["nushell", "recipe:starship"]
 install.alpine = ["nushell", "starship"]
 
 ["shell.desktop_shell.quickshell"]

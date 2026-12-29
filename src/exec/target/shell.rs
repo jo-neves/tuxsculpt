@@ -4,12 +4,13 @@ use super::{
     chroot::Chroot,
     home::{self, Home},
     palette::Palette,
+    user_tools,
     users::shell_path,
 };
 use crate::{
     config::{
         desktop::{DesktopShell, ShellProfile},
-        security::LoginShell,
+        security::{Account, LoginShell},
         system::DistroName,
     },
     exec::Failure,
@@ -44,6 +45,7 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
             if account.login_shell.is_none() {
                 let path = shell_path(login_shell(profile), resolved.target.distro);
                 chroot.run("usermod", ["--shell", path, "--", user])?;
+                user_tools::update_shell(chroot, resolved, account)?;
             }
         }
     }
@@ -90,6 +92,14 @@ fn zsh_plugins(distro: DistroName) -> &'static str {
         DistroName::Arch | DistroName::Alpine => "/usr/share/zsh/plugins",
         _ => "/usr/share",
     }
+}
+
+/// Returns the shell that an account signs in with: its own choice, or else the profile's. `None` when
+/// the distro decides.
+pub(super) fn shell_of(resolved: &Resolved, account: &Account) -> Option<LoginShell> {
+    let profile = resolved.config.shell.as_ref();
+    let profile = profile.and_then(|shell| shell.profile);
+    account.login_shell.or_else(|| profile.map(login_shell))
 }
 
 /// Returns the shell that a profile is for.

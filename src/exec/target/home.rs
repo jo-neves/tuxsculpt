@@ -17,7 +17,7 @@ pub(super) struct Home<'a> {
 impl Home<'_> {
     /// Returns the home folder's path on the new system.
     pub(super) fn path(self) -> String {
-        format!("/home/{}", self.user)
+        users::home_folder(self.user)
     }
 
     /// Writes a file that belongs to the user. `path` starts in the home folder.
@@ -124,6 +124,17 @@ mod tests {
         runner.find("git status");
         // Alpine keeps some programs only there.
         runner.find("PATH=/usr/local/bin:/usr/bin:/bin ");
+    }
+
+    #[test]
+    fn the_home_folder_of_root_is_elsewhere() {
+        let runner = Recorder::default();
+        let home = Home {
+            chroot: Chroot { runner: &runner },
+            user: "root",
+        };
+        home.run("git", &["status"]).unwrap();
+        runner.find("--chdir=/root HOME=/root USER=root");
     }
 
     #[test]

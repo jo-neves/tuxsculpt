@@ -1,10 +1,14 @@
 # Programming environments: dev_envs.envs.<env>, and their extras: dev_envs.envs.<env>.<list>.<id>.
-# "install" lists the distro's own packages, used when no version manager is chosen.
+#
+# "mise" and "native" list what to install when mise or the language's own tool manages it. What they
+# leave out, or have an empty list for, uses the next one: mise, then native, then "install", which has
+# the distro's own packages. "recipe:" runs a recipe of assets/dev_envs/tools.sh as each user, and
+# "{version}" is the version in the config. An extra follows its environment.
 
 ["dev_envs.version_manager.mise"]
 details = "1 tool that installs and switches versions for most languages, without root."
 pick_if = "You use several languages, or need different versions for different projects."
-install.any = ["script:https://mise.run"]
+install.any = ["repo:mise/mise"]
 install.arch = ["mise"]
 install.alpine = ["mise"]
 
@@ -18,68 +22,152 @@ details = "The simplest choice, but you get the version your distro ships, which
 pick_if = "You build websites or run JavaScript tools."
 install.any = ["nodejs", "npm"]
 install.fedora = ["nodejs", "nodejs-npm"]
+mise.any = ["mise:node@{version}"]
+mise.debian = ["mise:node@{version}", "libatomic1"]
+mise.ubuntu = ["mise:node@{version}", "libatomic1"]
+mise.fedora = ["mise:node@{version}", "libatomic"]
+# Node.js doesn't publish builds for musl, and compiling it takes an hour.
+mise.alpine = []
 
 ["dev_envs.envs.node.package_managers.npm"]
 summary = "The package manager that comes with Node.js."
 
 ["dev_envs.envs.node.package_managers.pnpm"]
 summary = "Fast, and shares packages between projects to save space."
+install.any = ["npm:pnpm"]
+mise.any = ["mise:pnpm"]
 
 ["dev_envs.envs.node.package_managers.yarn"]
 summary = "An alternative to npm."
+install.any = ["npm:yarn"]
+mise.any = ["mise:yarn"]
+
+["dev_envs.envs.node.tools.typescript-language-server"]
+summary = "Code completion for JavaScript and TypeScript in your editor."
+language_server = true
+install.any = ["npm:typescript", "npm:typescript-language-server"]
 
 ["dev_envs.envs.bun"]
 pick_if = "You want a fast all-in-one JavaScript runtime, bundler and test runner."
 install.arch = ["bun"]
+mise.any = ["mise:bun@{version}"]
+mise.alpine = ["mise:bun@{version}", "libstdc++"]
+native.any = ["script:https://bun.sh/install"]
+native.alpine = ["script:https://bun.sh/install", "libstdc++"]
 
 ["dev_envs.envs.deno"]
 pick_if = "You want TypeScript without setup, and programs that ask before using files or the network."
 install.arch = ["deno"]
 install.alpine = ["deno"]
+mise.any = ["mise:deno@{version}"]
+# Deno doesn't publish builds for musl.
+mise.alpine = []
+native.any = ["script:https://deno.land/install.sh"]
+native.alpine = []
 
 ["dev_envs.envs.php"]
 pick_if = "You build websites with Laravel, Symfony or WordPress."
 install.any = ["php", "composer"]
+# The "php" package would also start a web server.
+install.debian = ["php-cli", "php-curl", "php-mbstring", "php-xml", "php-zip", "composer"]
+install.ubuntu = ["php-cli", "php-curl", "php-mbstring", "php-xml", "php-zip", "composer"]
+install.fedora = ["php-cli", "php-mbstring", "php-xml", "php-pecl-zip", "composer"]
 
 ["dev_envs.envs.php.frameworks.laravel"]
 summary = "A web framework with many built-in features."
+install.any = ["recipe:composer laravel/installer"]
 
 ["dev_envs.envs.php.frameworks.symfony"]
 summary = "A web framework made of reusable parts."
+install.any = ["script:https://get.symfony.com/cli/installer"]
+
+["dev_envs.envs.php.tools.intelephense"]
+summary = "Code completion for your editor."
+language_server = true
+requires = ["dev_envs.envs.node"]
+install.any = ["npm:intelephense"]
 
 ["dev_envs.envs.python"]
 pick_if = "You work with data, AI or scripts, or you're learning to program."
 install.any = ["python3"]
 install.arch = ["python"]
+mise.any = ["mise:python@{version}"]
+# It would be compiled there. uv has builds for musl.
+mise.alpine = []
+native.any = ["script:https://astral.sh/uv/install.sh", "recipe:uv-python {version}"]
 
 ["dev_envs.envs.python.tools.uv"]
 summary = "Installs Python versions and packages, fast."
+install.any = ["uv"]
+install.debian = ["script:https://astral.sh/uv/install.sh"]
+install.ubuntu = ["script:https://astral.sh/uv/install.sh"]
+mise.any = ["mise:uv"]
+native.any = ["script:https://astral.sh/uv/install.sh"]
 
 ["dev_envs.envs.python.tools.ruff"]
 summary = "Checks and formats Python code."
+install.any = ["ruff"]
+install.debian = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool ruff"]
+install.ubuntu = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool ruff"]
+mise.any = ["mise:ruff"]
+native.any = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool ruff"]
 
 ["dev_envs.envs.python.tools.poetry"]
 summary = "Manages a project's packages."
+install.any = ["python3-poetry"]
+install.arch = ["python-poetry"]
+install.alpine = ["poetry"]
+mise.any = ["mise:uv", "mise:pipx:poetry"]
+native.any = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool poetry"]
 
 ["dev_envs.envs.python.tools.jupyter"]
 summary = "Interactive notebooks."
+install.any = ["jupyterlab"]
+install."debian@12" = ["jupyter-notebook"]
+install."ubuntu@24.04" = ["jupyter-notebook"]
+unsupported."alpine@3.22" = "Alpine 3.22 doesn't package JupyterLab."
+mise.any = ["mise:uv", "mise:pipx:jupyterlab"]
+native.any = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool jupyterlab"]
 
+["dev_envs.envs.python.tools.basedpyright"]
+summary = "Code completion and type checks for your editor."
+language_server = true
+install.any = ["uv", "recipe:uv-tool basedpyright"]
+install.debian = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool basedpyright"]
+install.ubuntu = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool basedpyright"]
+mise.any = ["mise:uv", "mise:pipx:basedpyright"]
+native.any = ["script:https://astral.sh/uv/install.sh", "recipe:uv-tool basedpyright"]
+
+# mise would use rustup too.
 ["dev_envs.envs.rust"]
 pick_if = "You want fast programs that avoid memory bugs."
-install.any = ["rustup"]
-unsupported."debian@12" = "Debian 12 doesn't package rustup."
+install.any = ["rustup", "gcc", "recipe:rust {version}"]
+install.debian = ["rustup", "gcc", "libc6-dev", "recipe:rust {version}"]
+install.ubuntu = ["rustup", "gcc", "libc6-dev", "recipe:rust {version}"]
+# It doesn't package rustup, so its own installer is used.
+install."debian@12" = ["gcc", "libc6-dev", "recipe:rust {version}"]
+install.alpine = ["rustup", "gcc", "musl-dev", "recipe:rust {version}"]
 
 ["dev_envs.envs.rust.components.clippy"]
 summary = "Finds common mistakes."
+install.any = ["recipe:rust-component clippy"]
 
 ["dev_envs.envs.rust.components.rust-analyzer"]
 summary = "Code completion for your editor."
+language_server = true
+install.any = ["recipe:rust-component rust-analyzer"]
 
 ["dev_envs.envs.rust.components.rustfmt"]
 summary = "Formats Rust code."
+install.any = ["recipe:rust-component rustfmt"]
 
 ["dev_envs.envs.rust.tools.cargo-binstall"]
 summary = "Installs Rust programs without compiling them."
+install.any = [
+    "script:https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh",
+]
+install.arch = ["cargo-binstall"]
+mise.any = ["mise:cargo-binstall"]
 
 ["dev_envs.envs.go"]
 pick_if = "You build network services or command-line tools."
@@ -87,9 +175,15 @@ install.any = ["go"]
 install.debian = ["golang"]
 install.ubuntu = ["golang"]
 install.fedora = ["golang"]
+mise.any = ["mise:go@{version}"]
+native.any = ["recipe:go {version}"]
 
 ["dev_envs.envs.go.tools.gopls"]
 summary = "Code completion for your editor."
+language_server = true
+install.any = ["gopls"]
+mise.any = ["mise:go:golang.org/x/tools/gopls"]
+native.any = ["recipe:go-tool golang.org/x/tools/gopls@latest"]
 
 ["dev_envs.envs.java"]
 pick_if = "You build business software or Android apps."
@@ -98,46 +192,123 @@ install.debian = ["default-jdk"]
 install.ubuntu = ["default-jdk"]
 install.fedora = ["java-latest-openjdk-devel"]
 install.alpine = ["openjdk21"]
+mise.any = ["mise:java@{version}"]
+native.any = ["zip", "recipe:sdkman java {version}"]
+# SDKMAN! has no Java for musl.
+native.alpine = []
 
 ["dev_envs.envs.java.tools.maven"]
 summary = "Builds Java projects."
+install.any = ["maven"]
+mise.any = ["mise:maven"]
+native.any = ["recipe:sdkman maven"]
+native.alpine = []
 
 ["dev_envs.envs.java.tools.gradle"]
 summary = "Builds Java and Kotlin projects."
+install.any = ["gradle"]
+install.fedora = ["zip", "recipe:sdkman gradle"]
+mise.any = ["mise:gradle"]
+native.any = ["recipe:sdkman gradle"]
+native.alpine = []
+
+["dev_envs.envs.java.tools.jdtls"]
+summary = "Code completion for your editor."
+language_server = true
+install.any = ["python3", "recipe:jdtls"]
+install.arch = ["python", "recipe:jdtls"]
 
 ["dev_envs.envs.kotlin"]
 pick_if = "You build Android apps, or want a more concise language than Java."
 install.arch = ["kotlin"]
 install.debian = ["kotlin"]
 install.ubuntu = ["kotlin"]
+mise.any = ["mise:java", "mise:kotlin@{version}"]
+native.any = ["zip", "recipe:sdkman java", "recipe:sdkman kotlin {version}"]
+native.alpine = []
 
 ["dev_envs.envs.kotlin.tools.maven"]
 summary = "Builds Java projects."
+install.any = ["maven"]
+mise.any = ["mise:maven"]
+native.any = ["recipe:sdkman maven"]
+native.alpine = []
 
 ["dev_envs.envs.kotlin.tools.gradle"]
 summary = "Builds Java and Kotlin projects."
+install.any = ["gradle"]
+install.fedora = ["zip", "recipe:sdkman gradle"]
+mise.any = ["mise:gradle"]
+native.any = ["recipe:sdkman gradle"]
+native.alpine = []
+
+["dev_envs.envs.kotlin.tools.kotlin-lsp"]
+summary = "Code completion for your editor."
+language_server = true
+mise.any = ["mise:kotlin-lsp"]
+# It brings a Java that needs glibc.
+mise.alpine = []
+unsupported.alpine = "The language server for Kotlin doesn't run on Alpine."
+unsupported.any = "No distro packages Kotlin's language server."
 
 ["dev_envs.envs.scala"]
 pick_if = "You work with Spark, or want functional programming on the Java platform."
 install.debian = ["scala"]
 install.ubuntu = ["scala"]
+mise.any = ["mise:java", "mise:scala@{version}"]
+native.any = ["zip", "recipe:sdkman java", "recipe:scala {version}"]
+# Its launcher is made for glibc.
+native.alpine = ["openjdk21", "gcompat", "recipe:scala {version}"]
 
 ["dev_envs.envs.scala.tools.sbt"]
 summary = "Builds Scala projects."
+install.any = ["recipe:coursier sbt"]
+install.arch = ["sbt"]
+mise.any = ["mise:sbt"]
+native.any = ["recipe:coursier sbt"]
+
+["dev_envs.envs.scala.tools.metals"]
+summary = "Code completion for your editor."
+language_server = true
+install.any = ["recipe:coursier metals"]
 
 ["dev_envs.envs.clojure"]
 pick_if = "You want a Lisp on the Java platform."
 install.any = ["clojure"]
+mise.any = ["rlwrap", "mise:java", "mise:clojure@{version}"]
+native.any = ["rlwrap", "zip", "recipe:sdkman java", "recipe:clojure {version}"]
+native.alpine = ["rlwrap", "openjdk21", "recipe:clojure {version}"]
 
 ["dev_envs.envs.clojure.tools.leiningen"]
 summary = "Builds Clojure projects."
+install.any = ["leiningen"]
+install.fedora = ["recipe:leiningen"]
+mise.any = ["mise:leiningen"]
+native.any = ["recipe:leiningen"]
 
+["dev_envs.envs.clojure.tools.clojure-lsp"]
+summary = "Code completion for your editor."
+language_server = true
+install.any = ["recipe:clojure-lsp"]
+
+# mise would compile Erlang, which takes minutes.
 ["dev_envs.envs.elixir"]
 pick_if = "You build services that handle many connections at once."
 install.any = ["elixir"]
+# Phoenix and other packages need these parts of Erlang.
+install.arch = ["elixir", "erlang-headless"]
+install.debian = ["elixir", "erlang-dev", "erlang-xmerl", "erlang-dialyzer"]
+install.ubuntu = ["elixir", "erlang-dev", "erlang-xmerl", "erlang-dialyzer"]
 
 ["dev_envs.envs.elixir.frameworks.phoenix"]
 summary = "A web framework for live, interactive sites."
+install.any = ["recipe:phoenix"]
+
+["dev_envs.envs.elixir.tools.elixir-ls"]
+summary = "Code completion for your editor."
+language_server = true
+mise.any = ["mise:elixir-ls"]
+unsupported.any = "No distro packages Elixir's language server."
 
 ["dev_envs.envs.dotnet"]
 pick_if = "You write C# or F#."
@@ -146,16 +317,49 @@ install.ubuntu = ["dotnet-sdk-10.0"]
 install.fedora = ["dotnet-sdk-10.0"]
 install.alpine = ["dotnet10-sdk"]
 install."alpine@3.22" = ["dotnet9-sdk"]
+mise.arch = ["icu", "mise:dotnet@{version}"]
+mise.debian = ["libicu76", "mise:dotnet@{version}"]
+mise."debian@12" = ["libicu72", "mise:dotnet@{version}"]
+mise.ubuntu = ["libicu78", "mise:dotnet@{version}"]
+mise."ubuntu@24.04" = ["libicu74", "mise:dotnet@{version}"]
+mise.fedora = ["libicu", "mise:dotnet@{version}"]
+mise.alpine = ["icu-libs", "libstdc++", "mise:dotnet@{version}"]
+native.arch = ["icu", "recipe:dotnet {version}"]
+native.debian = ["libicu76", "recipe:dotnet {version}"]
+native."debian@12" = ["libicu72", "recipe:dotnet {version}"]
+native.ubuntu = ["libicu78", "recipe:dotnet {version}"]
+native."ubuntu@24.04" = ["libicu74", "recipe:dotnet {version}"]
+native.fedora = ["libicu", "recipe:dotnet {version}"]
+native.alpine = ["icu-libs", "libstdc++", "recipe:dotnet {version}"]
+
+["dev_envs.envs.dotnet.tools.csharp-ls"]
+summary = "Code completion for your editor."
+language_server = true
+# Newer ones need .NET 11, which isn't a long-term release.
+install.any = ["recipe:dotnet-tool csharp-ls --version 0.26.0"]
+unsupported."alpine@3.22" = "The language server for .NET needs .NET 10, which Alpine 3.22 doesn't package."
 
 ["dev_envs.envs.ocaml"]
 pick_if = "You want a functional language with strong types."
 install.any = ["ocaml", "opam"]
+native.any = ["opam", "gcc", "make", "patch", "bzip2", "recipe:ocaml {version}"]
+native.debian = ["opam", "gcc", "libc6-dev", "make", "patch", "bzip2", "recipe:ocaml {version}"]
+native.ubuntu = ["opam", "gcc", "libc6-dev", "make", "patch", "bzip2", "recipe:ocaml {version}"]
+native.alpine = ["opam", "build-base", "patch", "bzip2", "coreutils", "recipe:ocaml {version}"]
 
 ["dev_envs.envs.ocaml.tools.dune"]
 summary = "Builds OCaml projects."
+install.any = ["dune"]
+install.debian = ["ocaml-dune"]
+install.ubuntu = ["ocaml-dune"]
+install.fedora = ["ocaml-dune"]
+native.any = ["recipe:opam dune"]
 
 ["dev_envs.envs.ocaml.tools.ocaml-lsp"]
 summary = "Code completion for your editor."
+language_server = true
+native.any = ["recipe:ocaml-lsp"]
+unsupported.any = "No distro packages OCaml's language server."
 
 ["dev_envs.envs.zig"]
 pick_if = "You want low-level control with a simpler language than C++."
@@ -164,13 +368,27 @@ install.ubuntu = ["zig"]
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Zig."
 install.fedora = ["zig"]
 install.alpine = ["zig"]
+mise.any = ["mise:zig@{version}"]
+native.any = ["xz", "recipe:zig {version}"]
+native.debian = ["xz-utils", "recipe:zig {version}"]
+native.ubuntu = ["xz-utils", "recipe:zig {version}"]
 
 ["dev_envs.envs.zig.tools.zls"]
 summary = "Code completion for your editor."
+language_server = true
+install.any = ["recipe:zls"]
+install.debian = ["xz-utils", "recipe:zls"]
+install.ubuntu = ["xz-utils", "recipe:zls"]
+install.arch = ["zls"]
+install.alpine = ["zls"]
+# It has to fit the version of Zig, and mise would install the newest.
+native.any = ["xz", "recipe:zls"]
+native.debian = ["xz-utils", "recipe:zls"]
+native.ubuntu = ["xz-utils", "recipe:zls"]
 
 ["dev_envs.envs.cpp"]
 pick_if = "You write system software or games, or compile programs from source."
-install.any = ["gcc", "make"]
+install.any = ["gcc", "gcc-c++", "make"]
 install.debian = ["build-essential"]
 install.ubuntu = ["build-essential"]
 install.arch = ["base-devel"]
@@ -178,24 +396,41 @@ install.alpine = ["build-base"]
 
 ["dev_envs.envs.cpp.tools.gcc"]
 summary = "The GNU compiler."
+install.any = ["gcc"]
 
 ["dev_envs.envs.cpp.tools.clang"]
 summary = "The LLVM compiler, with clear error messages."
+install.any = ["clang"]
+
+["dev_envs.envs.cpp.tools.clangd"]
+summary = "Code completion for your editor."
+language_server = true
+install.arch = ["clang"]
+install.debian = ["clangd"]
+install.ubuntu = ["clangd"]
+install.fedora = ["clang-tools-extra"]
+install.alpine = ["clang-extra-tools"]
 
 ["dev_envs.envs.cpp.tools.cmake"]
 summary = "Sets up builds for many platforms."
+install.any = ["cmake"]
 
 ["dev_envs.envs.cpp.tools.meson"]
 summary = "A fast, simpler alternative to CMake."
+install.any = ["meson"]
 
 ["dev_envs.envs.cpp.tools.ninja"]
 summary = "Runs builds fast. Used by CMake and Meson."
+install.any = ["ninja-build"]
+install.arch = ["ninja"]
 
 ["dev_envs.envs.cpp.tools.gdb"]
 summary = "The GNU debugger."
+install.any = ["gdb"]
 
 ["dev_envs.envs.cpp.tools.lldb"]
 summary = "The LLVM debugger."
+install.any = ["lldb"]
 
 ["dev_envs.envs.lua"]
 pick_if = "You write Neovim plugins or game scripts."
@@ -206,26 +441,90 @@ install.alpine = ["lua5.4"]
 
 ["dev_envs.envs.lua.tools.luarocks"]
 summary = "Installs Lua packages."
+install.any = ["luarocks"]
+install.alpine = ["luarocks5.4"]
+
+["dev_envs.envs.lua.tools.lua-language-server"]
+summary = "Code completion for your editor."
+language_server = true
+install.arch = ["lua-language-server"]
+install.alpine = ["lua-language-server"]
+mise.any = ["mise:lua-language-server"]
+mise.alpine = []
 
 ["dev_envs.envs.ruby"]
 pick_if = "You build websites with Rails."
 install.any = ["ruby"]
+mise.any = ["mise:ruby@{version}"]
+# It would be compiled there.
+mise.alpine = []
 
 ["dev_envs.envs.ruby.tools.bundler"]
 summary = "Manages a project's packages."
+install.any = ["ruby-bundler"]
+install.fedora = ["rubygem-bundler"]
+mise.any = ["recipe:gem bundler"]
+mise.alpine = []
+
+["dev_envs.envs.ruby.tools.ruby-lsp"]
+summary = "Code completion for your editor."
+language_server = true
+install.arch = ["base-devel", "libyaml", "recipe:gem ruby-lsp"]
+install.debian = ["build-essential", "libyaml-dev", "ruby-dev", "recipe:gem ruby-lsp"]
+install.ubuntu = ["build-essential", "libyaml-dev", "ruby-dev", "recipe:gem ruby-lsp"]
+install.fedora = [
+    "gcc", "gcc-c++", "make", "redhat-rpm-config", "libyaml-devel", "libffi-devel", "ruby-devel",
+    "recipe:gem ruby-lsp",
+]
+install.alpine = ["build-base", "yaml-dev", "libffi-dev", "ruby-dev", "recipe:gem ruby-lsp"]
 
 ["dev_envs.envs.ruby.frameworks.rails"]
 summary = "A web framework with many built-in features."
+install.arch = ["base-devel", "libyaml", "recipe:gem rails"]
+install.debian = ["build-essential", "libyaml-dev", "ruby-dev", "recipe:gem rails"]
+install.ubuntu = ["build-essential", "libyaml-dev", "ruby-dev", "recipe:gem rails"]
+install.fedora = [
+    "gcc", "gcc-c++", "make", "redhat-rpm-config", "libyaml-devel", "libffi-devel", "ruby-devel",
+    "recipe:gem rails",
+]
+install.alpine = ["build-base", "yaml-dev", "libffi-dev", "ruby-dev", "recipe:gem rails"]
 
 ["dev_envs.envs.haskell"]
 pick_if = "You want to learn or use pure functional programming."
 install.any = ["ghc"]
+native.arch = ["gcc", "make", "gmp", "ncurses", "xz", "perl", "recipe:ghcup ghc {version}"]
+native.debian = [
+    "build-essential", "libgmp-dev", "libffi-dev", "libncurses-dev", "zlib1g-dev", "xz-utils",
+    "recipe:ghcup ghc {version}",
+]
+native.ubuntu = [
+    "build-essential", "libgmp-dev", "libffi-dev", "libncurses-dev", "zlib1g-dev", "xz-utils",
+    "recipe:ghcup ghc {version}",
+]
+native.fedora = [
+    "gcc", "gcc-c++", "make", "gmp-devel", "ncurses-devel", "ncurses-compat-libs", "zlib-devel",
+    "xz", "perl", "recipe:ghcup ghc {version}",
+]
+native.alpine = [
+    "build-base", "gmp-dev", "libffi-dev", "ncurses-dev", "xz", "perl",
+    "recipe:ghcup ghc {version}",
+]
 
 ["dev_envs.envs.haskell.tools.cabal"]
 summary = "Builds Haskell projects."
+install.any = ["cabal-install"]
+install.alpine = ["cabal"]
+native.any = ["recipe:ghcup cabal"]
 
 ["dev_envs.envs.haskell.tools.stack"]
 summary = "Builds Haskell projects with a fixed set of packages."
+install.any = ["stack"]
+install.debian = ["haskell-stack"]
+install.ubuntu = ["haskell-stack"]
+native.any = ["recipe:ghcup stack"]
 
 ["dev_envs.envs.haskell.tools.hls"]
 summary = "Code completion for your editor."
+language_server = true
+install.arch = ["haskell-language-server"]
+native.any = ["recipe:ghcup hls"]

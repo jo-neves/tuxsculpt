@@ -18,7 +18,7 @@ use self::{
     record::{Originals, Record, originals, unfinished},
 };
 use super::{
-    Failure, IN_CONFIG, Reason, Request, Stop, agreed_to,
+    Failure, GitSetup, IN_CONFIG, Reason, Request, Stop, agreed_to,
     cancel::Cancel,
     command::{Runner, System},
     journal::{self, Journal},
@@ -73,6 +73,9 @@ pub(crate) struct Changed {
     pub(crate) change: Option<u32>,
     /// Settings that nothing uses anymore, and that stayed because someone edited them.
     pub(crate) kept: Vec<String>,
+    /// The Git setup, when the change set it up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) git: Option<GitSetup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) log: Option<PathBuf>,
 }
@@ -564,6 +567,7 @@ impl Managed<'_> {
                 plan_id: plan.plan_id.clone(),
                 change: None,
                 kept: Vec::new(),
+                git: None,
                 log: None,
             });
         }
@@ -612,12 +616,13 @@ impl Managed<'_> {
         let _awake = Awake::start("Changing the system");
         let files = journal.files.clone();
         let tracked = Tracked::this_system(self.runner, &self.root, folder.join("files"), files);
-        let installer = Installer::new(
+        let mut installer = Installer::new(
             &tracked,
             &change.resolved,
             &change.complete,
             request.secrets,
         );
+        installer.set_may_create_ssh_key(record.may_create_ssh_key());
         let session = Session {
             work: Changer {
                 installer,
@@ -641,6 +646,7 @@ impl Managed<'_> {
             plan_id: plan.plan_id.clone(),
             change: Some(done.record.number),
             kept: done.record.kept,
+            git: done.installer.into_git_setup(),
             log: Some(log),
         })
     }

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use super::{Config, Extends, text::CatalogId};
 use crate::diagnostic::Diagnostic;
 
-const PRESETS: [(&str, &str); 16] = [
+const PRESETS: [(&str, &str); 17] = [
     (
         "alpine-server",
         include_str!("../../presets/alpine-server.json"),
@@ -30,6 +30,10 @@ const PRESETS: [(&str, &str); 16] = [
     (
         "debian-xfce",
         include_str!("../../presets/debian-xfce.json"),
+    ),
+    (
+        "dev-workstation",
+        include_str!("../../presets/dev-workstation.json"),
     ),
     (
         "endeavouros-like",

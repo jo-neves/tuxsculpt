@@ -19,7 +19,7 @@ use crate::{
 
 #[cfg(target_os = "linux")]
 use crate::exec::{
-    Changed, Differences, Outcome, Status,
+    Changed, Differences, GitSetup, Outcome, Status,
     rescue::{Repaired, Survey},
 };
 
@@ -179,14 +179,45 @@ pub(super) fn outcome(outcome: &Outcome) -> String {
                 .to_owned();
         }
     };
-    match &installed.image {
+    let done = match &installed.image {
         Some(path) => format!("Built the disk image {path}.\n"),
         None => {
             "Installed the system. Restart this computer to use it, and remove the installation \
                  medium.\n"
                 .to_owned()
         }
+    };
+    done + &installed.git.as_ref().map_or_default(git)
+}
+
+/// Says what's left to do for Git: only the user can add their key to their account.
+#[cfg(target_os = "linux")]
+fn git(git: &GitSetup) -> String {
+    let GitSetup {
+        user, public_key, ..
+    } = git;
+    let mut text = String::new();
+    if git.has_own_settings {
+        text = format!(
+            "{user} has their own Git settings, so the ones in \"apps.git\" weren't used.\n"
+        );
     }
+    if git.ssh_key_missing {
+        return text
+            + &format!(
+                "The SSH key of {user} is missing, and this change didn't make a new one.\nTo make one, sign in to the system as {user} and run:\n  ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519\nThen add ~/.ssh/id_ed25519.pub to your account on GitHub, GitLab or another host.\n"
+            );
+    }
+    let Some(key) = public_key else {
+        return text;
+    };
+    let how = if git.add_key_with.is_empty() {
+        "Add it to your account on GitHub, GitLab or another host.".to_owned()
+    } else {
+        let commands = git.add_key_with.join("\n  ");
+        format!("To add it to your account, sign in to the system as {user} and run:\n  {commands}")
+    };
+    text + &format!("The new SSH key of {user}:\n  {key}\n{how}\n")
 }
 
 #[cfg(target_os = "linux")]
@@ -207,7 +238,7 @@ fn after(changed: &Changed) -> String {
     let undo = changed
         .change
         .map_or_default(|number| format!("To go back, run \"sudo tuxsculpt undo {number}\".\n"));
-    undo + &kept_files(changed)
+    undo + &kept_files(changed) + &changed.git.as_ref().map_or_default(git)
 }
 
 #[cfg(target_os = "linux")]
@@ -403,6 +434,7 @@ fn runs_code(code: &[RunsCode]) -> String {
             CodeKind::AurPackage => "AUR package",
             CodeKind::InstallScript => "Install script",
             CodeKind::NpmPackage => "npm package",
+            CodeKind::Tool => "Programming tool",
             CodeKind::Download => "Download",
             CodeKind::Repository => "Git repository",
             CodeKind::CustomPackage => "Package not in the catalog",
@@ -640,6 +672,32 @@ mod tests {
         );
         let general = Diagnostic::general("x", "It's wrong.".to_owned());
         assert_eq!(problems(&[general]), "Error: It's wrong.\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_key_comes_with_how_to_add_it() {
+        let mut setup = GitSetup {
+            user: "me".to_owned(),
+            has_own_settings: false,
+            ssh_key_missing: false,
+            public_key: Some("ssh-ed25519 AAAA me@pc".to_owned()),
+            add_key_with: vec!["gh auth login".to_owned()],
+        };
+        assert_eq!(
+            git(&setup),
+            "The new SSH key of me:\n  ssh-ed25519 AAAA me@pc\nTo add it to your account, sign in to the system as me and run:\n  gh auth login\n"
+        );
+        setup.public_key = None;
+        assert_eq!(git(&setup), "");
+        setup.has_own_settings = true;
+        assert!(git(&setup).contains("weren't used"));
+        setup.ssh_key_missing = true;
+        let text = git(&setup);
+        assert!(
+            text.contains("weren't used") && text.contains("run:\n  ssh-keygen"),
+            "{text}"
+        );
     }
 
     #[cfg(target_os = "linux")]

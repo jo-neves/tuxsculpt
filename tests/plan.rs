@@ -525,7 +525,7 @@ fn lists_the_code_a_config_runs() {
             "third-party-repo cachyos as root",
             "aur-package visual-studio-code-bin as root",
             "aur-package foo as root",
-            "install-script https://claude.ai/install.sh as root",
+            "install-script https://claude.ai/install.sh as me",
             "custom-package htop as root",
         ]
     );
@@ -661,7 +661,118 @@ fn languages_come_from_the_distro_unless_a_version_manager_is_chosen() {
     let managed = packages(json!("mise"));
     assert!(!managed.contains(&"ruby".to_owned()), "{managed:?}");
     // No version manager covers PHP well.
-    assert!(managed.contains(&"php".to_owned()), "{managed:?}");
+    assert!(managed.contains(&"php-cli".to_owned()), "{managed:?}");
+}
+
+#[test]
+fn versions_reach_what_installs_the_language() {
+    let tools = |manager: &str, envs: Value| {
+        plan_for(
+            "debian",
+            &json!({ "dev_envs": { "version_manager": manager, "envs": envs } }),
+        )
+    };
+    let envs = json!({ "java": { "version": "21" }, "kotlin": {}, "go": { "version": "1.26", "tools": ["gopls"] } });
+    let mise = tools("mise", envs.clone());
+    // Kotlin needs any Java, so it uses the chosen one.
+    assert_eq!(
+        action(&mise, "packages.mise")["tools"],
+        json!([
+            "go@1.26",
+            "go:golang.org/x/tools/gopls",
+            "java@21",
+            "kotlin@latest"
+        ])
+    );
+    assert_eq!(action(&mise, "packages.mise")["users"], json!(["me"]));
+
+    let native = tools("native", envs);
+    let recipes: Vec<_> = native
+        .steps
+        .iter()
+        .filter(|step| step.id.starts_with("packages.tool."))
+        .map(|step| serde_json::to_value(&step.action).unwrap()["recipe"].clone())
+        .collect();
+    assert_eq!(
+        recipes,
+        [
+            "go 1.26",
+            "go-tool golang.org/x/tools/gopls@latest",
+            "sdkman java 21",
+            "sdkman java",
+            "sdkman kotlin"
+        ]
+    );
+}
+
+#[test]
+fn mise_is_installed_when_only_the_tools_of_a_language_need_it() {
+    let lua = json!({ "manager": "mise", "tools": ["lua-language-server"] });
+    let plan = plan_for("arch", &json!({ "dev_envs": { "envs": { "lua": lua } } }));
+    let tools = action(&plan, "packages.mise")["tools"].clone();
+    assert_eq!(tools, json!(["lua-language-server"]));
+    assert!(installed(&plan).contains(&"mise".to_owned()));
+}
+
+#[test]
+fn installers_that_would_ask_or_get_lost_have_recipes() {
+    let shell = plan_for("fedora", &json!({ "shell": { "profile": "nushell" } }));
+    assert_eq!(action(&shell, "desktop.tool.1")["recipe"], "starship");
+    let dotfiles = json!({ "repo": "https://example.com/d", "user": "me", "method": "chezmoi" });
+    let dotfiles = plan_for("debian", &json!({ "dotfiles": dotfiles }));
+    assert_eq!(action(&dotfiles, "desktop.tool.1")["recipe"], "chezmoi");
+    assert_order(&dotfiles, &["desktop.tool.1", "dotfiles.apply"]);
+}
+
+#[test]
+fn only_rust_has_a_toolchain() {
+    let envs = json!({ "go": { "toolchain": "1.26" }, "rust": { "toolchain": "nightly" } });
+    let changes = json!({ "dev_envs": { "version_manager": "native", "envs": envs } });
+    let plan = plan_for("arch", &changes);
+    assert_eq!(action(&plan, "packages.tool.1")["recipe"], "go");
+    assert_eq!(action(&plan, "packages.tool.2")["recipe"], "rust nightly");
+}
+
+#[test]
+fn language_servers_follow_the_environments() {
+    let plan = plan_for(
+        "arch",
+        &json!({ "dev_envs": { "version_manager": "mise", "language_servers": true, "envs": { "go": {}, "rust": {}, "cpp": {} } } }),
+    );
+    let tools = action(&plan, "packages.mise")["tools"].clone();
+    assert_eq!(tools, json!(["go@latest", "go:golang.org/x/tools/gopls"]));
+    assert!(installed(&plan).contains(&"clang".to_owned()));
+    let text = serde_json::to_string(&plan.steps).unwrap();
+    assert!(text.contains("rust-component rust-analyzer"), "{text}");
+}
+
+#[test]
+fn tools_in_home_folders_are_listed_for_each_user() {
+    let plan = plan_for(
+        "debian",
+        &json!({
+            "users": { "accounts": [{ "name": "ana", "admin": true }, { "name": "rui" }] },
+            "dev_envs": { "envs": { "python": { "tools": ["ruff"] } } },
+        }),
+    );
+    let code: Vec<_> = plan
+        .runs_code
+        .iter()
+        .map(|code| (code.source.as_str(), code.user.as_str(), code.path.as_str()))
+        .collect();
+    let python = "dev_envs.envs.python";
+    let ruff = "dev_envs.envs.python.tools[0]";
+    assert_eq!(
+        code,
+        [
+            ("https://astral.sh/uv/install.sh", "ana", python),
+            ("https://astral.sh/uv/install.sh", "rui", python),
+            ("uv-python", "ana", python),
+            ("uv-python", "rui", python),
+            ("uv-tool ruff", "ana", ruff),
+            ("uv-tool ruff", "rui", ruff),
+        ]
+    );
 }
 
 #[test]
@@ -950,7 +1061,10 @@ fn package_managers_are_set_up_before_their_packages() {
         "arch",
         &json!({ "apps": { "custom": { "homebrew": ["jq"] } } }),
     );
-    assert_order(&homebrew, &["packages.installer.1", "packages.homebrew"]);
+    assert_order(
+        &homebrew,
+        &["packages.installer.homebrew", "packages.homebrew"],
+    );
 
     let nix = json!({ "apps": { "custom": { "nix": ["hello"] } } });
     let mut with_install = nix.clone();
@@ -979,7 +1093,11 @@ fn package_managers_are_set_up_before_their_packages() {
             "dev_envs": { "version_manager": "mise", "envs": { "node": {} } },
         }),
     );
-    assert_order(&npm, &["configure.dev_envs", "packages.npm"]);
+    assert_order(&npm, &["packages.mise", "packages.tool.1"]);
+    assert_eq!(
+        action(&npm, "packages.tool.1")["recipe"],
+        "npm @openai/codex"
+    );
 }
 
 #[test]

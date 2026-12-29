@@ -6,7 +6,7 @@ use crate::{
     config::{
         desktop::{DesktopEnvironment, Theme},
         security::Account,
-        software::{AurHelper, GitSigning, PackageManagement, PackageManager},
+        software::{AurHelper, GitSigning, GitSshKey, PackageManagement, PackageManager},
         system::DistroName,
         text::UserName,
     },
@@ -122,7 +122,7 @@ impl Checker<'_> {
                     )
                     .fix("Choose something else."),
                 );
-            } else if !self.resolved.uses_version_manager(selection) {
+            } else {
                 self.availability(selection, entry);
             }
             if let Some(warning) = &entry.warning {
@@ -171,13 +171,12 @@ impl Checker<'_> {
             (Some("kernel"), Some(source)) if source != "official" => source,
             _ => selection.key.rsplit('.').next().unwrap_or_default(),
         };
-        match entry.availability(&self.resolved.target) {
+        match self.resolved.availability(selection, entry) {
             Availability::Unavailable(reason) => {
                 let distros: Vec<_> = entry.distros().iter().map(ToString::to_string).collect();
                 let message = reason
                     .unwrap_or_else(|| format!("\"{name}\" isn't available on {}.", self.distro));
-                // Version managers install languages on every distro.
-                let instead = if selection.key.starts_with("dev_envs.envs.") {
+                let instead = if entry.has_version_manager() {
                     "Set \"dev_envs.version_manager\" to \"mise\""
                 } else {
                     "Choose something else"
@@ -468,6 +467,13 @@ impl Checker<'_> {
                 "apps.git.gpg_key_id",
                 "Signing with GPG needs the ID of your key.",
                 "Set \"gpg_key_id\", or \"signing\" to \"ssh\".",
+            );
+            let has_key = matches!(git.ssh_key, Some(GitSshKey::Generate | GitSshKey::Existing));
+            self.require(
+                git.signing != Some(GitSigning::Ssh) || has_key,
+                "apps.git.ssh_key",
+                "Signing with SSH needs a key.",
+                "Set \"ssh_key\" to \"generate\" or \"existing\".",
             );
         }
         let input_method = self

@@ -44,6 +44,7 @@ pub(crate) use self::{
     change::{Changed, Differences, Status, forget},
     progress::Format,
     records::{from_disk, from_this_computer},
+    target::git::GitSetup,
 };
 use crate::{
     config::Config,
@@ -172,6 +173,9 @@ pub(crate) struct Installed {
     pub(crate) plan_id: String,
     /// The disk image, when that's what was built.
     pub(crate) image: Option<String>,
+    /// The Git setup, when the config has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) git: Option<GitSetup>,
     /// The log on the computer that ran the install.
     pub(crate) log: PathBuf,
 }
@@ -567,7 +571,7 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
         // An image is copied to other computers, so it doesn't get this one's details.
         installed_folder: (!resolved.is_image()).then(installed_folder),
     };
-    session.run(&plan).map_err(stop)?;
+    let git = session.run(&plan).map_err(stop)?.into_git_setup();
     let image = plan.steps.iter().find_map(|step| match &step.action {
         Action::FinishImage { path, .. } => Some(path.clone()),
         _ => None,
@@ -575,6 +579,7 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
     Ok(Installed {
         plan_id: plan.plan_id,
         image,
+        git,
         log: log.clone(),
     })
 }

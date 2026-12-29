@@ -8,12 +8,12 @@ expression: "screen(&mut app, 80, 24)"
 │○ Disk                │││cachyos-like  Arch with KDE Plasma and games, tuned ││
 │○ Encryption          │││debian-server  Debian server with SSH, a firewall an││
 │○ Dual-boot           │││debian-xfce  Debian with Xfce, and little else      ││
-│○ Kernel and init     │││endeavouros-like  Arch with KDE Plasma and a few ext││
-│○ Boot                │││fedora-kde  Fedora with KDE Plasma                  ││
-│○ Language            │││fedora-workstation  Fedora with GNOME               ││
-│○ Graphics            │││gaming  Steam and tools for games, to add to another││
-│○ Hardware            │││kubuntu-like  Ubuntu with KDE Plasma                ││
-│○ Network and sound   │││linuxmint-cinnamon-like  Ubuntu with Cinnamon in Lin││
+│○ Kernel and init     │││dev-workstation  Neovim, VS Code, Docker and languag││
+│○ Boot                │││endeavouros-like  Arch with KDE Plasma and a few ext││
+│○ Language            │││fedora-kde  Fedora with KDE Plasma                  ││
+│○ Graphics            │││fedora-workstation  Fedora with GNOME               ││
+│○ Hardware            │││gaming  Steam and tools for games, to add to another││
+│○ Network and sound   │││kubuntu-like  Ubuntu with KDE Plasma                ││
 │○ Desktop             │╰╰────────────────────────────────────────────────────╯╯
 │○ Shell               │╭Help──────────────────────────────────────────────────╮
 │○ Fonts and themes    ││A preset, file or web address to start from. This     │

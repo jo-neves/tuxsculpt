@@ -20,6 +20,7 @@ use crate::{
         Config,
         hardware::{Network, NetworkManager},
         security::{Account, AmnesicHome, SESSION_USER},
+        software::GitSshKey,
         storage::DualBoot,
         system::SnapshotTool,
     },
@@ -84,6 +85,17 @@ const READS: [(&str, &[&str]); 12] = [
         ],
     ),
     ("users.", &["users.privilege_tool"]),
+];
+
+/// Recipes that replace the version from before, instead of keeping both.
+const REPLACED: [&str; 5] = ["clojure", "go", "ocaml", "scala", "zig"];
+/// The step that sets up Git.
+pub(crate) const GIT_STEP: &str = "configure.apps.git";
+/// What decides whether a change creates an SSH key, which is when it needs the passphrase.
+const NEW_SSH_KEY: [&str; 3] = [
+    "apps.git.ssh_key",
+    "apps.git.ssh_key_passphrase",
+    "apps.git.user",
 ];
 
 /// The step that writes the files of Ansible and Nix.
@@ -665,7 +677,10 @@ fn needed(
             part_of(step, "service", names, new, action)
         }
         Action::CreateUser { name, .. } => user_step(from, resolved, changed, step, name),
-        Action::CloneRepository { url, users } => repository_step(from, step, url, users),
+        Action::CloneRepository { users, .. }
+        | Action::InstallTool { users, .. }
+        | Action::InstallWithMise { users, .. }
+        | Action::RunInstaller { users, .. } => for_new_users(from, step, users),
         Action::Configure { .. } | Action::InstallBootloader { .. } => {
             let reads = READS.iter().find(|(id, _)| step.id.starts_with(id));
             let reads = reads.map_or(&[][..], |(_, reads)| *reads);
@@ -703,11 +718,10 @@ fn part_of(
     })
 }
 
-/// Returns the step that copies a repository, for only the users who don't have it yet. The others may
-/// have changed theirs.
-fn repository_step(from: &Applied, step: &Step, url: &str, users: &[String]) -> Option<Step> {
-    let is_same =
-        |old: &Step| matches!(&old.action, Action::CloneRepository { url: old, .. } if old == url);
+/// Returns the step that does something for each user, only for the ones who don't have it yet.
+fn for_new_users(from: &Applied, step: &Step, users: &[String]) -> Option<Step> {
+    let everyone = for_users(&step.action, Vec::new());
+    let is_same = |old: &Step| for_users(&old.action, Vec::new()) == everyone;
     if !from.steps.iter().any(is_same) {
         return Some(step.clone());
     }
@@ -718,12 +732,22 @@ fn repository_step(from: &Applied, step: &Step, url: &str, users: &[String]) -> 
     }
     Some(Step {
         description: format!("{} for {}", step.description, users.join(", ")),
-        action: Action::CloneRepository {
-            url: url.to_owned(),
-            users,
-        },
+        action: for_users(&step.action, users)?,
         ..step.clone()
     })
+}
+
+/// Returns an action that does something for each user, for `users` instead. `None` for others.
+fn for_users(action: &Action, users: Vec<String>) -> Option<Action> {
+    let mut action = action.clone();
+    match &mut action {
+        Action::CloneRepository { users: old, .. }
+        | Action::InstallTool { users: old, .. }
+        | Action::InstallWithMise { users: old, .. }
+        | Action::RunInstaller { users: old, .. } => *old = users,
+        _ => return None,
+    }
+    Some(action)
 }
 
 /// Returns the step for a user who's new or whose settings changed. It only sets the password when
@@ -1010,8 +1034,13 @@ fn handed_over(from: &Applied, config: &Config, work: &Work) -> Vec<Diagnostic> 
     }
     let writes_home = work.has_step(|step| {
         matches!(step.action, Action::ApplyDotfiles { .. })
-            || ["configure.desktop", "configure.shell", "configure.themes"]
-                .contains(&step.id.as_str())
+            || [
+                GIT_STEP,
+                "configure.desktop",
+                "configure.shell",
+                "configure.themes",
+            ]
+            .contains(&step.id.as_str())
     });
     if writes_home && has_home_manager(&from.config) && has_home_manager(config) {
         let message = "This change writes settings in home folders, where Home Manager may manage the same files.";
@@ -1032,7 +1061,8 @@ fn has_session_user(config: &Config) -> bool {
 
 /// Warns when the change writes or removes files in home folders whose changes are only in memory.
 fn forgotten(from: &Applied, config: &Config, work: &Work, all: &[Step]) -> Option<Diagnostic> {
-    const SECTIONS: [&str; 4] = [
+    const SECTIONS: [&str; 5] = [
+        GIT_STEP,
         "configure.config_management",
         "configure.desktop",
         "configure.shell",
@@ -1057,6 +1087,9 @@ fn forgotten(from: &Applied, config: &Config, work: &Work, all: &[Step]) -> Opti
             Action::ApplyDotfiles { .. }
                 | Action::CloneRepository { .. }
                 | Action::CreateUser { .. }
+                | Action::InstallTool { .. }
+                | Action::InstallWithMise { .. }
+                | Action::RunInstaller { .. }
         ) || writes_settings(step)
     });
     // What these wrote is removed, and the next restart brings it back.
@@ -1132,6 +1165,16 @@ fn kept(from: &Applied, config: &Config, all: &[Step]) -> Vec<Diagnostic> {
         let problem = Diagnostic::warning("nix_kept", path, message.to_owned());
         found.push(problem.fix("To free the space, delete the folder."));
     }
+    found.extend(tools_kept(&from.steps, all));
+    if let Some(user) = new_key_user(&from.config)
+        .filter(|user| new_key_user(config) != Some(user) && find(user).is_some())
+    {
+        let message = format!("The SSH key of {user} stays.");
+        let problem = Diagnostic::warning("ssh_key_kept", "apps.git.ssh_key", message);
+        found.push(problem.fix(format!(
+            "If nothing uses it anymore, delete /home/{user}/.ssh/id_ed25519 and its .pub file."
+        )));
+    }
     let (on, off) = (services(all, true), services(all, false));
     for service in services(&from.steps, false) {
         if on.contains(&service) || off.contains(&service) {
@@ -1142,6 +1185,48 @@ fn kept(from: &Applied, config: &Config, all: &[Step]) -> Vec<Diagnostic> {
         found.push(problem.fix("To turn it on, add it to \"services.enable\"."));
     }
     found
+}
+
+/// Points out the tools in home folders that nothing asks for anymore. Only their own programs can
+/// remove them. mise removes its own, unless it's removed too.
+fn tools_kept(from: &[Step], all: &[Step]) -> Option<Diagnostic> {
+    let uses_mise = |step: &Step| matches!(step.action, Action::InstallWithMise { .. });
+    let tools = |steps: &[Step]| -> BTreeSet<String> {
+        let tools = steps.iter().filter_map(|step| match &step.action {
+            Action::InstallTool { recipe, .. } => Some(recipe.clone()),
+            Action::RunInstaller { url, .. } => Some(url.clone()),
+            _ => None,
+        });
+        tools.collect()
+    };
+    let wanted = tools(all);
+    let kind = |recipe: &str| recipe.split(' ').next().unwrap_or_default().to_owned();
+    let is_replaced = |recipe: &str| {
+        let own = kind(recipe);
+        REPLACED.contains(&own.as_str()) && wanted.iter().any(|other| kind(other) == own)
+    };
+    let had = tools(from);
+    let kept = had.difference(&wanted);
+    let mut kept: Vec<_> = kept.filter(|tool| !is_replaced(tool)).cloned().collect();
+    if from.iter().any(uses_mise) && !all.iter().any(uses_mise) {
+        kept.push("~/.local/share/mise".to_owned());
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let message = format!(
+        "These tools stay in the users' home folders: {}.",
+        kept.join(", ")
+    );
+    let problem = Diagnostic::warning("tools_kept", "dev_envs.envs", message);
+    Some(problem.fix("Nothing to change if they aren't in the way. Each user can remove them."))
+}
+
+/// Returns the user that a config creates an SSH key for.
+fn new_key_user(config: &Config) -> Option<&str> {
+    let git = config.apps.as_ref()?.git.as_ref()?;
+    let user = git.user.as_ref()?;
+    (git.ssh_key == Some(GitSshKey::Generate)).then_some(user.as_str())
 }
 
 /// Returns the code that this change runs, without what already ran.
@@ -1172,7 +1257,7 @@ fn needs(
     let mut needs = review::needs(resolved, false, code);
     needs.retain(|need| {
         let path = need.path.as_deref().unwrap_or_default();
-        need.kind != NeedKind::Secret || uses_secret(resolved, steps, path)
+        need.kind != NeedKind::Secret || uses_secret(resolved, steps, changed, path)
     });
     if let Some(path) = changed.iter().find(|path| is_below(path, &RISKY_TO_CHANGE)) {
         let reason = format!("It changes \"{path}\". The system may not start if that goes wrong.");
@@ -1182,8 +1267,27 @@ fn needs(
     needs
 }
 
+/// Returns whether a change from one config to the other may create an SSH key. Otherwise, the key was
+/// made earlier, and the plan didn't ask for a passphrase.
+#[cfg(target_os = "linux")]
+pub(crate) fn may_create_ssh_key(from: &Config, to: &Config) -> bool {
+    asks_for_ssh_key(&differences(&leaves(from), &leaves(to)))
+}
+
+fn asks_for_ssh_key(changed: &BTreeSet<String>) -> bool {
+    changed.iter().any(|path| is_below(path, &NEW_SSH_KEY))
+}
+
 /// Returns whether one of the steps reads the secret that the config names at `path`.
-fn uses_secret(resolved: &Resolved, steps: &[Step], path: &str) -> bool {
+fn uses_secret(
+    resolved: &Resolved,
+    steps: &[Step],
+    changed: &BTreeSet<String>,
+    path: &str,
+) -> bool {
+    if is_below(path, &["apps.git"]) {
+        return asks_for_ssh_key(changed);
+    }
     steps.iter().any(|step| match &step.action {
         Action::CreateUser { name, password, .. } => {
             let position = accounts(&resolved.config).position(|user| user.name.as_str() == name);

@@ -18,6 +18,9 @@ const HOMEBREW_INSTALLER: &str =
     "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
 /// `makepkg` expects these to be installed.
 const AUR_BUILD_TOOLS: [&str; 2] = ["base-devel", "git"];
+/// What install scripts and recipes for users expect to be there. The same names on every distro.
+const USER_TOOLS: [&str; 6] = ["bash", "ca-certificates", "curl", "git", "tar", "unzip"];
+const RUST: &str = "dev_envs.envs.rust";
 /// Brings a kernel of its own.
 const SURFACE_KERNEL: &str = "hardware.surface";
 /// What each phase installs, by the start of the entry's path. Anything else is an app.
@@ -54,8 +57,16 @@ pub(super) struct Group {
     pub(super) packages: BTreeMap<Manager, Vec<String>>,
     /// Packages by repo ID.
     pub(super) repos: BTreeMap<String, Vec<String>>,
-    /// Addresses of install scripts.
+    /// Address of the installer of Homebrew, when the config needs it.
+    pub(super) homebrew: Option<String>,
+    /// Addresses of install scripts, for each user.
     pub(super) installers: Vec<String>,
+    /// Tools that mise installs for each user, with their versions.
+    pub(super) mise: Vec<String>,
+    /// Recipes to run for each user, in this order.
+    pub(super) recipes: Vec<String>,
+    /// Packages from npm, for each user.
+    pub(super) npm: Vec<String>,
     /// Releases to download.
     pub(super) releases: Vec<Release>,
     /// Git repositories to clone.
@@ -79,7 +90,9 @@ impl Group {
             Source::Aur(name) => (self.manager(Manager::Aur), name),
             Source::Flatpak(name) => (self.manager(Manager::Flatpak), name),
             Source::Snap(name) => (self.manager(Manager::Snap), name),
-            Source::Npm(name) => (self.manager(Manager::Npm), name),
+            Source::Npm(name) => (&mut self.npm, name),
+            Source::Mise(tool) => (&mut self.mise, tool),
+            Source::Recipe(recipe) => (&mut self.recipes, recipe),
             Source::Repo { repo, package } => (self.repos.entry(repo).or_default(), package),
             Source::Script(url) => (&mut self.installers, url),
             Source::Release(url) => return self.add_release(url, None),
@@ -108,9 +121,6 @@ impl Group {
 pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
     let mut groups: BTreeMap<Phase, Group> = BTreeMap::new();
     for selection in &resolved.selections {
-        if resolved.uses_version_manager(selection) {
-            continue;
-        }
         let group = groups.entry(phase_of(&selection.key)).or_default();
         for source in sources(resolved, selection) {
             match source {
@@ -123,6 +133,15 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
         }
     }
     let apps = groups.entry(Phase::Packages).or_default();
+    keep_chosen_versions(&mut apps.mise);
+    let has_none = [&apps.installers, &apps.mise, &apps.recipes, &apps.npm]
+        .iter()
+        .all(|list| list.is_empty());
+    if !has_none {
+        for tool in USER_TOOLS {
+            apps.add(Source::Package(tool.to_owned()));
+        }
+    }
     add_managers(apps, resolved);
     add_custom(apps, &resolved.config);
     for group in groups.values_mut() {
@@ -135,14 +154,46 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
     groups
 }
 
+/// Leaves out the tools that are also in the list with a version. Several languages need any Java, but
+/// the config can ask for a certain one.
+fn keep_chosen_versions(tools: &mut Vec<String>) {
+    let chosen: Vec<_> = tools
+        .iter()
+        .filter_map(|tool| tool.rsplit_once('@'))
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    tools.retain(|tool| tool.contains('@') || !chosen.contains(tool));
+}
+
+/// Fills in the version that the config asks for. Without one, a recipe installs the newest.
+fn with_version(resolved: &Resolved, selection: &Selection, source: Source) -> Source {
+    let env = resolved.dev_env(&selection.key);
+    let version = env.and_then(|env| {
+        // Only Rust has toolchains. Validation says that the others don't use it.
+        let toolchain = env.toolchain.as_ref().filter(|_| selection.key == RUST);
+        env.version.as_ref().or(toolchain)
+    });
+    match source {
+        Source::Mise(tool) => {
+            let version = version.map_or("latest", String::as_str);
+            Source::Mise(tool.replace(Source::VERSION, version))
+        }
+        Source::Recipe(recipe) => {
+            let recipe = recipe.replace(Source::VERSION, version.map_or("", String::as_str));
+            Source::Recipe(recipe.trim_end().to_owned())
+        }
+        source => source,
+    }
+}
+
 /// Returns where a selection is installed from, with the extras that other options ask for.
-fn sources(resolved: &Resolved, selection: &Selection) -> Vec<Source> {
+pub(super) fn sources(resolved: &Resolved, selection: &Selection) -> Vec<Source> {
     let Some(entry) = Catalog::get().entry(&selection.key) else {
         return Vec::new();
     };
     let mut sources = match (
         prebuilt(resolved, entry),
-        entry.availability(&resolved.target),
+        resolved.availability(selection, entry),
     ) {
         (Some(sources), _) | (None, Availability::Available(sources)) => sources,
         // Validation rejects these before planning.
@@ -151,7 +202,10 @@ fn sources(resolved: &Resolved, selection: &Selection) -> Vec<Source> {
     for extra in extras(resolved) {
         sources.extend(entry.extra(extra, &resolved.target));
     }
+    let sources = sources.into_iter();
     sources
+        .map(|source| with_version(resolved, selection, source))
+        .collect()
 }
 
 /// Returns the extras that the config asks for.
@@ -267,7 +321,7 @@ fn add_managers(group: &mut Group, resolved: &Resolved) {
     let needs_homebrew = options.is_some_and(|options| options.homebrew == Some(true))
         || custom(PackageManager::Homebrew);
     if needs_homebrew {
-        group.add(Source::Script(HOMEBREW_INSTALLER.to_owned()));
+        group.homebrew = Some(HOMEBREW_INSTALLER.to_owned());
     }
     match options.and_then(|options| options.aur_helper) {
         Some(AurHelper::Paru) => group.add(Source::Aur("paru".to_owned())),

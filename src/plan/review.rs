@@ -12,7 +12,7 @@ use super::{
     packages::{self, Group},
 };
 use crate::{
-    catalog::{Catalog, RepoOwner},
+    catalog::{Catalog, RepoOwner, Source},
     config::{
         Config,
         desktop::DotfilesMethod,
@@ -109,6 +109,8 @@ pub enum CodeKind {
     InstallScript,
     /// A package from npm.
     NpmPackage,
+    /// A programming tool that mise or the language's own tool downloads.
+    Tool,
     /// A release from a project's site.
     Download,
     /// A Git repository with settings that contain code.
@@ -344,19 +346,19 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         for package in by_manager(Manager::Aur) {
             add(CodeKind::AurPackage, package, ROOT, path);
         }
-        for package in by_manager(Manager::Npm) {
-            add(CodeKind::NpmPackage, package, ROOT, path);
+        if let Some(url) = &group.homebrew {
+            add(CodeKind::InstallScript, url, ROOT, path);
         }
-        for (kind, urls) in [
-            (CodeKind::InstallScript, &group.installers),
-            (CodeKind::Repository, &group.repositories),
-        ] {
-            for url in urls {
-                add(kind, url, ROOT, path);
-            }
+        for url in &group.repositories {
+            add(CodeKind::Repository, url, ROOT, path);
         }
         for release in &group.releases {
             add(CodeKind::Download, &release.url, ROOT, path);
+        }
+    }
+    for (kind, source, field) in for_users(resolved) {
+        for account in accounts(config) {
+            add(kind, &source, account.name.as_str(), &field);
         }
     }
     for account in home_manager_users(config) {
@@ -387,10 +389,34 @@ fn home_manager_users(config: &Config) -> &[Account] {
     if nix.is_none_or(|nix| nix.home_manager != Some(true)) {
         return &[];
     }
+    accounts(config)
+}
+
+fn accounts(config: &Config) -> &[Account] {
     let users = config.users.as_ref();
     users
         .and_then(|users| users.accounts.as_deref())
         .unwrap_or_default()
+}
+
+/// Returns what's installed with the permissions of each user, and the option that asks for it.
+fn for_users(resolved: &Resolved) -> Vec<(CodeKind, String, String)> {
+    let mut found: Vec<(CodeKind, String, String)> = Vec::new();
+    for selection in &resolved.selections {
+        for source in packages::sources(resolved, selection) {
+            let (kind, name) = match source {
+                Source::Script(url) => (CodeKind::InstallScript, url),
+                Source::Npm(package) => (CodeKind::NpmPackage, package),
+                Source::Mise(tool) => (CodeKind::Tool, format!("mise {tool}")),
+                Source::Recipe(recipe) => (CodeKind::Tool, recipe),
+                _ => continue,
+            };
+            if !found.iter().any(|(_, other, _)| *other == name) {
+                found.push((kind, name, selection.field.clone()));
+            }
+        }
+    }
+    found
 }
 
 /// Returns the repos the distro doesn't run: the ones that packages come from, and the ones the config

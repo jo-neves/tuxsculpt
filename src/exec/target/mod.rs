@@ -8,6 +8,7 @@ pub(super) mod chroot;
 mod desktop;
 mod dotfiles;
 pub(super) mod fedora;
+pub(crate) mod git;
 pub(super) mod graphics;
 mod handover;
 mod home;
@@ -25,6 +26,7 @@ pub(super) mod storage;
 pub(super) mod system;
 pub(super) mod theme;
 mod ufw;
+mod user_tools;
 pub(super) mod users;
 
 use std::{
@@ -34,7 +36,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use self::{boot::Startup, chroot::Chroot, dotfiles::Dotfiles, storage::Storage};
+use self::{boot::Startup, chroot::Chroot, dotfiles::Dotfiles, git::GitSetup, storage::Storage};
 use super::{
     Failure, TARGET,
     command::Runner,
@@ -48,6 +50,7 @@ use crate::{
     config::{
         hardware::Network,
         security::{Account, PrivilegeTool},
+        software::Git,
         storage::{Filesystem, SwapKind},
         system::{DistroName, Locale, SnapshotTool},
     },
@@ -68,6 +71,9 @@ pub(in crate::exec) struct Installer<'a> {
     secrets: &'a Secrets,
     chroot: Chroot<'a>,
     storage: Storage<'a>,
+    /// Whether the step for Git creates the SSH key if there is none.
+    may_create_ssh_key: bool,
+    git_setup: Option<GitSetup>,
 }
 
 impl<'a> Installer<'a> {
@@ -87,7 +93,14 @@ impl<'a> Installer<'a> {
             secrets,
             chroot: Chroot { runner },
             storage: Storage::new(runner, resolved, plan, passphrase),
+            may_create_ssh_key: true,
+            git_setup: None,
         }
+    }
+
+    /// Decides whether a missing SSH key is created. A change that isn't about the key leaves it.
+    pub(in crate::exec) fn set_may_create_ssh_key(&mut self, may_create: bool) {
+        self.may_create_ssh_key = may_create;
     }
 
     /// Uses the disk that the running system started from.
@@ -207,6 +220,9 @@ impl<'a> Installer<'a> {
                     Some(SnapshotTool::None) | None => Ok(()),
                 }
             }
+            "apps.git" => self.git().map_or(Ok(()), |git| {
+                git::configure(chroot, git, self.secrets, self.may_create_ssh_key)
+            }),
             "config_management" => handover::configure(chroot, self.resolved, self.plan),
             "fonts" => {
                 let fonts = config.fonts.as_ref();
@@ -332,6 +348,22 @@ impl<'a> Installer<'a> {
             .filter(|_| self.resolved.uses_kernel_install())
     }
 
+    fn git(&self) -> Option<&'a Git> {
+        self.resolved.config.apps.as_ref()?.git.as_ref()
+    }
+
+    /// Finds out what to tell the user about their Git setup, while the system is still mounted.
+    pub(in crate::exec) fn look_at_git(&mut self) -> Result<(), Failure> {
+        let git = self.git();
+        self.git_setup = git.map_or(Ok(None), |git| git::summary(self.chroot, git))?;
+        Ok(())
+    }
+
+    /// Returns what [`Self::look_at_git`] found.
+    pub(in crate::exec) fn into_git_setup(self) -> Option<GitSetup> {
+        self.git_setup
+    }
+
     /// Returns the config's user with this name.
     fn account(&self, name: &str) -> Option<&Account> {
         let users = self.resolved.config.users.as_ref()?;
@@ -351,6 +383,7 @@ impl<'a> Installer<'a> {
         };
         let distro = self.resolved.target.distro;
         users::create(self.chroot, account, tool, distro)?;
+        user_tools::update_shell(self.chroot, self.resolved, account)?;
         if source == PasswordSource::Unchanged {
             return Ok(());
         }
@@ -391,10 +424,34 @@ impl<'a> Installer<'a> {
     }
 }
 
+impl Installer<'_> {
+    fn install_packages(&self, manager: Manager, packages: &[String]) -> Result<(), Failure> {
+        let chroot = self.chroot;
+        match manager {
+            Manager::Aur => {
+                let options = self.resolved.config.package_management.as_ref();
+                let helper = options.and_then(|options| options.aur_helper);
+                return packages::install_from_aur(chroot, packages, helper);
+            }
+            Manager::Flatpak => return packages::install_flatpaks(chroot, packages),
+            // The other managers are refused before the first step.
+            _ => {}
+        }
+        match self.resolved.target.distro {
+            distro if distro.uses_apt() => {
+                apt::install_packages(chroot, packages)?;
+                repos::leave_to_packages(chroot, self.resolved)
+            }
+            DistroName::Fedora => fedora::install_packages(chroot, packages),
+            DistroName::Alpine => alpine::install_packages(chroot, packages),
+            _ => system::install_packages(chroot, packages),
+        }
+    }
+}
+
 impl Work for Installer<'_> {
     fn perform(&mut self, step: &Step) -> Result<(), Failure> {
         let chroot = self.chroot;
-        let config = &self.resolved.config;
         match &step.action {
             // Done before the first step, when nothing can be left half finished.
             Action::Check => Ok(()),
@@ -408,29 +465,23 @@ impl Work for Installer<'_> {
             Action::Unmount => self.storage.release(),
             Action::Bootstrap { .. } => self.bootstrap(),
             Action::AddRepo { repo, .. } => self.add_repo(repo),
-            Action::InstallPackages { manager, packages } => match manager {
-                Manager::Aur => {
-                    let options = config.package_management.as_ref();
-                    let helper = options.and_then(|options| options.aur_helper);
-                    packages::install_from_aur(chroot, packages, helper)
-                }
-                Manager::Flatpak => packages::install_flatpaks(chroot, packages),
-                // The other managers are refused before the first step.
-                _ if self.resolved.target.distro.uses_apt() => {
-                    apt::install_packages(chroot, packages)?;
-                    repos::leave_to_packages(chroot, self.resolved)
-                }
-                _ if self.resolved.target.distro == DistroName::Fedora => {
-                    fedora::install_packages(chroot, packages)
-                }
-                _ if self.resolved.target.distro == DistroName::Alpine => {
-                    alpine::install_packages(chroot, packages)
-                }
-                _ => system::install_packages(chroot, packages),
-            },
+            Action::InstallPackages { manager, packages } => {
+                self.install_packages(*manager, packages)
+            }
             Action::Configure { section, .. } => self.configure(section),
             // Unknown ones are refused before the first step.
-            Action::InstallRelease { url, .. } => releases::install(chroot, url),
+            Action::InstallRelease { url, .. } => {
+                releases::install(chroot, self.resolved.target.distro, url)
+            }
+            Action::RunInstaller { url, users } => {
+                user_tools::run_installer(chroot, self.resolved, users, url)
+            }
+            Action::InstallWithMise { tools, users } => {
+                user_tools::install_with_mise(chroot, self.resolved, users, tools)
+            }
+            Action::InstallTool { recipe, users } => {
+                user_tools::install(chroot, self.resolved, users, recipe)
+            }
             Action::InstallBootloader { .. } => self.install_bootloader(),
             Action::CreateUser { name, password, .. } => self.create_user(name, *password),
             Action::JoinGroups { user, groups } => users::join_groups(chroot, user, groups),
@@ -487,6 +538,7 @@ impl Work for Installer<'_> {
                 },
             ),
             Action::WriteState => {
+                self.look_at_git()?;
                 self.write_state()?;
                 // Last, so that everything written so far gets a label.
                 if self.resolved.target.distro == DistroName::Fedora {
@@ -515,6 +567,7 @@ impl Work for Installer<'_> {
                 }
             }
             Action::Unmount => self.storage.release(),
+            Action::WriteState => self.look_at_git(),
             _ => Ok(()),
         }
     }

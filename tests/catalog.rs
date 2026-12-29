@@ -614,6 +614,15 @@ fn explains_which_values_are_recommended() {
 }
 
 #[test]
+fn a_language_is_offered_where_its_own_tool_works() {
+    let bun = Catalog::get().entry("dev_envs.envs.bun").unwrap();
+    assert!(bun.is_offered_on(DistroName::Fedora));
+    assert!(!bun.distros().contains(&DistroName::Fedora));
+    let lsp = Catalog::get().entry("dev_envs.envs.kotlin.tools.kotlin-lsp");
+    assert!(!lsp.unwrap().is_offered_on(DistroName::Alpine));
+}
+
+#[test]
 fn a_pinned_release_can_be_checked() {
     let catalog = Catalog::get();
     let pinned: Vec<_> = catalog
@@ -623,15 +632,19 @@ fn a_pinned_release_can_be_checked() {
     assert!(!pinned.is_empty());
     for (path, release) in pinned {
         let is_hash = |character: char| matches!(character, '0'..='9' | 'a'..='f');
-        assert!(
-            release.sha256.len() == 64 && release.sha256.chars().all(is_hash),
-            "{path}: {}",
-            release.sha256
-        );
-        assert!(
-            release.homepage.starts_with("https://github.com/"),
-            "{path}"
-        );
+        let files: Vec<_> = DistroName::ALL
+            .into_iter()
+            .filter_map(|distro| release.file(distro))
+            .collect();
+        assert!(!files.is_empty(), "{path}");
+        for file in files {
+            assert!(
+                file.sha256.len() == 64 && file.sha256.chars().all(is_hash),
+                "{path}: {}",
+                file.sha256
+            );
+            assert!(release.url(file).starts_with("https://"), "{path}");
+        }
     }
 }
 

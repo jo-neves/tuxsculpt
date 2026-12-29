@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 mod desktops;
+mod dev_envs;
 #[cfg(unix)]
 mod distros;
 mod drift;

@@ -180,6 +180,10 @@ impl Runner for Computer {
             "test" if !path.exists() => {
                 return Err(Failure::problem("command_failed", "No.".to_owned()));
             }
+            // Checks that run as a user, in a home folder that is the root folder here.
+            "runuser" if args.contains(&"test") && !path.exists() => {
+                return Err(Failure::problem("command_failed", "No.".to_owned()));
+            }
             "snapper" if !self.has("snapper") => {
                 return Err(Failure::problem("command_failed", "No Snapper.".to_owned()));
             }
@@ -771,4 +775,72 @@ fn the_first_setup_after_asahi_can_be_continued_and_undone() {
     let undo = request(&NO_SECRETS);
     on_mac(&computer, saved(), false).undo(None, &undo).unwrap();
     assert!(!computer.files().contains_key("etc/hostname"));
+}
+
+fn with_key(git: &Value) -> Value {
+    let mut setup = json!({
+        "users": { "accounts": [{ "name": "me", "admin": true, "password": { "secret": "login" } }] },
+        "apps": { "git": {
+            "user": "me", "name": "Me", "email": "me@example.com", "ssh_key": "generate",
+            "ssh_key_passphrase": { "secret": "git_key" },
+        } },
+    });
+    json_patch::merge(&mut setup["apps"]["git"], git);
+    setup
+}
+
+fn made_a_key(computer: &Computer) -> bool {
+    let lines = computer.lines.borrow();
+    lines.iter().any(|line| line.contains("ssh-keygen"))
+}
+
+#[test]
+fn a_change_of_other_git_settings_only_reports_a_missing_key() {
+    for passphrase in [json!({ "secret": "git_key" }), json!("none")] {
+        let old = with_key(&json!({ "ssh_key_passphrase": passphrase }));
+        let new = with_key(&json!({ "ssh_key_passphrase": passphrase, "editor": "nvim" }));
+        for is_missing in [true, false] {
+            let computer = Computer::new(&old);
+            if !is_missing {
+                fs::create_dir_all(computer.root.path().join(".ssh")).unwrap();
+                fs::write(computer.root.path().join(".ssh/id_ed25519"), "").unwrap();
+            }
+            let changed = computer.apply(&new);
+            assert_eq!(changed.git.unwrap().ssh_key_missing, is_missing);
+            assert!(!made_a_key(&computer));
+        }
+    }
+}
+
+#[test]
+fn a_change_of_the_key_creates_it_and_undoing_does_not() {
+    let unprotected = json!({ "ssh_key_passphrase": "none" });
+    let without = with_key(&json!({ "ssh_key": "none", "ssh_key_passphrase": null }));
+    let computer = Computer::new(&without);
+    computer.apply(&with_key(&unprotected));
+    assert!(made_a_key(&computer));
+
+    let computer = Computer::new(&with_key(&unprotected));
+    computer.apply(&without);
+    let undone = computer.undo(None).unwrap();
+    assert!(undone.git.unwrap().ssh_key_missing);
+    assert!(!made_a_key(&computer));
+}
+
+#[test]
+fn a_continued_change_still_creates_the_key() {
+    let computer = Computer::new(&with_key(
+        &json!({ "ssh_key": "none", "ssh_key_passphrase": null }),
+    ));
+    computer.broken.replace(Some("ssh-keygen"));
+    let new = with_key(&json!({ "ssh_key_passphrase": "none" }));
+    computer.try_apply(&new).unwrap_err();
+    computer.broken.replace(None);
+    computer.lines.borrow_mut().clear();
+    let resume = Request {
+        resume: true,
+        ..request(&NO_SECRETS)
+    };
+    computer.managed().apply(&resume).unwrap();
+    assert!(made_a_key(&computer));
 }

@@ -142,6 +142,7 @@ preset-alpine-server = Alpine server with SSH and a firewall
 preset-cachyos-like = Arch with KDE Plasma and games, tuned like CachyOS
 preset-debian-server = Debian server with SSH, a firewall and automatic updates
 preset-debian-xfce = Debian with Xfce, and little else
+preset-dev-workstation = Neovim, VS Code, Docker and languages, to add to another setup
 preset-endeavouros-like = Arch with KDE Plasma and a few extras
 preset-fedora-kde = Fedora with KDE Plasma
 preset-fedora-workstation = Fedora with GNOME

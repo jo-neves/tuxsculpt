@@ -1104,11 +1104,135 @@ fn languages_from_a_version_manager_work_on_every_distro() {
     // Fedora packages neither of them.
     let envs = |manager: Value| json!({ "dev_envs": { "version_manager": manager, "envs": { "bun": {}, "kotlin": {} } } });
     assert_fine("fedora", &envs(json!("mise")));
-    for manager in [Value::Null, json!("none")] {
-        let found = check("fedora", &envs(manager));
-        assert_has(&found, Severity::Error, "unavailable", "dev_envs.envs.bun");
-        assert!(found[0].fix.as_deref().unwrap().contains("\"mise\""));
+    // Each language's own tool works there too.
+    assert_fine("fedora", &envs(Value::Null));
+    let found = check("fedora", &envs(json!("none")));
+    assert_has(&found, Severity::Error, "unavailable", "dev_envs.envs.bun");
+    assert!(found[0].fix.as_deref().unwrap().contains("\"mise\""));
+}
+
+#[test]
+fn a_tool_that_nothing_packages_needs_a_version_manager() {
+    let kotlin = |manager: &str| json!({ "dev_envs": { "version_manager": manager, "envs": { "java": {}, "kotlin": { "tools": ["kotlin-lsp"] } } } });
+    let path = "dev_envs.envs.kotlin.tools[0]";
+    assert_error("arch", &kotlin("none"), "unavailable", path);
+    assert_fine("arch", &kotlin("mise"));
+
+    let zig = |manager: &str| {
+        json!({
+            "distro": { "name": "ubuntu", "release": "24.04" },
+            "dev_envs": { "version_manager": manager, "envs": { "zig": {} } },
+        })
+    };
+    assert_error("ubuntu", &zig("none"), "unavailable", "dev_envs.envs.zig");
+    assert_fine("ubuntu", &zig("native"));
+}
+
+#[test]
+fn versions_of_languages_are_checked() {
+    let env = |manager: &str, name: &str, env: Value| json!({ "dev_envs": { "version_manager": manager, "envs": { name: env } } });
+    for version in ["21; reboot", "--help", "1 2", ""] {
+        let changes = env("mise", "go", json!({ "version": version }));
+        let path = "dev_envs.envs.go.version";
+        assert_error("arch", &changes, "invalid_version", path);
     }
+    assert_fine("arch", &env("mise", "node", json!({ "version": "lts" })));
+    let java = env("mise", "java", json!({ "version": "lts" }));
+    assert_error(
+        "arch",
+        &java,
+        "invalid_version",
+        "dev_envs.envs.java.version",
+    );
+    let both = env(
+        "native",
+        "rust",
+        json!({ "version": "1.90", "toolchain": "stable" }),
+    );
+    assert_error("arch", &both, "conflict", "dev_envs.envs.rust.toolchain");
+    // The distro decides.
+    let ruby = env("none", "ruby", json!({ "version": "3.4" }));
+    assert_warning(
+        "arch",
+        &ruby,
+        "version_not_used",
+        "dev_envs.envs.ruby.version",
+    );
+    let node = env("mise", "node", json!({ "version": "22" }));
+    assert_warning(
+        "alpine",
+        &node,
+        "version_not_used",
+        "dev_envs.envs.node.version",
+    );
+}
+
+#[test]
+fn java_comes_from_1_manager() {
+    let envs = |kotlin: &str| json!({ "dev_envs": { "envs": { "java": { "manager": "mise" }, "kotlin": { "manager": kotlin } } } });
+    assert_error(
+        "fedora",
+        &envs("native"),
+        "conflict",
+        "dev_envs.envs.kotlin.manager",
+    );
+    assert_fine("fedora", &envs("mise"));
+}
+
+#[test]
+fn tools_for_users_need_one() {
+    let changes = json!({ "users": null, "apps": { "catalog": ["claude-code"] } });
+    assert_warning("arch", &changes, "needs_user", "apps.catalog[0]");
+}
+
+#[test]
+fn a_missing_language_server_is_pointed_out() {
+    let changes = json!({ "dev_envs": { "version_manager": "mise", "language_servers": true, "envs": { "kotlin": { "manager": "mise" } } } });
+    assert_fine("arch", &changes);
+    let on_alpine = json!({ "dev_envs": { "version_manager": "mise", "language_servers": true, "envs": { "kotlin": {} } } });
+    assert_warning(
+        "alpine",
+        &on_alpine,
+        "no_language_server",
+        "dev_envs.language_servers",
+    );
+}
+
+#[test]
+fn a_language_server_that_a_release_does_not_have_is_left_out() {
+    let changes = json!({
+        "distro": { "name": "alpine", "release": "3.22" },
+        "dev_envs": { "version_manager": "none", "language_servers": true, "envs": { "dotnet": {} } },
+    });
+    let path = "dev_envs.language_servers";
+    assert_warning("alpine", &changes, "no_language_server", path);
+    let found = check("alpine", &changes);
+    assert!(found.iter().all(|problem| problem.code != "unavailable"));
+}
+
+#[test]
+fn a_language_server_has_to_fit_the_version() {
+    let java = |env: Value| json!({ "dev_envs": { "version_manager": "mise", "language_servers": true, "envs": { "java": env } } });
+    let path = "dev_envs.envs.java.version";
+    let chosen = java(json!({ "version": "17", "tools": ["jdtls"] }));
+    assert_error("arch", &chosen, "conflict", path);
+    // Without choosing it, it's left out.
+    let added = java(json!({ "version": "17" }));
+    let field = "dev_envs.language_servers";
+    assert_warning("arch", &added, "no_language_server", field);
+    assert_fine("arch", &java(json!({ "version": "21" })));
+}
+
+#[test]
+fn signing_with_ssh_needs_a_key() {
+    let git = |key: Value| json!({ "apps": { "git": { "user": "me", "signing": "ssh", "ssh_key": key } } });
+    assert_error(
+        "arch",
+        &git(Value::Null),
+        "missing_field",
+        "apps.git.ssh_key",
+    );
+    assert_fine("arch", &git(json!("existing")));
 }
 
 #[test]

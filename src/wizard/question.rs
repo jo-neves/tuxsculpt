@@ -7,7 +7,11 @@ use super::{
     form::{self, Field, Kind},
     text::Text,
 };
-use crate::{catalog::Catalog, config::layers, diagnostic::Diagnostic};
+use crate::{
+    catalog::Catalog,
+    config::{layers, system::DistroName},
+    diagnostic::Diagnostic,
+};
 
 /// Something a question offers.
 pub(super) struct Offer {
@@ -83,8 +87,9 @@ fn is_on_distro(draft: &Draft, field: &Field, value: &str) -> bool {
     };
     let distro = draft.value("distro.name").and_then(Value::as_str);
     distro.is_none_or(|distro| {
-        let mut distros = entry.distros().into_iter();
-        distros.any(|found| found.to_string().eq_ignore_ascii_case(distro))
+        DistroName::ALL.into_iter().any(|found| {
+            found.to_string().eq_ignore_ascii_case(distro) && entry.is_offered_on(found)
+        })
     })
 }
 

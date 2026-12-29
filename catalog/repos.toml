@@ -122,6 +122,10 @@ sources."ubuntu@26.04" = [{ url = "https://mirrors.edge.kernel.org/linuxmint-pac
 name = "mise"
 owner = "vendor"
 homepage = "https://mise.jdx.dev"
+keys = ["24853EC9F655CE80B48E6C3A8B81C9D17413A06D"]
+sources.debian = [{ url = "https://mise.jdx.dev/deb", suite = "stable", components = ["main"], key = "https://mise.jdx.dev/gpg-key.pub" }]
+sources.ubuntu = [{ url = "https://mise.jdx.dev/deb", suite = "stable", components = ["main"], key = "https://mise.jdx.dev/gpg-key.pub" }]
+sources.fedora = [{ url = "https://mise.jdx.dev/rpm", key = "https://mise.jdx.dev/gpg-key.pub" }]
 
 [rpmfusion]
 name = "RPM Fusion"

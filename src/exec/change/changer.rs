@@ -28,7 +28,7 @@ use crate::{
         },
         tracked::{Tracked, copy, digest, exists},
     },
-    plan::{Action, Change, Manager, Step, takes_snapshots, uses_timeshift},
+    plan::{Action, Change, GIT_STEP, Manager, Step, takes_snapshots, uses_timeshift},
     resolve::GraphicsDriver,
     text::hex,
 };
@@ -56,6 +56,11 @@ impl Changer<'_> {
 
     fn distro(&self) -> DistroName {
         self.change.resolved.target.distro
+    }
+
+    fn sets_up_git(&self) -> bool {
+        let steps = &self.change.plan.steps;
+        steps.iter().any(|step| step.id == GIT_STEP)
     }
 
     fn save(&self) -> Result<(), Failure> {
@@ -272,7 +277,7 @@ impl Changer<'_> {
         let wanted: BTreeSet<_> = releases(&self.change.complete.steps).collect();
         had.iter()
             .filter(|url| !wanted.contains(url.as_str()))
-            .try_for_each(|url| target::releases::remove(self.chroot(), url))
+            .try_for_each(|url| target::releases::remove(self.chroot(), self.distro(), url))
     }
 
     fn remove_old_settings(&mut self) -> Result<(), Failure> {
@@ -460,7 +465,12 @@ impl Work for Changer<'_> {
             Action::RestoreFiles { paths } => self.restore_files(paths),
             Action::RestoreSnapshot { change } => self.restore_snapshot(*change),
             Action::RemoveOldSettings => self.remove_old_settings(),
-            Action::WriteState => self.finish(),
+            Action::WriteState => {
+                if self.sets_up_git() {
+                    self.installer.look_at_git()?;
+                }
+                self.finish()
+            }
             _ => self.installer.perform(step),
         }
     }

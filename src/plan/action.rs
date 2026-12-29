@@ -154,6 +154,22 @@ pub enum Action {
     RunInstaller {
         /// Address of the script.
         url: String,
+        /// The users it runs as, 1 after another. It installs into their home folders.
+        users: Vec<String>,
+    },
+    /// Install programming tools with mise.
+    InstallWithMise {
+        /// The tools, with their versions. They replace the ones from before.
+        tools: Vec<String>,
+        /// The users who get them.
+        users: Vec<String>,
+    },
+    /// Install a programming tool the way its own community does.
+    InstallTool {
+        /// The recipe, with its arguments.
+        recipe: String,
+        /// The users who get it.
+        users: Vec<String>,
     },
     /// Download and install a project's release.
     InstallRelease {
@@ -289,8 +305,6 @@ pub enum Manager {
     Homebrew,
     /// Nix.
     Nix,
-    /// npm.
-    Npm,
 }
 
 /// Where a user's password comes from.

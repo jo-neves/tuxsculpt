@@ -8,11 +8,12 @@ mod secure_boot;
 mod selection;
 
 use crate::{
-    catalog::Target,
+    catalog::{Availability, Entry, Target},
     config::{
         Config,
         hardware::NetworkManager,
         security::TorLevel,
+        software::DevEnv,
         storage::{Filesystem, OtherSystem, SwapKind},
         system::{Bootloader, DistroName, Init, SecureBoot},
         text::Size,
@@ -164,10 +165,23 @@ impl Resolved {
             || matches!(self.target.distro, DistroName::Ubuntu | DistroName::Fedora)
     }
 
-    /// Returns whether a version manager installs this language, instead of the distro's packages.
+    /// Returns where a selection is installed from, or why it isn't available.
     #[must_use]
-    pub fn uses_version_manager(&self, selection: &Selection) -> bool {
-        selection::uses_version_manager(&self.config, selection)
+    pub fn availability(&self, selection: &Selection, entry: &Entry) -> Availability {
+        entry.availability_by(&self.target, selection::route(&self.config, selection))
+    }
+
+    /// Returns the version of its language that a language server needs, when the config asks for an
+    /// older one.
+    #[must_use]
+    pub fn needed_version(&self, key: &str) -> Option<u32> {
+        selection::needed_version(&self.config, key)
+    }
+
+    /// Returns the environment that a catalog entry belongs to, when the config has it.
+    #[must_use]
+    pub fn dev_env(&self, key: &str) -> Option<&DevEnv> {
+        selection::dev_env(&self.config, key)
     }
 
     /// Returns whether the config allows a community repo.
@@ -219,7 +233,7 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
         is_apple_silicon: hardware.as_ref().is_some_and(Hardware::is_apple_silicon),
     };
     Some(Resolved {
-        selections: selection::select(&defaults.config, distro, &graphics, hardware.as_ref()),
+        selections: selection::select(&defaults.config, &target, &graphics, hardware.as_ref()),
         config: defaults.config,
         hardware,
         target,
