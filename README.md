@@ -2,7 +2,11 @@
 
 > **Status: early development.** You can check configs, see what an install would do, and install Arch, Debian, Ubuntu, Fedora or Alpine, with or without a desktop, to a disk or a disk image. Only try it on a virtual machine or a computer without data you need.
 
-`tuxsculpt` is a single Rust program that installs a Linux system, configured however you like, and helps you change it later. Use the interactive terminal wizard, or give it a JSON config for automation, CI/CD and AI agents. It runs on Linux, Windows and macOS.
+**Describe the Linux system you want. `tuxsculpt` installs it on Arch, Debian, Ubuntu, Fedora or Alpine, and helps you change it later.**
+
+It isn't a distro: you get the real one, with its own packages and updates. One config format works for all 5, and you can review the plan before anything changes. It's like Terraform, but for the Linux system on your computer.
+
+Use the interactive terminal wizard, or give it a JSON config for automation, CI/CD and AI agents. `tuxsculpt` is a single Rust program that runs on Linux, Windows and macOS.
 
 ## Why
 

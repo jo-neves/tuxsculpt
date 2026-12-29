@@ -17,7 +17,7 @@ use crate::drift::listing::output;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DESCRIPTION: &str =
-    "Installs a Linux system configured however you like, and helps you change it later";
+    "Installs the Linux system you describe on Arch, Debian, Ubuntu, Fedora or Alpine";
 const LICENSE: &str = "AGPL-3.0-or-later";
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 /// The key that `tuxsculpt` checks its downloads with.

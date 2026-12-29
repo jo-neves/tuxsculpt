@@ -66,7 +66,7 @@ const UNSUPPORTED_HOST: u8 = 7;
 /// There's a bug in `tuxsculpt`.
 const CRASHED: u8 = 10;
 
-/// Installs a Linux system configured however you like.
+/// Installs the Linux system you describe, and helps you change it later.
 #[derive(Debug, Parser)]
 #[command(name = "tuxsculpt", version, arg_required_else_help = true)]
 struct Cli {
