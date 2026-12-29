@@ -18,11 +18,11 @@ Setting up Linux usually means juggling many tools: a partitioner, `cryptsetup`,
   - Graphics drivers: open-source (Mesa, Nouveau) or NVIDIA's own, chosen per GPU, with hybrid laptop support. NVIDIA's driver and Nouveau can't be mixed on one computer.
   - Hardware: monitors, keyboards, audio, network, printing.
   - Desktop or window manager: KDE Plasma, GNOME, Xfce, LXQt, Cinnamon, COSMIC, Hyprland, Sway, and more. Or none, for servers.
-  - File manager: Dolphin, Nautilus, Nemo, Thunar, Xplorer, Sigma File Manager.
+  - File manager: Dolphin, Nautilus, Nemo, Thunar, Sigma File Manager.
   - Shell, fonts, themes, security, gaming.
 - **Apps:** browsers, office, editors (VS Code, Zed, Neovim with NvChad, LazyVim, LunarVim or AstroNvim, Neovide), terminals (WezTerm, Alacritty, Ghostty, Rio), Yazi, Zellij, Git with GitHub and GitLab tools, lazygit, lazydocker, Docker (Engine, Compose, Desktop), OBS Studio, GIMP, Inkscape, Okular, Obsidian, Signal, Bitwarden, 1Password, and AI coding agents (OpenCode, Claude Code, Codex).
-- **Git setup:** name, email, SSH key, commit signing and credential helper, ready on first login.
-- **Programming environments:** Node.js, Bun, Deno, PHP with Laravel or Symfony, Python, Rust, Go, Java, Kotlin, Scala, Clojure, Elixir with Phoenix, .NET, OCaml, Zig, C/C++ (gcc and clang), Lua, Ruby, Haskell. Optional version management with mise (recommended), each language's own tool, or distro packages.
+- **Git setup:** name, email, SSH key, commit signing and credential helper, ready on first login. See [Git](#git).
+- **Programming environments:** Node.js, Bun, Deno, PHP with Laravel or Symfony, Python, Rust, Go, Java, Kotlin, Scala, Clojure, Elixir with Phoenix, .NET, OCaml, Zig, C/C++ (gcc and clang), Lua, Ruby, Haskell. Optional version management with mise (recommended), each language's own tool, or distro packages. See [programming environments](#programming-environments).
 - **Presets:** start from a distro-like setup and customise it. Examples: Fedora KDE, Linux Mint, Pop!_OS, Manjaro KDE, Omarchy, CachyOS, servers, gaming, privacy.
 - **No USB stick needed:** install from a running Linux, or straight from Windows or macOS.
 - **Windows dual-boot:** safe shrink, existing EFI partition reused, Windows stays bootable.
@@ -54,6 +54,7 @@ Start from one of these with `extends`, or in the wizard, and change what you li
 | `debian-xfce` | Debian with Xfce |
 | `debian-server`, `alpine-server` | A server with SSH and a firewall |
 | `gaming` | Steam, Proton-GE, GameMode and MangoHud, to combine with another preset or your own config |
+| `dev-workstation` | Neovim, VS Code, Docker, Node.js, Python, Go, Rust and C/C++ with language servers, to combine with another preset or your own config |
 | `privacy-tor` | Debian with Xfce, all traffic through Tor, and a user whose files are forgotten. Read [its limits](#privacy-and-tor) first |
 
 - **Some packages come from the other distro's repo:** CachyOS' kernel, Mint's theme, and COSMIC from Pop!_OS. These repos only add what the base distro doesn't have.
@@ -301,11 +302,38 @@ Minimal config:
 }
 ```
 
-This one can be checked and planned, but not installed yet: TPM2, programming environments and LazyVim's font on Fedora aren't supported so far.
+This one can be checked and planned, but not installed yet: TPM2 and LazyVim's font on Fedora aren't supported so far.
 
 Passwords never go in the config. This one names a secret, `my_password`. Installing reads it from the `tuxsculpt_my_password` environment variable, or from `--secrets-file`.
 
 The JSON Schema is at [`schema/tuxsculpt.schema.json`](schema/tuxsculpt.schema.json). Editors that support JSON Schema use it to check and complete your config. More configs are in [`examples/`](examples).
+
+### Programming environments
+
+`dev_envs.version_manager` decides where languages come from:
+
+| Value | What installs them |
+|---|---|
+| `mise` | [mise](https://mise.jdx.dev), which keeps several versions side by side. Its settings are in `~/.config/mise/conf.d/tuxsculpt.toml`, so your own `config.toml` wins |
+| `native` | Each language's own tool, such as rustup, uv, SDKMAN!, GHCup, opam and Coursier. This is the default |
+| `none` | The distro's packages |
+
+- **1 language can differ:** set its `manager`, for example `"node": { "manager": "distro" }`.
+- **mise doesn't install everything.** Rust always comes from rustup, and Elixir, PHP, C/C++ and Lua from the distro, because mise would compile them or doesn't have them. On Alpine, more languages come from the distro, because their downloads don't work there.
+- **`language_servers`** adds a language server for each language that has one.
+- **They're installed for each user,** in their home folder and never as `root`. A user that you add later gets them too.
+- **Removing a language** from the config of an installed system removes what mise installed. Files from the other tools stay in home folders, and the plan says which.
+
+### Git
+
+```json
+{ "apps": { "git": { "user": "me", "name": "Your Name", "email": "you@example.com", "ssh_key": "generate", "signing": "ssh" } } }
+```
+
+- Settings go in `~/.config/git/config`, so your own `~/.gitconfig` wins. If your dotfiles have that file, it's left alone.
+- The new SSH key is made on the new system. Its private half never leaves it. Set `ssh_key_passphrase` to a secret, or to `none`.
+- If you delete the key later, changing other Git settings doesn't make a new one. `tuxsculpt` tells you how to make it yourself.
+- After the install, `tuxsculpt` shows the public key and the command that adds it to GitHub or GitLab. It never signs in or uploads anything.
 
 ### Next to Windows
 

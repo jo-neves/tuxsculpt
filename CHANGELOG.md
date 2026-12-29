@@ -30,7 +30,10 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Secure Boot on installed Debian, Ubuntu and Fedora systems, with GRUB and the distro's own kernel.
 - Rescue: finds out why a system doesn't start, and repairs its bootloader or initramfs, undoes the last change, or replaces NVIDIA's driver.
 - Privacy: Tor for chosen apps or for all traffic, bridges, random MAC addresses and computer names, and sessions that are forgotten.
-- 16 presets: distro-like desktops on Arch, Debian, Ubuntu and Fedora, servers on Debian and Alpine, one for games, and one for privacy.
+- 17 presets: distro-like desktops on Arch, Debian, Ubuntu and Fedora, servers on Debian and Alpine, one for games, one for programming, and one for privacy.
+- Programming environments: 19 languages with their tools, frameworks and language servers, from mise, each language's own tool, or the distro.
+- Git setup: identity, SSH key, commit signing and credential helper.
+- Yazi, lazygit, lazydocker, Zellij, Docker Desktop and Sigma File Manager on Debian, Ubuntu and Fedora, from their projects' releases, checked against known checksums. Sigma File Manager isn't available on Fedora.
 - Printing, with printers on the network found automatically. ufw as a firewall, and AppArmor or SELinux where the distro uses it.
 - Snapshots with Timeshift.
 - Ansible, with a playbook of what was installed, and Nix with Home Manager.
@@ -46,6 +49,5 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Other init systems: runit, s6 or dinit on more distros, where the distro supports it.
 - Unlocking encrypted disks with a TPM2 chip or FIDO2 key.
 - rEFInd and EFI stub as bootloaders.
-- Git setup (identity, SSH key, signing), and programming environments with optional version management (mise, native tools or distro packages).
 - Distro release upgrades, and reinstalling without losing `/home`.
 - Automatic migrations of a system's recorded config after tuxsculpt updates.
