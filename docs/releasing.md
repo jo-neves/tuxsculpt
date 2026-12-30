@@ -46,7 +46,8 @@ done
 1. Go through the checklists for [Macs](mac-checklist.md) and [Windows](windows-checklist.md).
 2. Set `version` under `[workspace.package]` in `Cargo.toml`, and run `cargo check` to update `Cargo.lock`. Every package gets its version from there.
 3. Give the section in `CHANGELOG.md` its date, like `## [1.2.0] - 2027-01-31`. It becomes the text of the GitHub Release.
-4. Merge into `master`, and wait until CI passes.
+   - If the format of the records in `src/migrate.rs` or `CATALOG_VERSION` changed since the last release, say what it changes on installed systems under a **Migration** heading. Never remove an older migration, because someone may skip many releases.
+4. Merge into `master`, and wait until CI passes. It installs systems with the last release, then migrates and upgrades them.
 5. Tag that commit, and push the tag:
 
 ```sh

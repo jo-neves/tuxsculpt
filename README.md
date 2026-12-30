@@ -239,13 +239,14 @@ sudo tuxsculpt status              # its config, and what changed outside tuxscu
 sudo tuxsculpt plan -c new.json    # what a new config would change
 sudo tuxsculpt apply -c new.json --yes
 sudo tuxsculpt kernel rebuild --version 7.3.12 --yes   # for a kernel compiled from source
+sudo tuxsculpt system-upgrade --yes   # to the distro's newest release, see below
 sudo tuxsculpt undo --dry-run      # what undoing the last change would do
 sudo tuxsculpt undo --yes          # add a number to go back further
 sudo tuxsculpt forget --yes        # delete tuxsculpt's records, and nothing else
 ```
 
 - **Give the whole config,** not only what's new: an app that's missing from it is removed. Start from the one in `status --json`. Applying the same config again changes nothing.
-- **Some options need a reinstall:** the disk, encryption, distro, init system and C library. The wizard shows them as fixed, and `apply` refuses to change them.
+- **Some options need a reinstall:** the disk, encryption, distro (but not its release), init system and C library. The wizard shows them as fixed, and `apply` refuses to change them.
 - **Risky changes,** such as another bootloader, also need `--allow-risky-changes`.
 - **Files you edited stay as they are.** If a change has to replace one, it asks for `--overwrite-edited-files` first.
 - **Your own setup is set aside.** Applying other dotfiles or another Neovim setup renames the folder that's there, such as `~/.config/nvim`, so that it ends in `.before-tuxsculpt`. A new user gets the Neovim setup that's there, and everyone else keeps theirs.
@@ -254,6 +255,34 @@ sudo tuxsculpt forget --yes        # delete tuxsculpt's records, and nothing els
 - **Undo with a snapshot** needs btrfs and `snapshots.tool` set to `snapper`, on a distro with systemd. It brings back the system files, but not `/home`, `/root`, users or logs. Only the last change can use its snapshot, and only if no packages changed since.
 - **Undo without a snapshot** removes what was added and installs what was removed. Packages may come back in a newer version, and data that a removed package deleted is gone. On Debian and Ubuntu, removed packages leave their settings in `/etc`.
 - Services and kernels change at the next restart.
+
+### Upgrade the distro
+
+```sh
+sudo tuxsculpt system-upgrade --dry-run     # to the newest release, and what would change
+sudo tuxsculpt system-upgrade --yes         # or add --to 26.04
+```
+
+- It uses the distro's own tools: `apt` on Debian, `do-release-upgrade` on Ubuntu, `dnf system-upgrade` on Fedora and `apk` on Alpine. Arch has no releases, so there it updates every package.
+- **Repos from vendors come along.** If one has nothing for the new release yet, the upgrade doesn't start. A repo that's not in the config anymore is turned off instead.
+- **Fedora installs the upgrade during a restart.** Restart when it asks for it, then run `sudo tuxsculpt apply --resume --yes`. To cancel, run `sudo tuxsculpt undo --yes` before the restart.
+- **Back up your files first.** Undoing an upgrade needs a snapshot, so without btrfs and Snapper there's no way back once packages are installed.
+- Debian goes 1 release at a time, Fedora up to 2, and Ubuntu to the next release or from one long-term release to the next. Alpine can skip releases.
+- A release that gets no more updates can't be changed in any other way, only upgraded. If Ubuntu already moved its packages to the server for old releases, the upgrade gets them from there. With your own `distro.mirrors`, it stops and tells you what to edit first.
+
+### Update tuxsculpt
+
+```sh
+tuxsculpt self-update                       # add sudo if it's in a system folder
+sudo tuxsculpt status --check-updates       # only checks
+sudo tuxsculpt migrate --dry-run            # what the new version changes in this system
+sudo tuxsculpt migrate --yes
+```
+
+- **`self-update`** checks the signature of the new version before it uses it. If cargo, npm, pip, pipx or uv installed tuxsculpt, it shows that tool's command instead.
+- **After an update,** `apply` may ask you to run `migrate` first, for example because a package has a new name. The wizard shows the same steps when it opens. The old records are kept in `/var/lib/tuxsculpt/backups`, and `undo` works as for any change.
+- An older tuxsculpt refuses a system that a newer one changed.
+- tuxsculpt never checks for updates by itself, and sends nothing about you.
 
 Not possible yet: repairing what changed outside tuxsculpt, undoing a change with Timeshift, btrfs snapshots next to a swap file, and starting an old snapshot from the boot menu.
 
@@ -284,12 +313,6 @@ For example, `"privacy": { "tor": "tor-system", "randomize_mac": true, "amnesic"
 - **Tor blocked on your network?** Set `tor_bridges.transport` to `snowflake`, or to `obfs4` with your bridge `lines`. Snowflake only works with `tor-apps` and `tor-system` on Debian, Arch and Alpine, and not with systemd-networkd.
 - **`amnesic.home`:** `session-user` adds a user called `amnesic`, without a password, whose files are gone after signing out. With LightDM, type that name, press Enter, and choose **Log In**. `tmpfs` forgets every change in `/home` at the next restart. Files that apps save elsewhere stay. So do the logs from before you turned on `amnesic.volatile_journal` on an installed system: delete `/var/log/journal` yourself.
 - **Limits:** on Alpine, `tor_apps`, `randomize_hostname` and `amnesic` don't work. Debian without systemd has none of these options.
-
-Planned:
-
-```sh
-tuxsculpt migrate --dry-run        # after updating tuxsculpt
-```
 
 `--yes` never agrees to erasing existing data. That also needs `--i-understand-data-risk`.
 

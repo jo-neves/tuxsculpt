@@ -38,6 +38,9 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Snapshots with Timeshift.
 - Ansible, with a playbook of what was installed, and Nix with Home Manager.
 - Manage mode for systems installed with tuxsculpt: see what changed, apply a new config, and undo it, with Snapper on btrfs or without snapshots.
+- `tuxsculpt system-upgrade` upgrades Debian, Ubuntu, Fedora and Alpine to a newer release, with the repos of vendors, and updates every package on Arch.
+- `tuxsculpt migrate` brings a system up to date after an update of tuxsculpt itself, with a backup of its records.
+- `tuxsculpt self-update` installs the newest version after checking its signature. `tuxsculpt status --check-updates` only checks.
 - Agents and CI: JSON output, stable exit codes, reviewed plans, disk images and cloud-init.
 - Installing with `cargo binstall`, `cargo install`, `npx`, `uvx` or `pip`, or downloading the program or live ISO, from the first release. `--via direct` and `apple-silicon-prepare` download what they need themselves. Every download is signed.
 - Licensed under AGPL-3.0-or-later.
@@ -48,5 +51,4 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Other init systems: runit, s6 or dinit on more distros, where the distro supports it.
 - Unlocking encrypted disks with a TPM2 chip or FIDO2 key.
 - rEFInd and EFI stub as bootloaders.
-- Distro release upgrades, and reinstalling without losing `/home`.
-- Automatic migrations of a system's recorded config after tuxsculpt updates.
+- Reinstalling without losing `/home`.
