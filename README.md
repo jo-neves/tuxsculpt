@@ -38,6 +38,7 @@ Setting up Linux usually means juggling many tools: a partitioner, `cryptsetup`,
 - **Manage mode:** run `tuxsculpt` again on an installed system to see and change its config, or undo a change. After a `tuxsculpt` update, it migrates the system's recorded config automatically, and shows you the changes first.
 - **Rescue:** repair a system that doesn't start.
 - **Keep your files:** reinstall without touching `/home`.
+- **Several disks:** `/home` on a second disk, or RAID 0, 1 and 10. A mirror starts with either disk removed.
 - **Agents and CI:** JSON output everywhere, no hidden prompts, stable exit codes, disk images, cloud-init and network boot.
 - **Built-in explanations:** press `?` in the wizard, or run `tuxsculpt explain <option>`. Choices that can't be changed after install are marked with a warning.
 
@@ -226,7 +227,7 @@ sudo tuxsculpt rescue --shell                           # repair it by hand
 - Without `--fix` or `--shell`, nothing is changed.
 - It finds a missing kernel, initramfs, bootloader or NVIDIA driver, and disks in `/etc/fstab` that aren't there. It also repairs systems that tuxsculpt didn't install, if they're Arch, Debian, Ubuntu, Fedora or Alpine with GRUB or systemd-boot.
 - `--fix undo` undoes the last change, `--fix open-source-graphics` replaces NVIDIA's driver, and `--fix fallback-kernel` replaces a kernel compiled from source with the distro's own. They only work on systems that tuxsculpt installed.
-- For an encrypted disk, set `tuxsculpt_disk_passphrase` and add `--preserve-env` after `sudo`. Systems on LVM or RAID aren't found yet.
+- For an encrypted disk, set `tuxsculpt_disk_passphrase` and add `--preserve-env` after `sudo`. Systems on LVM aren't found yet, and RAID systems only when the live system started their arrays, which most do.
 - With more than 1 system, choose one with `--system`, like `--system /dev/sda2`.
 
 ### Change an installed system
@@ -383,6 +384,57 @@ The JSON Schema is at [`schema/tuxsculpt.schema.json`](schema/tuxsculpt.schema.j
 - **System updates don't update it.** Run `sudo tuxsculpt kernel rebuild --version <version> --yes` for each new version. It uses the same options and patches, of which the system keeps copies. Without `--version`, it compiles the same version again.
 - It can't start with Secure Boot on.
 
+### Reinstall and keep your files
+
+```json
+{ "disk": { "target": "/dev/disk/by-id/nvme-Example", "keep": ["/home"] } }
+```
+
+This replaces the system on the disk and leaves `/home` alone, whether it's a partition or a btrfs subvolume. Run `plan` with `sudo` on that computer, from a live system, because it looks for the folder on the disk:
+
+```sh
+sudo tuxsculpt plan -c my.json
+```
+
+- **Back up your files first.** Every other partition on the disk is deleted, also ones of another system.
+- **Give your users the names they had.** They get their old user IDs, so their files are theirs again.
+- **Your settings win:** a file you already have, such as `~/.zshrc`, isn't replaced by the one of a shell profile or theme. Dotfiles do replace files, and a warning says so.
+- **An encrypted `/home`** needs `encryption.luks` and the passphrase it has now. The new system uses the same one.
+- It doesn't work when `/home` is a plain folder on the old system's partition, or on LVM or RAID. `tuxsculpt` says so before it changes anything.
+
+**To choose for each partition,** set `disk.scheme` to `manual`. Only partitions in the list change:
+
+```json
+{
+  "disk": {
+    "target": "/dev/disk/by-id/nvme-Example",
+    "scheme": "manual",
+    "partitions": [
+      { "action": "keep", "device": "/dev/disk/by-id/nvme-Example-part1", "mount": "/boot/efi" },
+      { "action": "format", "device": "/dev/disk/by-id/nvme-Example-part2", "mount": "/", "filesystem": "ext4" },
+      { "action": "create", "disk": "/dev/disk/by-id/ata-Second", "mount": "/home", "filesystem": "ext4" }
+    ]
+  }
+}
+```
+
+### Combine disks with RAID
+
+```json
+{
+  "disk": {
+    "target": "/dev/disk/by-id/nvme-First",
+    "raid": { "level": "raid1", "disks": ["/dev/disk/by-id/nvme-First", "/dev/disk/by-id/nvme-Second"] }
+  }
+}
+```
+
+- **Levels:** `raid1` keeps a copy on each disk, `raid10` needs at least 4 disks, and `raid0` has no copy at all.
+- **With `raid1`, either disk starts the system.** Each one has its own bootloader, which is updated with the first. This needs GRUB.
+- **`backend`** is `mdadm` by default. `native` uses btrfs' own RAID, which doesn't start by itself with a disk missing, and can't be encrypted.
+- To check it, run `cat /proc/mdstat`: `[UU]` means that both disks work. After you replace a disk, partition it like the other one and add it with `mdadm`.
+- RAID isn't a backup: a deleted file is gone from every disk.
+
 ### Next to Windows
 
 Set `disk.scheme` to `dual-boot` and `dual_boot.system` to `windows`. Linux then goes on the same disk, and Windows is in the menu of GRUB, systemd-boot or Limine. **Back up your files first.**
@@ -450,6 +502,7 @@ cargo xtask schema    # after changing the config types in src/config
 - `cargo xtask dual-boot <iso> <windows-iso>` installs Linux next to Windows with GRUB, systemd-boot and Limine, and starts both. It needs the [Windows Server evaluation ISO](https://www.microsoft.com/evalcenter/evaluate-windows-server-2025) and about 40 GB. Windows is only installed the first time. Add names, like `win-arch-limine`, to run only some.
 - `cargo xtask windows <windows-iso> <tuxsculpt.exe>` runs `tuxsculpt` in Windows: it installs Debian next to it by restarting, starts both, and makes a USB stick and starts from it. It uses the last toolbox from `cargo xtask toolbox`, and needs about 50 GB. Add `reboot` or `usb` to run only one.
 - `cargo xtask manage <iso>` installs Arch, Debian, Fedora and Alpine, changes their desktop and apps, undoes it, and compares the result with the start. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
+- `cargo xtask storage <iso>` reinstalls 4 systems and checks that the files in `/home` are the same, then installs a RAID 1 system on each distro except Ubuntu, repairs its bootloader, and starts it with each disk alone. It deletes its disks afterwards. Add names, like `mirror-debian`, to run only some.
 - `cargo xtask privacy <iso>` installs Arch, Ubuntu and Alpine with all traffic through Tor, and Fedora with Tor for chosen apps. It checks that traffic exits through Tor, and that the machine sent nothing that Tor can't have sent, such as UDP or name lookups. It can't tell a direct TCP connection from one to Tor in what was sent. Add names, like `arch-tor`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask toolbox` builds the toolbox and the live ISO for tests, with Podman, in about 3 minutes. `cargo xtask toolbox test` then installs all 5 distros from the ISO with Secure Boot on, breaks and repairs them, installs from a running Linux, and installs over the network. Add names, like `install` or `network`, to run only some. It also needs `python3` and `openssl`. `cargo xtask toolbox --t2` builds the one for Macs with a T2 chip, and `cargo xtask toolbox test t2` starts it.
 - Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md) and [the one for Windows](docs/windows-checklist.md).

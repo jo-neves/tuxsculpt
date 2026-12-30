@@ -17,6 +17,9 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Installing Debian servers with OpenRC or runit.
 - Kernel: precompiled, with a choice of variants, or compiled from source with your own options and patches. The distro's own kernel stays next to a compiled one. `tuxsculpt kernel rebuild` compiles it again for a new version.
 - Full-disk encryption: LUKS2, unlocked with a passphrase.
+- Reinstalling without losing `/home` or another folder, on its own partition or btrfs subvolume, also when it's encrypted. Users get their old IDs, and their own settings aren't replaced.
+- Manual layouts: create, keep, format or delete partitions, also on several disks. 1 passphrase unlocks all of them.
+- RAID 0, 1 and 10 with mdadm, or btrfs' own. A mirror starts with either disk removed.
 - Bootloaders: GRUB, systemd-boot and Limine. Limine on BIOS computers only works with Arch and Alpine so far.
 - Windows dual-boot, on a disk with free space or by making Windows' partition smaller.
 - Intel Macs, next to macOS or instead of it. With a T2 chip, through t2linux on Arch, Debian, Ubuntu and Fedora. Not tested on real Macs yet.
@@ -51,4 +54,3 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Other init systems: runit, s6 or dinit on more distros, where the distro supports it.
 - Unlocking encrypted disks with a TPM2 chip or FIDO2 key.
 - rEFInd and EFI stub as bootloaders.
-- Reinstalling without losing `/home`.
