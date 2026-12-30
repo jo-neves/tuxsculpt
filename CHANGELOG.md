@@ -15,7 +15,7 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Installing Arch, Debian, Ubuntu and Fedora with systemd, from a Linux live system, to a disk or a disk image.
 - Installing Alpine with OpenRC, from a live system that packages `apk`, such as Arch or Fedora. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway.
 - Installing Debian servers with OpenRC or runit.
-- Kernel: precompiled, with a choice of variants.
+- Kernel: precompiled, with a choice of variants, or compiled from source with your own options and patches. The distro's own kernel stays next to a compiled one. `tuxsculpt kernel rebuild` compiles it again for a new version.
 - Full-disk encryption: LUKS2, unlocked with a passphrase.
 - Bootloaders: GRUB, systemd-boot and Limine. Limine on BIOS computers only works with Arch and Alpine so far.
 - Windows dual-boot, on a disk with free space or by making Windows' partition smaller.
@@ -28,7 +28,7 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Apps from the catalog, with vendors' own repos and extra kernels on Debian, Ubuntu and Fedora.
 - Live ISO that starts with Secure Boot on, with speech and braille. Installing to another disk from a running Linux, and over the network without questions.
 - Secure Boot on installed Debian, Ubuntu and Fedora systems, with GRUB and the distro's own kernel.
-- Rescue: finds out why a system doesn't start, and repairs its bootloader or initramfs, undoes the last change, or replaces NVIDIA's driver.
+- Rescue: finds out why a system doesn't start, and repairs its bootloader or initramfs, undoes the last change, or replaces NVIDIA's driver or a compiled kernel.
 - Privacy: Tor for chosen apps or for all traffic, bridges, random MAC addresses and computer names, and sessions that are forgotten.
 - 17 presets: distro-like desktops on Arch, Debian, Ubuntu and Fedora, servers on Debian and Alpine, one for games, one for programming, and one for privacy.
 - Programming environments: 19 languages with their tools, frameworks and language servers, from mise, each language's own tool, or the distro.
@@ -44,7 +44,6 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 
 ### Planned
 
-- Kernels compiled from source, with a fallback kernel.
 - Desktops on Debian without systemd.
 - Other init systems: runit, s6 or dinit on more distros, where the distro supports it.
 - Unlocking encrypted disks with a TPM2 chip or FIDO2 key.
