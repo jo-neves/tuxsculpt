@@ -32,7 +32,7 @@ use self::{
     host::{DualBootArgs, MakeUsbArgs},
     inputs::SystemInputs,
     install::{ApplyArgs, ModeArg, PreflightArgs},
-    manage::{ForgetArgs, ManageArgs, UndoArgs},
+    manage::{ForgetArgs, KernelCommand, ManageArgs, UndoArgs},
     rescue::RescueArgs,
     wizard::WizardArgs,
 };
@@ -111,6 +111,9 @@ enum Command {
     AppleSiliconPrepare(PrepareArgs),
     /// Compare this system with what tuxsculpt applied last. Changes nothing.
     Status,
+    /// Work with a kernel that tuxsculpt compiled from source.
+    #[command(subcommand)]
+    Kernel(KernelCommand),
     /// Go back to how this system was before a change.
     Undo(UndoArgs),
     /// Delete what tuxsculpt remembers about this system. Changes nothing else.
@@ -369,6 +372,7 @@ fn execute(cli: Cli) -> Reply {
         Command::Continue(args) => continuing::run(&args, json),
         Command::AppleSiliconPrepare(args) => asahi::prepare(&args, json),
         Command::Status => manage::status(json),
+        Command::Kernel(KernelCommand::Rebuild(args)) => manage::rebuild_kernel(&args, json),
         Command::Undo(args) => manage::undo(&args, json),
         Command::Forget(args) => manage::forget(&args, json),
         Command::Rescue(args) => rescue::run(&args, json),
@@ -741,8 +745,9 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn what_a_rescue_runs_on_the_other_system_is_a_command() {
-        use crate::exec::rescue::repair::{OPEN_SOURCE_GRAPHICS, UNDO};
-        for args in [&UNDO[..], &OPEN_SOURCE_GRAPHICS] {
+        use crate::exec::rescue::repair::{APPLY, OPEN_SOURCE_GRAPHICS, UNDO};
+        let changed = [&APPLY[..], &OPEN_SOURCE_GRAPHICS].concat();
+        for args in [&UNDO[..], &APPLY, &changed] {
             let parsed = Cli::try_parse_from(["tuxsculpt"].iter().chain(args));
             assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
         }

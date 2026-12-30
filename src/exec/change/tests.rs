@@ -844,3 +844,54 @@ fn a_continued_change_still_creates_the_key() {
     computer.managed().apply(&resume).unwrap();
     assert!(made_a_key(&computer));
 }
+
+#[test]
+fn a_kernel_is_compiled_again_with_the_same_or_another_version() {
+    let kernel = json!({ "kernel": { "build": "source", "version": "7.3.11", "jobs": 2 } });
+    let computer = Computer::new(&kernel);
+    for version in [None, Some("7.3.12")] {
+        let plan = computer.managed().plan_rebuild(version).unwrap();
+        let step = |id: &str| plan.steps.iter().position(|step| step.id == id);
+        assert!(step("kernel.build").unwrap() < step("boot.install").unwrap());
+        assert_eq!(step("system.remove"), None);
+        assert_eq!(step("system.packages"), None);
+        let compiles = &plan.steps[step("kernel.build").unwrap()];
+        let version = version.unwrap_or("7.3.11");
+        assert_eq!(compiles.description, format!("Compile Linux {version}"));
+    }
+    let stop = computer.managed().plan_rebuild(Some("5.4")).unwrap_err();
+    assert_eq!(code(&stop), "invalid_version");
+
+    let stop = Computer::new(&json!({}))
+        .managed()
+        .plan_rebuild(None)
+        .unwrap_err();
+    assert_eq!(code(&stop), "no_compiled_kernel");
+}
+
+#[test]
+fn a_rebuild_needs_consent_and_is_recorded_with_its_version() {
+    let kernel = json!({ "kernel": { "build": "source", "version": "7.3.11" } });
+    let computer = Computer::new(&kernel);
+    let unasked = Request {
+        agreed: Vec::new(),
+        ..request(&NO_SECRETS)
+    };
+    let stop = computer
+        .managed()
+        .rebuild(Some("7.3.12"), &unasked)
+        .unwrap_err();
+    assert_eq!(code(&stop), "needs_confirmation");
+
+    // The pretended compiler makes nothing, which stops the change.
+    let agreed = request(&NO_SECRETS);
+    let stop = computer
+        .managed()
+        .rebuild(Some("7.3.12"), &agreed)
+        .unwrap_err();
+    assert!(stop.log.is_some(), "{stop:#?}");
+    let (record, _) = computer.managed().unfinished().unwrap().unwrap();
+    let version = |applied: &plan::Applied| applied.config.kernel.clone().unwrap().version;
+    assert_eq!(version(&record.after).as_deref(), Some("7.3.12"));
+    assert_eq!(version(&record.before.applied).as_deref(), Some("7.3.11"));
+}

@@ -9,7 +9,7 @@ use crate::{
         Config,
         hardware::{ComputePlatform, HybridGraphics},
         software::{AurHelper, PackageManager},
-        system::{DistroName, KernelBuild},
+        system::DistroName,
     },
     resolve::{Resolved, Selection},
 };
@@ -241,7 +241,7 @@ fn extras(resolved: &Resolved) -> Vec<Extra> {
 /// Returns the version the config wants, for a kernel package that keeps old ones.
 fn pinned_version(config: &Config, key: &str) -> Option<String> {
     let kernel = config.kernel.as_ref()?;
-    let is_chosen_kernel = key.starts_with("kernel.") && kernel.build != Some(KernelBuild::Source);
+    let is_chosen_kernel = key.starts_with("kernel.") && !kernel.is_from_source();
     kernel.version.clone().filter(|_| is_chosen_kernel)
 }
 
@@ -263,10 +263,8 @@ fn uses_custom(config: &Config, manager: PackageManager) -> bool {
 /// Returns the packages of a driver that's already compiled for every kernel in the plan. Compiling
 /// it takes longer, also after each update, and can fail.
 fn prebuilt(resolved: &Resolved, entry: &Entry) -> Option<Vec<Source>> {
-    let kernel = resolved.config.kernel.as_ref();
-    let is_from_source = kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source));
     let keys = || resolved.selections.iter().map(|selection| &selection.key);
-    if is_from_source || keys().any(|key| key.starts_with(SURFACE_KERNEL)) {
+    if resolved.compiled_kernel().is_some() || keys().any(|key| key.starts_with(SURFACE_KERNEL)) {
         return None;
     }
     let kernels: Vec<_> = keys()

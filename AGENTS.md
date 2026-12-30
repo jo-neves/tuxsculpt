@@ -159,6 +159,19 @@ When one of these downloads fails, the exit code is 3 for `apply`, because no di
 | `wrong_signature` | A downloaded file isn't the one that was released. **Don't work around it.** Tell the user. |
 | `no_release` | This `tuxsculpt` isn't from a release, so there's nothing to download. Use `--toolbox`, or `--linux-program` on a Mac. |
 
+**A kernel compiled from source** (`kernel.build` set to `source`) can take hours, and `apply` only returns when it's done. The `compiles_kernel` warning says about how long. **Tell the user before you start.**
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `invalid_version`, `invalid_source` | 2 | There's no kernel to compile with this `version` or `from`. |
+| `needs_this_computer` | 2 | `localmodconfig` only works on the computer to install. |
+| `compiles_kernel`, `little_memory`, `only_drivers_in_use`, `no_fallback_kernel` | 0 | Warnings about time and space, memory, missing drivers, and having no other kernel to start. |
+| `file_not_found` | 3 | A patch or file with options isn't there. |
+| `not_enough_free_space` | 3 | An installed system has too little room to compile. |
+| `kernel_not_downloaded` | 4 | The source code couldn't be downloaded. |
+| `wrong_signature` | 4 | The kernel's maintainers didn't sign the source code. **Don't work around it.** Tell the user. |
+| `patch_failed`, `kernel_option_missing`, `kernel_not_compiled` | 4 | A patch doesn't fit this version, the options leave out what the system needs to start, or compiling failed. |
+
 **Secure Boot:** when it's on, the config can only have what the distro signed: Debian, Ubuntu or Fedora with GRUB and the distro's own kernel. Otherwise the problem is `not_signed`, with the option at `path`, or `secure_boot_on`. Setting `boot.secure_boot` to `none` installs it anyway, but the system only starts after someone turns Secure Boot off. **Ask the user first.**
 
 **Without anyone there:** a computer that starts the toolbox over the network installs the config in its boot options, `tuxsculpt.config=<https URL>` and `tuxsculpt.config_sha256=<hash>`. `tuxsculpt.i_understand_data_risk` and `tuxsculpt.allow_scripts` are the flags with the same names. It runs `tuxsculpt apply --from-boot-options`, which is only for this and refuses those flags. The code `missing_boot_option` means that one is missing.
@@ -251,7 +264,7 @@ tuxsculpt rescue --system /dev/sda2 --fix initramfs --fix bootloader --yes --jso
 ```
 
 - **Without `--fix`, nothing changes.** `systems` has each installed system, with its `device`, `name`, whether tuxsculpt installed it (`managed`), its `problems` and the `fixes` that can be used. `locked` lists encrypted partitions: set `tuxsculpt_disk_passphrase` to look into them.
-- **`--fix`** is `bootloader`, `initramfs`, `undo` or `open-source-graphics`. **Ask the user before you add `--yes`.**
+- **`--fix`** is `bootloader`, `initramfs`, `undo`, `open-source-graphics` or `fallback-kernel`. **Ask the user before you add `--yes`.**
 - **`problems` in the result** is what's still wrong after the repair. The exit code is 0 even when something is left.
 - `--shell` opens a shell inside the system. It reads commands from standard input.
 
@@ -282,6 +295,7 @@ tuxsculpt undo --plan-id <id> --yes --json
 - **`undo <number>`** also undoes every later change.
 - **`managed_by_ansible` and `managed_by_nix`** in `warnings` mean that Ansible or Home Manager may undo a part of the change. tuxsculpt doesn't edit their files, so tell the user.
 - **If a change stops,** the exit code is 4 or 8. Continue with the same command and `--resume`, or go back with `undo`. Other changes are refused with `unfinished_change` until then.
+- **`kernel rebuild`** compiles a kernel from source again, with the options, patches and files of the install. `--version <version>` changes its version. Like `undo`, it takes `--dry-run`, `--plan-id`, `--yes` and `--overwrite-edited-files`, and returns what `apply` does. Continue it with `apply --resume`.
 - **`forget --yes`** deletes the records, so the system can't be changed or undone with `tuxsculpt` anymore. Ask the user first.
 
 | Code | Exit code | Meaning |
@@ -292,6 +306,7 @@ tuxsculpt undo --plan-id <id> --yes --json
 | `newer_state` | 3 | A newer `tuxsculpt` changed this system. `message` says which version is needed. |
 | `hardware_unknown` | 3 | Detecting the hardware failed, so a change could remove what it needs. |
 | `unfinished_change` | 3 | Continue or undo the last change first. |
+| `no_compiled_kernel` | 3 | `kernel rebuild` only works when the kernel was compiled from source. |
 | `nothing_to_undo`, `unknown_change` | 3 | There's no such change. |
 | `plan_changed` | 3 | The plan isn't the one the user reviewed. |
 

@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 mod desktops;
+#[cfg(unix)]
 mod dev_envs;
 #[cfg(unix)]
 mod distros;
@@ -10,6 +11,8 @@ mod drift;
 mod dual_boot;
 #[cfg(unix)]
 mod e2e;
+#[cfg(unix)]
+mod kernels;
 #[cfg(unix)]
 mod manage;
 #[cfg(unix)]
@@ -35,6 +38,8 @@ const USAGE: &str = "Usage:
   cargo xtask e2e --check     Only start the systems that the last run installed
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
   cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine
+  cargo xtask kernels <iso> [name...]   Install with a kernel compiled from source, which takes long
+  cargo xtask kernels --check [name...] Only check what the last run installed
   cargo xtask dual-boot <iso> <windows-iso> [name...]  The same next to Windows
   cargo xtask windows <windows-iso> <tuxsculpt.exe> [name...]  Run tuxsculpt in Windows: reboot, usb
   cargo xtask manage <iso> [name...]    Install, change the desktop and apps, and undo it
@@ -89,6 +94,8 @@ fn machine_task(args: &[&str]) -> Result<String, String> {
         ["desktops", iso, names @ ..] => desktops::run(Path::new(iso), names),
         ["distros", "--check", names @ ..] => distros::check(names),
         ["distros", iso, names @ ..] => distros::run(Path::new(iso), names),
+        ["kernels", "--check", names @ ..] => kernels::check(names),
+        ["kernels", iso, names @ ..] => kernels::run(Path::new(iso), names),
         ["dual-boot", iso, windows, names @ ..] => {
             dual_boot::run(Path::new(iso), Path::new(windows), names)
         }

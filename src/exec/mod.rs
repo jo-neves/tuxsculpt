@@ -293,6 +293,20 @@ pub(crate) fn status() -> Result<Status, Stop> {
     change::this_system(&this_computer())?.status()
 }
 
+/// Plans compiling this system's kernel again, as `version` or as the one it has now.
+pub(crate) fn plan_kernel_rebuild(version: Option<&str>) -> Result<Plan, Stop> {
+    change::this_system(&this_computer())?.plan_rebuild(version)
+}
+
+/// Compiles this system's kernel again, as `version` or as the one it has now.
+pub(crate) fn rebuild_kernel(version: Option<&str>, request: &Request) -> Result<Changed, Stop> {
+    let _lock = preflight::is_root().then(prepare).transpose()?;
+    let system = this_computer();
+    let managed = change::this_system(&system)?;
+    system.cancel.listen().map_err(|error| no_signals(&error))?;
+    managed.rebuild(version, request)
+}
+
 /// Plans going back to before change `number`, or before the last one.
 pub(crate) fn plan_undo(number: Option<u32>) -> Result<Plan, Stop> {
     change::this_system(&this_computer())?.plan_undo(number)

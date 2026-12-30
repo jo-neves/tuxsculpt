@@ -447,6 +447,10 @@ fn computers_that_cannot_do_it_are_told_first() {
     files["post_install"] =
         json!({ "files": [{ "source": "a.txt", "destination": "/etc/a.txt" }] });
     assert_eq!(refused(&files), (2, "local_file".to_owned()));
+    let mut kernel = second.clone();
+    kernel["kernel"] =
+        json!({ "build": "source", "version": "7.3.11", "config": { "base": "./my.config" } });
+    assert_eq!(refused(&kernel), (2, "local_file".to_owned()));
 
     let mut hardware = windows_hardware();
     hardware["firmware"] = json!("Legacy");

@@ -15,13 +15,14 @@ use std::{
 };
 
 use serde::Serialize;
+use serde_json::json;
 
 use self::{
     check::Facts,
     devices::Device,
     fstab::Entry,
     mount::{Access, Mounts},
-    repair::Repair,
+    repair::{OPEN_SOURCE_GRAPHICS, Repair},
 };
 use super::{
     CONFIRM, FOLDER, Failure, MISSING_SECRET, Reason, Stop, TARGET,
@@ -32,7 +33,7 @@ use super::{
     target::{EFI_VARIABLES, Installer, chroot::Chroot, fedora, graphics::NVIDIA_FILES},
 };
 use crate::{
-    config::system::DistroName,
+    config::{Config, system::DistroName},
     detect::linux,
     diagnostic::Diagnostic,
     plan::{Mode, Plan},
@@ -56,6 +57,8 @@ pub(crate) enum Fix {
     Undo,
     /// Replace NVIDIA's driver.
     OpenSourceGraphics,
+    /// Replace the compiled kernel with the distro's own.
+    FallbackKernel,
     /// Build the initramfs again.
     Initramfs,
     /// Install the bootloader again.
@@ -68,6 +71,7 @@ impl Fix {
         match self {
             Self::Undo => "undo",
             Self::OpenSourceGraphics => "open-source-graphics",
+            Self::FallbackKernel => "fallback-kernel",
             Self::Initramfs => "initramfs",
             Self::Bootloader => "bootloader",
         }
@@ -113,7 +117,6 @@ struct Installation {
     volume: Option<String>,
     distro: Option<DistroName>,
     fstab: Vec<Entry>,
-    state: Option<State>,
     found: FoundSystem,
 }
 
@@ -145,6 +148,7 @@ pub(crate) fn fix(
     let order = [
         Fix::Undo,
         Fix::OpenSourceGraphics,
+        Fix::FallbackKernel,
         Fix::Initramfs,
         Fix::Bootloader,
     ];
@@ -454,6 +458,8 @@ impl Look<'_> {
                 .any(|file| state.files.contains_key(*file));
             (has_nvidia, !state.changes.is_empty())
         });
+        let applied = state.as_ref().map(|state| &state.applied.config);
+        let has_fallback = applied.is_some_and(|config| with_fallback_kernel(config).is_some());
         let mut problems = check::problems(
             self.folder,
             &Facts {
@@ -474,6 +480,7 @@ impl Look<'_> {
         let fixes = [
             (Fix::Undo, is_known && has_changes),
             (Fix::OpenSourceGraphics, is_known && has_nvidia),
+            (Fix::FallbackKernel, is_known && has_fallback),
             (Fix::Initramfs, is_known),
             (Fix::Bootloader, is_known),
         ]
@@ -496,7 +503,6 @@ impl Look<'_> {
             subvolume,
             distro,
             fstab,
-            state,
             found,
         }))
     }
@@ -505,7 +511,12 @@ impl Look<'_> {
 /// Returns what has to be mounted for `fixes`. `tuxsculpt` takes files on a part that isn't there for
 /// removed ones, and then refuses to undo a change.
 fn parts(fixes: &[Fix]) -> fn(&Entry) -> bool {
-    let changes = |fix: &Fix| matches!(fix, Fix::Undo | Fix::OpenSourceGraphics);
+    let changes = |fix: &Fix| {
+        matches!(
+            fix,
+            Fix::Undo | Fix::OpenSourceGraphics | Fix::FallbackKernel
+        )
+    };
     if fixes.iter().any(changes) {
         Entry::can_have_changes
     } else {
@@ -586,7 +597,8 @@ fn repair(
     };
     let chroot = Chroot { runner };
     let shares_dns = chroot.share_dns_if_missing(Path::new(TARGET))?;
-    let mut result = do_fixes(runner, cancel, installation, distro, fixes, secrets);
+    let root = Path::new(TARGET);
+    let mut result = do_fixes(runner, cancel, root, installation, distro, fixes, secrets);
     if shares_dns {
         result = result.and(chroot.stop_sharing_dns());
     }
@@ -600,6 +612,7 @@ fn repair(
 fn do_fixes(
     runner: &dyn Runner,
     cancel: &Cancel,
+    root: &Path,
     installation: &Installation,
     distro: DistroName,
     fixes: &[Fix],
@@ -607,27 +620,32 @@ fn do_fixes(
 ) -> Result<(), Failure> {
     let repair = Repair {
         runner,
-        root: Path::new(TARGET),
+        root,
         distro,
         disk: &installation.device.disk,
         fstab: &installation.fstab,
         has_t2: linux::detect().is_ok_and(|hardware| hardware.apple_t2),
     };
+    // Read for each fix, because the ones before it can change the system's config.
+    let state = || State::read(root).map_err(|problem| Failure::Problem(Box::new(problem)));
     for fix in fixes {
         cancel.check()?;
         eprintln!("{}…", doing(*fix));
         match fix {
             Fix::Undo => repair.undo()?,
             Fix::OpenSourceGraphics => {
-                let config = installation
-                    .state
-                    .as_ref()
-                    .map(|state| serde_json::to_string(&state.applied.config));
-                let config = config.transpose().ok().flatten().unwrap_or_default();
-                repair.open_source_graphics(&config)?;
+                if let Some(state) = state()? {
+                    repair.apply(&state.applied.config, &OPEN_SOURCE_GRAPHICS)?;
+                }
+            }
+            Fix::FallbackKernel => {
+                let config = state()?.and_then(|state| with_fallback_kernel(&state.applied.config));
+                if let Some(config) = config {
+                    repair.apply(&config, &[])?;
+                }
             }
             Fix::Initramfs => repair.initramfs()?,
-            Fix::Bootloader => match installation.state.as_ref().and_then(known) {
+            Fix::Bootloader => match state().ok().flatten().as_ref().and_then(known) {
                 Some((plan, resolved)) => {
                     let mut installer = Installer::new(runner, &resolved, &plan, secrets);
                     repair.known_bootloader(&mut installer)?;
@@ -654,10 +672,30 @@ fn label(chroot: Chroot, fstab: &[Entry]) -> Result<(), Failure> {
     fedora::label_files(chroot, fat)
 }
 
+/// Returns the config of a system with a compiled kernel, with only the fallback kernel that's
+/// installed next to it. `None` when it doesn't have both.
+fn with_fallback_kernel(config: &Config) -> Option<Config> {
+    let kernel = config.kernel.as_ref()?;
+    if !kernel.is_from_source() || kernel.fallback_kernel == Some(false) {
+        return None;
+    }
+    let selections = resolve(config, None)?.selections;
+    let mut variants = selections
+        .iter()
+        .filter_map(|selection| selection.key.strip_prefix("kernel.official."));
+    let kernel =
+        json!({ "build": "precompiled", "source": "official", "variant": variants.next()? });
+    Some(Config {
+        kernel: serde_json::from_value(kernel).ok(),
+        ..config.clone()
+    })
+}
+
 fn doing(fix: Fix) -> &'static str {
     match fix {
         Fix::Undo => "Undoing the last change",
         Fix::OpenSourceGraphics => "Switching to the open-source graphics driver",
+        Fix::FallbackKernel => "Switching to the distro's own kernel",
         Fix::Initramfs => "Building the initramfs",
         Fix::Bootloader => "Installing the bootloader",
     }
@@ -739,12 +777,18 @@ fn boot_code(disk: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::{
         config::system::Firmware,
-        exec::testing::{Recorder, dual_boot, windows_computer},
+        exec::{
+            command::{Cmd, Files},
+            testing::{Recorder, dual_boot, plan_for, resolved, windows_computer},
+        },
+        plan::Applied,
     };
 
     const DEBIAN: &str = "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nID=debian\n";
@@ -1036,8 +1080,81 @@ mod tests {
         };
         assert!(mounted(&[Fix::Undo, Fix::Initramfs]));
         assert!(mounted(&[Fix::OpenSourceGraphics]));
+        assert!(mounted(&[Fix::FallbackKernel]));
         // Fedora's files get new labels afterwards, and nothing changed in these.
         assert!(!mounted(&[Fix::Initramfs, Fix::Bootloader]));
+    }
+
+    #[test]
+    fn a_compiled_kernel_is_replaced_with_the_one_next_to_it() {
+        let config = |changes: &Value| {
+            let kernel = json!({ "build": "source", "version": "7.3.11" });
+            let mut all = json!({ "kernel": kernel });
+            json_patch::merge(&mut all, changes);
+            crate::exec::testing::config(&all)
+        };
+        for (distro, variant) in [("arch", "lts"), ("debian", "default"), ("alpine", "lts")] {
+            let changed = with_fallback_kernel(&config(&json!({ "distro": { "name": distro } })));
+            let kernel = serde_json::to_value(changed.unwrap().kernel).unwrap();
+            let expected =
+                json!({ "build": "precompiled", "source": "official", "variant": variant });
+            assert_eq!(kernel, expected, "{distro}");
+        }
+        let alone = config(&json!({ "kernel": { "fallback_kernel": false } }));
+        assert!(with_fallback_kernel(&alone).is_none());
+        assert!(with_fallback_kernel(&crate::exec::testing::config(&json!({}))).is_none());
+    }
+
+    #[test]
+    fn a_fix_keeps_what_the_one_before_it_changed() {
+        /// A system whose config changes when its graphics driver does.
+        struct Computer<'a>(Recorder, &'a Path);
+
+        impl Runner for Computer<'_> {
+            fn run(&self, command: &Cmd) -> Result<String, Failure> {
+                if command.to_string().contains("graphics.policy=open-source") {
+                    save(self.1, "open-source");
+                }
+                self.0.run(command)
+            }
+
+            fn wait(&self, delay: Duration) -> Result<(), Failure> {
+                self.0.wait(delay)
+            }
+
+            fn files(&self) -> Files {
+                self.0.files()
+            }
+        }
+
+        fn save(root: &Path, policy: &str) {
+            let changes = json!({
+                "graphics": { "policy": policy },
+                "kernel": { "build": "source", "version": "7.3.11" },
+            });
+            let applied = Applied::new(&plan_for(&changes), &resolved(&changes).config);
+            State::from_asahi(applied).save(root).unwrap();
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("var/lib/tuxsculpt")).unwrap();
+        save(root.path(), "proprietary");
+        let runner = Computer(Recorder::default(), root.path());
+        let fixes = [Fix::OpenSourceGraphics, Fix::FallbackKernel];
+        do_fixes(
+            &runner,
+            &Cancel::default(),
+            root.path(),
+            &debian(),
+            DistroName::Arch,
+            &fixes,
+            &Secrets::default(),
+        )
+        .unwrap();
+        let commands = runner.0.commands.borrow();
+        let is_config = |command: &&Cmd| command.has_input("\"build\":\"precompiled\"");
+        let config = commands.iter().find(is_config).unwrap();
+        assert!(config.has_input("\"policy\":\"open-source\""));
     }
 
     #[test]

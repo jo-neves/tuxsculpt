@@ -111,6 +111,16 @@ headers.arch = ["repo:arch-mact2/linux-lts-t2-headers"]
 headers.debian = ["repo:t2linux/linux-t2-lts"]
 headers.ubuntu = ["repo:t2linux/linux-t2-lts"]
 
+# What compiles a kernel, checks its signature and packages it.
+["kernel.build.source"]
+details = "It takes from 10 minutes to several hours, and up to 25 GB of space while it runs. The distro's own kernel stays installed, in case the compiled one doesn't start. Run \"tuxsculpt kernel rebuild\" for each new version, because updates of the system don't include it."
+pick_if = "You need a patch, a version or an option that no kernel package has."
+install.arch = ["base-devel", "bc", "cpio", "gawk", "git", "libelf", "pahole", "perl", "python", "rsync", "xz", "zstd"]
+install.debian = ["bc", "bison", "build-essential", "cpio", "debhelper", "dwarves", "flex", "gawk", "git", "gpgv", "kmod", "libdw-dev", "libelf-dev", "libssl-dev", "python3", "rsync", "xz-utils", "zstd"]
+install.ubuntu = ["bc", "bison", "build-essential", "cpio", "debhelper", "dwarves", "flex", "gawk", "git", "gpgv", "kmod", "libdw-dev", "libelf-dev", "libssl-dev", "python3", "rsync", "xz-utils", "zstd"]
+install.fedora = ["bc", "binutils", "bison", "cpio", "diffutils", "dwarves", "elfutils-devel", "elfutils-libelf-devel", "flex", "gawk", "gcc", "git-core", "gnupg2-verify", "hostname", "make", "openssl", "openssl-devel", "patch", "perl", "python3", "rpm-build", "rsync", "xz", "zstd"]
+install.alpine = ["abuild", "bash", "bc", "bison", "build-base", "cpio", "diffutils", "elfutils-dev", "flex", "gawk", "git", "gmp-dev", "gpgv", "kmod", "linux-headers", "mpc1-dev", "mpfr-dev", "openssl", "openssl-dev", "pahole", "patch", "perl", "python3", "rsync", "tar", "xz", "zstd"]
+
 # --- Init systems ---
 ["init.systemd"]
 details = "The default on Arch, Debian, Ubuntu and Fedora. Alpine doesn't support it."

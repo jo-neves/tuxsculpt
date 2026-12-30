@@ -2485,10 +2485,10 @@
               "type": "null"
             }
           ],
-          "description": "Only for `source`: `kernel.org`, or a Git reference."
+          "description": "Only for `source`: `kernel.org`, or the HTTPS address of a Git repository, whose tag or branch\nis then `version`. `kernel.org` when no config sets it."
         },
         "jobs": {
-          "description": "Only for `source`: number of parallel build jobs.",
+          "description": "Only for `source`: number of parallel build jobs. As many as the processor and the memory\nallow when no config sets it.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,

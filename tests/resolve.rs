@@ -151,11 +151,11 @@ fn a_source_kernel_keeps_a_precompiled_one_as_a_fallback() {
     assert!(
         keys(&resolved("fedora", &source(Value::Null), &[])).contains(&"kernel.official.default")
     );
-    assert!(
-        !keys(&resolved("arch", &source(json!(false)), &[]))
-            .iter()
-            .any(|key| key.starts_with("kernel."))
-    );
+    let alone = resolved("arch", &source(json!(false)), &[]);
+    let mut kernels = keys(&alone);
+    kernels.retain(|key| key.starts_with("kernel."));
+    // Only what compiles it.
+    assert_eq!(kernels, ["kernel.build.source"]);
 }
 
 #[test]

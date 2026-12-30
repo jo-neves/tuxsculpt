@@ -10,7 +10,7 @@ use crate::{
     config::system::{DistroName, Firmware},
     exec::{
         Failure, succeeded,
-        target::{chroot::Chroot, storage::KEPT},
+        target::{chroot::Chroot, kernel, storage::KEPT},
     },
     resolve::Resolved,
 };
@@ -177,7 +177,8 @@ kernel-install add \"$1\" \"$kernel\" \"$initramfs\" >&2
 ";
 
 /// Returns the script that turns kernel-install's entries in the folder `entries` into Limine's
-/// menu, newest kernel first, and writes it to each of `folders`.
+/// menu, and writes it to each of `folders`. The kernel that `tuxsculpt` compiled comes first, and then
+/// the newest one.
 fn menu_script(
     entries: &str,
     token: &str,
@@ -187,6 +188,7 @@ fn menu_script(
     folders: &[String],
 ) -> String {
     let folders = folders.join(" ");
+    let own = kernel::NAME;
     format!(
         r#"#!/bin/sh
 # Written by tuxsculpt. Lists every kernel that kernel-install added in Limine's menu.
@@ -195,7 +197,10 @@ umask 077
 menu() {{
     cat <<'END'
 {start}END
-    find {entries} -name '{token}-*.conf' | sort --version-sort --reverse | while read -r entry; do
+    {{
+        find {entries} -name '{token}-*{own}.conf'
+        find {entries} -name '{token}-*.conf' ! -name '*{own}.conf' | sort --version-sort --reverse
+    }} | while read -r entry; do
         awk -v volume='{volume}' '
             {{ key = $1; sub(/^[^ \t]+[ \t]+/, "") }}
             key == "initrd" {{ modules = modules "    module_path: " volume $0 "\n"; next }}
@@ -359,6 +364,33 @@ mod tests {
         assert!(
             menu.has_input("cmdline: root=UUID=1111-2222 modules="),
             "{menu:?}"
+        );
+    }
+
+    #[test]
+    fn a_compiled_kernel_comes_first() {
+        let names = "vmlinuz-linux\nvmlinuz-linux-tuxsculpt\n";
+        let runner = Recorder::default().answer("find /boot", names);
+        install(Chroot { runner: &runner }, &arch("uefi"), &alone()).unwrap();
+        let menu = runner.find("limine.conf");
+        assert!(menu.has_input("timeout: 3\n\n/Arch (linux-tuxsculpt)\n"));
+        assert!(menu.has_input("\n/Arch (linux)\n"));
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_str().unwrap();
+        for version in ["6.12.0", "6.9-tuxsculpt", "7.0"] {
+            let entry = format!("title Debian\nversion {version}\n");
+            fs::write(format!("{root}/debian-{version}.conf"), entry).unwrap();
+        }
+        let script = menu_script(root, "debian", "boot():", "", "", &[root.to_owned()]);
+        let status = Command::new("sh").args(["-c", &script]).status().unwrap();
+        assert!(status.success());
+        let menu = fs::read_to_string(format!("{root}/limine.conf")).unwrap();
+        let titles: Vec<_> = menu.lines().filter(|line| line.starts_with('/')).collect();
+        let expected = ["6.9-tuxsculpt", "7.0", "6.12.0"];
+        assert_eq!(
+            titles,
+            expected.map(|version| format!("/Debian ({version})"))
         );
     }
 

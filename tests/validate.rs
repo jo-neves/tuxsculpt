@@ -359,7 +359,132 @@ fn the_kernel_config_base_must_be_known_or_a_path() {
         "unknown_id",
         "kernel.config.base",
     );
-    assert_fine("arch", &base("./my.config"));
+    let found = check("arch", &base("./my.config"));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:#?}");
+}
+
+fn source_kernel(changes: &Value) -> Value {
+    let mut kernel = json!({ "build": "source", "version": "6.12.8" });
+    json_patch::merge(&mut kernel, changes);
+    json!({ "kernel": kernel })
+}
+
+#[test]
+fn a_compiled_kernel_needs_a_released_version_that_can_be_packaged() {
+    for version in ["6.12", "6.12.8", "7.3.11", "10.0"] {
+        let found = check("arch", &source_kernel(&json!({ "version": version })));
+        assert!(!found.iter().any(Diagnostic::is_error), "{found:#?}");
+    }
+    for version in [
+        "6.11.9", "5.15.227", "7.4-rc1", "v7.3", "7", "7.3.11.1", "latest", "7.3 ", "7.3.0", "7.03",
+    ] {
+        assert_error(
+            "arch",
+            &source_kernel(&json!({ "version": version })),
+            "invalid_version",
+            "kernel.version",
+        );
+    }
+}
+
+#[test]
+fn a_compiled_kernel_can_come_from_a_git_repository() {
+    let from =
+        |from: &str, version: &str| source_kernel(&json!({ "from": from, "version": version }));
+    let fork = "https://example.com/linux.git";
+    let found = check("arch", &from(fork, "my/branch-7.4"));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:#?}");
+    for version in ["-x", "a b", "a..b", ""] {
+        assert_error(
+            "arch",
+            &from(fork, version),
+            "invalid_version",
+            "kernel.version",
+        );
+    }
+    for source in [
+        "http://example.com/linux.git",
+        "linux-next",
+        "git@example.com:linux",
+    ] {
+        assert_error(
+            "arch",
+            &from(source, "7.4"),
+            "invalid_source",
+            "kernel.from",
+        );
+    }
+}
+
+#[test]
+fn says_what_compiling_a_kernel_costs() {
+    let cost = |changes: &Value, hardware: Option<&Hardware>| {
+        let found = check_on("arch", &source_kernel(changes), hardware);
+        let cost = found
+            .into_iter()
+            .find(|problem| problem.code == "compiles_kernel");
+        cost.unwrap().message
+    };
+    let mut hardware = computer(&[]);
+    hardware.cpu.threads = 8;
+    let all = cost(&json!({}), Some(&hardware));
+    assert!(
+        all.contains("25 GB") && all.contains("about 70 minutes"),
+        "{all}"
+    );
+    let slow = cost(&json!({ "jobs": 1 }), Some(&hardware));
+    assert!(slow.contains("about 9 hours"), "{slow}");
+    let local = cost(
+        &json!({ "config": { "base": "localmodconfig" } }),
+        Some(&hardware),
+    );
+    assert!(
+        local.contains("10 GB") && local.contains("about 10 minutes"),
+        "{local}"
+    );
+    let unknown = cost(&json!({}), None);
+    assert!(
+        !unknown.contains("minutes") && !unknown.contains("hours"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn warns_when_compiling_a_kernel_needs_more_memory() {
+    let mut hardware = computer(&[]);
+    hardware.memory_bytes = Some(8 * GIB);
+    let check = |jobs: u16| {
+        check_on(
+            "arch",
+            &source_kernel(&json!({ "jobs": jobs })),
+            Some(&hardware),
+        )
+    };
+    assert_has(
+        &check(16),
+        Severity::Warning,
+        "little_memory",
+        "kernel.jobs",
+    );
+    assert!(
+        !check(8)
+            .iter()
+            .any(|problem| problem.code == "little_memory")
+    );
+}
+
+#[test]
+fn a_kernel_with_only_the_drivers_in_use_is_for_this_computer() {
+    let local = json!({ "config": { "base": "localmodconfig" } });
+    assert_warning(
+        "arch",
+        &source_kernel(&local),
+        "only_drivers_in_use",
+        "kernel.config.base",
+    );
+    let mut image = source_kernel(&local);
+    image["disk"] = json!({ "target": "image", "image": { "size": "64G" } });
+    assert_error("arch", &image, "needs_this_computer", "kernel.config.base");
 }
 
 // --- Boot ---

@@ -4,6 +4,7 @@ pub(super) mod alpine;
 pub(super) mod apple;
 pub(super) mod apt;
 pub(super) mod boot;
+mod builder;
 pub(super) mod chroot;
 mod desktop;
 mod dotfiles;
@@ -14,6 +15,7 @@ mod handover;
 mod home;
 pub(super) mod init;
 pub(super) mod inventory;
+pub(super) mod kernel;
 mod packages;
 mod palette;
 mod printing;
@@ -465,6 +467,9 @@ impl Work for Installer<'_> {
             Action::Unmount => self.storage.release(),
             Action::Bootstrap { .. } => self.bootstrap(),
             Action::AddRepo { repo, .. } => self.add_repo(repo),
+            Action::BuildKernel { .. } => kernel::build(chroot, self.resolved, &|packages| {
+                self.install_packages(Manager::Native, packages)
+            }),
             Action::InstallPackages { manager, packages } => {
                 self.install_packages(*manager, packages)
             }

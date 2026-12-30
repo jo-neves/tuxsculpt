@@ -434,9 +434,10 @@ pub(crate) fn local_files(config: &Config) -> Vec<String> {
     // A config only holds text, numbers, lists and maps with text keys, which always convert.
     let mut config = serde_json::to_value(config).expect("a config converts to JSON");
     let mut fields = Vec::new();
-    for pattern in LOCAL_PATHS {
+    for pattern in LOCAL_PATHS.into_iter().chain([KERNEL_CONFIG_BASE]) {
         let mut paths = Vec::new();
         strings_at(&mut config, pattern, &mut paths);
+        paths.retain(|path| pattern != KERNEL_CONFIG_BASE || looks_like_a_path(path));
         if !paths.is_empty() {
             fields.push(field_name(pattern));
         }

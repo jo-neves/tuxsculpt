@@ -7,7 +7,7 @@ use super::{
     command::{self, Runner},
     succeeded,
     target::storage::{Storage, VOLUME_PREFIX, partial_image},
-    target::{alpine, apt, chroot::Chroot, system::PACMAN_LOCK},
+    target::{alpine, apt, chroot::Chroot, kernel, system::PACMAN_LOCK},
     tools::{self, HostManager},
 };
 use crate::{
@@ -46,6 +46,7 @@ pub(super) fn check(
     problems.extend(secure_boot(resolved));
     problems.extend(target_disk);
     problems.extend(files(plan));
+    problems.extend(kernel_files(resolved, None));
     problems.extend(leftovers(Path::new("/"), resolved));
     Ok(problems)
 }
@@ -73,6 +74,10 @@ pub(super) fn check_change(
     }
     problems.extend(battery(Path::new("/")));
     problems.extend(files(plan));
+    if compiles_kernel(plan) {
+        problems.extend(kernel_files(resolved, Some(Path::new("/"))));
+        problems.extend(build_space(resolved, free_bytes(Path::new("/var/lib"))));
+    }
     problems.extend(busy(runner, plan, resolved)?);
     Ok(problems)
 }
@@ -83,6 +88,7 @@ fn uses_network(plan: &Plan) -> bool {
         matches!(
             step.action,
             Action::AddRepo { .. }
+                | Action::BuildKernel { .. }
                 | Action::InstallPackages { .. }
                 | Action::InstallRelease { .. }
                 | Action::InstallTool { .. }
@@ -103,7 +109,9 @@ fn busy(
     let changes_packages = plan.steps.iter().any(|step| {
         matches!(
             step.action,
-            Action::InstallPackages { .. } | Action::RemovePackages { .. }
+            Action::BuildKernel { .. }
+                | Action::InstallPackages { .. }
+                | Action::RemovePackages { .. }
         )
     });
     // The others wait for each other, and leave no lock behind.
@@ -277,6 +285,54 @@ fn files(plan: &Plan) -> Vec<Diagnostic> {
         .collect()
 }
 
+fn compiles_kernel(plan: &Plan) -> bool {
+    let mut actions = plan.steps.iter().map(|step| &step.action);
+    actions.any(|action| matches!(action, Action::BuildKernel { .. }))
+}
+
+/// Finds patches and kernel settings that aren't there. A system that compiled its kernel before, in
+/// the folder `installed`, has copies of them.
+fn kernel_files(resolved: &Resolved, installed: Option<&Path>) -> Vec<Diagnostic> {
+    let has_copy = |path: &str| {
+        installed.is_some_and(|root| {
+            let folder = kernel::kept_folder(path);
+            root.join(folder.trim_start_matches('/')).is_dir()
+        })
+    };
+    let paths = resolved.compiled_kernel().map(kernel::paths);
+    paths
+        .into_iter()
+        .flatten()
+        .filter(|(_, path)| kernel::matching_files(path).is_empty() && !has_copy(path))
+        .map(|(field, path)| {
+            let message = format!("There's no file at {path}.");
+            Diagnostic::error("file_not_found", field, message).fix("Check the path in the config.")
+        })
+        .collect()
+}
+
+fn free_bytes(folder: &Path) -> Option<u64> {
+    let space = rustix::fs::statvfs(folder).ok()?;
+    Some(space.f_bavail.saturating_mul(space.f_frsize))
+}
+
+/// Checks that there's room to compile a kernel on a system in use. For an install, the size of the
+/// disk says it. `free` is unknown when it can't be read.
+fn build_space(resolved: &Resolved, free: Option<u64>) -> Option<Diagnostic> {
+    const GB: u64 = 1_000_000_000;
+    let needed = resolved.compiled_kernel()?.base().build_gigabytes();
+    let free = free? / GB;
+    if free >= needed {
+        return None;
+    }
+    let message =
+        format!("Compiling the kernel needs {needed} GB of free space, and there's {free} GB.");
+    Some(
+        Diagnostic::error("not_enough_free_space", "kernel.build", message)
+            .fix("Delete files you don't need, then try again."),
+    )
+}
+
 /// Finds what's still in use because an earlier install was killed. `root` is this computer's root
 /// folder.
 fn leftovers(root: &Path, resolved: &Resolved) -> Option<Diagnostic> {
@@ -399,6 +455,40 @@ mod tests {
             .collect();
         assert_eq!(paths, ["post_install.files", "post_install.scripts"]);
         assert_eq!(files(&plan_for(&json!({}))), []);
+    }
+
+    #[test]
+    fn the_files_for_a_kernel_must_exist_unless_the_system_has_copies() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("fix.patch"), "").unwrap();
+        let path = |name: &str| folder.path().join(name).display().to_string();
+        let resolved = resolved(&json!({ "kernel": {
+            "build": "source",
+            "version": "7.3.11",
+            "config": { "fragments": [path("my.config")] },
+            "patches": [path("*.patch"), path("*.diff")],
+        } }));
+        let missing = |installed: Option<&Path>| -> Vec<_> {
+            let problems = kernel_files(&resolved, installed);
+            problems
+                .into_iter()
+                .filter_map(|found| found.path)
+                .collect()
+        };
+        assert_eq!(missing(None), ["kernel.config.fragments", "kernel.patches"]);
+        let copy = kernel::kept_folder(&path("my.config"));
+        fs::create_dir_all(folder.path().join(copy.trim_start_matches('/'))).unwrap();
+        assert_eq!(missing(Some(folder.path())), ["kernel.patches"]);
+        assert_eq!(missing(None).len(), 2);
+    }
+
+    #[test]
+    fn compiling_a_kernel_needs_room() {
+        let resolved = resolved(&json!({ "kernel": { "build": "source", "version": "7.3.11" } }));
+        let with = |gigabytes: u64| build_space(&resolved, Some(gigabytes * 1_000_000_000));
+        assert_eq!(with(24).unwrap().code, "not_enough_free_space");
+        assert_eq!(with(25), None);
+        assert_eq!(build_space(&resolved, None), None);
     }
 
     /// Returns the Secure Boot problem of a config on a computer where it's on.

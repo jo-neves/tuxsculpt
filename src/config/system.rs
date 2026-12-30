@@ -90,13 +90,15 @@ pub struct Kernel {
     pub source: Option<CatalogId>,
     /// Only for `precompiled`: kernel variant, such as `lts`, `zen` or `hardened`.
     pub variant: Option<CatalogId>,
-    /// Only for `source`: `kernel.org`, or a Git reference.
+    /// Only for `source`: `kernel.org`, or the HTTPS address of a Git repository, whose tag or branch
+    /// is then `version`. `kernel.org` when no config sets it.
     pub from: Option<ItemName>,
     /// Only for `source`: kernel build configuration.
     pub config: Option<KernelConfig>,
     /// Only for `source`: patch files to apply. Accepts `*` patterns.
     pub patches: Option<Vec<String>>,
-    /// Only for `source`: number of parallel build jobs.
+    /// Only for `source`: number of parallel build jobs. As many as the processor and the memory
+    /// allow when no config sets it.
     #[schemars(range(min = 1))]
     pub jobs: Option<std::num::NonZeroU16>,
     /// Only for `source`: also install the distro's own kernel, in case the custom one doesn't
@@ -112,6 +114,59 @@ pub enum KernelBuild {
     Precompiled,
     /// Compile the kernel during the install.
     Source,
+}
+
+impl Kernel {
+    /// Where released kernels come from. The value of `from` when no config sets it.
+    pub(crate) const OFFICIAL_SOURCE: &str = "kernel.org";
+
+    /// Returns whether it's compiled during the install.
+    pub(crate) fn is_from_source(&self) -> bool {
+        self.build == Some(KernelBuild::Source)
+    }
+
+    /// Returns the Git repository with the source code. `None` for a release from kernel.org.
+    pub(crate) fn repository(&self) -> Option<&str> {
+        let from = self.from.as_ref().map(ItemName::as_str);
+        from.filter(|from| *from != Self::OFFICIAL_SOURCE)
+    }
+
+    /// Returns what the build configuration starts from.
+    pub(crate) fn base(&self) -> KernelBase<'_> {
+        let base = self
+            .config
+            .as_ref()
+            .and_then(|config| config.base.as_deref());
+        match base {
+            None | Some("distro") => KernelBase::Distro,
+            Some("defconfig") => KernelBase::Defconfig,
+            Some("localmodconfig") => KernelBase::Localmodconfig,
+            Some(path) => KernelBase::File(path),
+        }
+    }
+}
+
+/// What the build configuration of a kernel starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KernelBase<'a> {
+    /// The configuration of the distro's own kernel.
+    Distro,
+    /// The kernel's defaults for the processor.
+    Defconfig,
+    /// The distro's, with only the drivers that are in use.
+    Localmodconfig,
+    /// A complete `.config` file, or a word that means nothing.
+    File(&'a str),
+}
+
+impl KernelBase<'_> {
+    /// Returns how many GB compiling a kernel takes while it runs.
+    pub(crate) fn build_gigabytes(self) -> u64 {
+        match self {
+            Self::Defconfig | Self::Localmodconfig => 10,
+            Self::Distro | Self::File(_) => 25,
+        }
+    }
 }
 
 impl Check for Kernel {

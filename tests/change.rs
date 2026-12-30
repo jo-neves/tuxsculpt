@@ -135,6 +135,60 @@ fn a_new_kernel_can_start_before_the_old_one_is_removed() {
 }
 
 #[test]
+fn a_compiled_kernel_replaces_the_old_one_and_goes_again() {
+    let compiled = json!({ "kernel": { "build": "source", "version": "7.3.11" } });
+    let plan = changed("arch", &json!({}), &compiled);
+    let order = [
+        "system.packages",
+        "kernel.build",
+        "boot.install",
+        "system.remove",
+        "boot.refresh",
+    ];
+    assert!(
+        order.map(|id| position(&plan, id)).is_sorted(),
+        "{:#?}",
+        ids(&plan)
+    );
+
+    let plan = changed("arch", &compiled, &json!({}));
+    assert!(position(&plan, "boot.install") < position(&plan, "system.remove"));
+    let text = steps(&plan);
+    assert!(text.contains("linux-tuxsculpt"), "{text}");
+    assert!(!ids(&plan).contains(&"kernel.build"));
+
+    let newer = json!({ "kernel": { "build": "source", "version": "7.3.12" } });
+    let plan = changed("arch", &compiled, &newer);
+    assert!(position(&plan, "kernel.build") < position(&plan, "boot.install"));
+    assert!(!ids(&plan).contains(&"system.remove"));
+}
+
+#[test]
+fn a_compiled_kernel_is_only_compiled_again_when_it_changes() {
+    let about_compiling = |plan: &Plan| {
+        let mut warnings = plan.warnings.iter();
+        warnings.any(|warning| warning.code == "compiles_kernel")
+    };
+    let kernel = json!({ "build": "source", "version": "7.3.11" });
+    let compiled = json!({ "kernel": kernel });
+    let with_app = json!({ "kernel": kernel, "apps": { "catalog": ["firefox"] } });
+    let plan = changed("arch", &compiled, &with_app);
+    assert!(!ids(&plan).contains(&"kernel.build") && !about_compiling(&plan));
+
+    let with = |changes: Value| {
+        let mut kernel = kernel.clone();
+        json_patch::merge(&mut kernel, &changes);
+        changed("arch", &compiled, &json!({ "kernel": kernel }))
+    };
+    assert!(!ids(&with(json!({ "jobs": 2 }))).contains(&"kernel.build"));
+    let alone = with(json!({ "fallback_kernel": false }));
+    assert!(!ids(&alone).contains(&"kernel.build"));
+    assert!(steps(&alone).contains("linux-lts"), "{}", steps(&alone));
+    let patched = with(json!({ "patches": ["/fix.patch"] }));
+    assert!(ids(&patched).contains(&"kernel.build") && about_compiling(&patched));
+}
+
+#[test]
 fn what_needs_a_reinstall_is_refused() {
     let from = installed("arch", &json!({}));
     for (changes, path) in [

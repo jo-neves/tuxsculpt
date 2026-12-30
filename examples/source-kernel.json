@@ -4,7 +4,7 @@
   "kernel": {
     "build": "source",
     "from": "kernel.org",
-    "version": "6.12.8",
+    "version": "7.3.11",
     "config": { "base": "localmodconfig", "fragments": ["./my.config"] },
     "patches": ["./patches/*.patch"],
     "jobs": 8,

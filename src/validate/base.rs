@@ -9,14 +9,57 @@ use crate::{
         hardware::NetworkManager,
         software::GameLauncher,
         storage::{HomeEncryption, UnlockMethod},
-        system::{Bootloader, DistroName, Firmware, Init, KernelBuild, Libc, SecureBoot},
+        system::{Bootloader, DistroName, Firmware, Init, Kernel, KernelBase, Libc, SecureBoot},
     },
     diagnostic::Diagnostic,
-    resolve::T2_KERNEL,
+    resolve::{T2_KERNEL, jobs_in_memory, kernel_jobs},
 };
 
-const KERNEL_CONFIG_BASES: [&str; 3] = ["distro", "defconfig", "localmodconfig"];
+/// The first kernel that can package itself for Arch, and compiles modules the way that all of its
+/// packages expect.
+const OLDEST_KERNEL: (u32, u32) = (6, 12);
 const GIB: u64 = 1 << 30;
+
+/// Returns the first 2 numbers of a version from kernel.org, such as `6.12.8`. `None` for anything
+/// else, including release candidates, which aren't signed, and `7.3.0`, which is called `7.3` there.
+fn released_version(version: &str) -> Option<(u32, u32)> {
+    let is_number = |part: &str| {
+        let has_digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        has_digits && (part == "0" || !part.starts_with('0'))
+    };
+    let parts: Vec<_> = version.split('.').collect();
+    let has_zero_patch = parts.get(2) == Some(&"0");
+    if !parts.iter().copied().all(is_number) || parts.len() > 3 || has_zero_patch {
+        return None;
+    }
+    let mut numbers = parts.iter().map(|part| part.parse().ok());
+    Some((numbers.next()??, numbers.next()??))
+}
+
+fn is_git_reference(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._/+-".contains(character))
+}
+
+/// Returns how many minutes 1 job takes to compile a kernel, on a recent processor.
+fn compile_minutes(base: KernelBase) -> usize {
+    match base {
+        KernelBase::Localmodconfig | KernelBase::Defconfig => 80,
+        KernelBase::Distro | KernelBase::File(_) => 560,
+    }
+}
+
+/// Says roughly how long something takes.
+fn duration(minutes: usize) -> String {
+    if minutes < 100 {
+        return format!("{} minutes", minutes.next_multiple_of(5));
+    }
+    format!("{} hours", minutes.saturating_add(30) / 60)
+}
 
 impl Checker<'_> {
     pub(super) fn distro(&mut self) {
@@ -181,7 +224,7 @@ impl Checker<'_> {
         let Some(kernel) = &self.config.kernel else {
             return;
         };
-        if kernel.build != Some(KernelBuild::Source) {
+        if !kernel.is_from_source() {
             let keeps_old_versions = self
                 .resolved
                 .selections
@@ -205,7 +248,7 @@ impl Checker<'_> {
             kernel.version.is_some(),
             "kernel.version",
             "Compiling a kernel needs its version.",
-            "Set \"version\", like \"6.12.8\".",
+            "Set \"version\", like \"7.3.11\".",
         );
         if kernel.fallback_kernel == Some(false) {
             self.report(
@@ -217,34 +260,116 @@ impl Checker<'_> {
                 .fix("Remove \"fallback_kernel\" to also install the distro's kernel."),
             );
         }
-        let base = kernel
-            .config
-            .as_ref()
-            .and_then(|config| config.base.as_deref());
-        self.kernel_config_base(base.unwrap_or("distro"));
+        self.kernel_source(kernel);
+        self.kernel_config_base(kernel.base());
+        self.kernel_cost(kernel);
     }
 
-    fn kernel_config_base(&mut self, base: &str) {
-        const PATH: &str = "kernel.config.base";
-        if base == "localmodconfig" && self.resolved.hardware.is_none() {
+    /// Checks that there can be a kernel with this version where it comes from.
+    fn kernel_source(&mut self, kernel: &Kernel) {
+        if let Some(repository) = kernel.repository()
+            && !repository.starts_with("https://")
+        {
+            let message = format!("Kernels can't be compiled from \"{repository}\".");
             self.report(
-                Diagnostic::error(
-                    "needs_this_computer",
-                    PATH,
-                    "\"localmodconfig\" only includes drivers this computer uses, and the config is for another one.".to_owned(),
-                )
-                .fix("Use \"distro\", or run tuxsculpt on the computer you're installing."),
+                Diagnostic::error("invalid_source", "kernel.from", message).fix(
+                    "Use \"kernel.org\", or the address of a Git repository that starts with \"https://\".",
+                ),
             );
         }
-        if !KERNEL_CONFIG_BASES.contains(&base) && !base.contains(['/', '\\']) {
-            self.report(
+        let Some(version) = kernel.version.as_deref() else {
+            return;
+        };
+        let problem = if kernel.repository().is_some() {
+            (!is_git_reference(version)).then(|| {
+                let message = format!("\"{version}\" isn't the name of a Git tag or branch.");
+                (
+                    message,
+                    "Use a tag or a branch of the repository.".to_owned(),
+                )
+            })
+        } else {
+            let (major, minor) = OLDEST_KERNEL;
+            released_version(version).is_none_or(|version| version < OLDEST_KERNEL).then(|| {
+                let message = format!("tuxsculpt can't compile Linux {version}.");
+                let fix = format!(
+                    "Use a release from {major}.{minor} on, like \"7.3.11\". https://www.kernel.org lists them."
+                );
+                (message, fix)
+            })
+        };
+        if let Some((message, fix)) = problem {
+            let problem = Diagnostic::error("invalid_version", "kernel.version", message);
+            self.report(problem.fix(fix));
+        }
+    }
+
+    fn kernel_config_base(&mut self, base: KernelBase) {
+        const PATH: &str = "kernel.config.base";
+        match base {
+            KernelBase::Localmodconfig
+                if self.resolved.hardware.is_none() || self.resolved.is_image() =>
+            {
+                self.report(
+                    Diagnostic::error(
+                        "needs_this_computer",
+                        PATH,
+                        "\"localmodconfig\" only includes drivers this computer uses, and the config is for another one.".to_owned(),
+                    )
+                    .fix("Use \"distro\", or run tuxsculpt on the computer you're installing."),
+                );
+            }
+            KernelBase::Localmodconfig => self.report(
+                Diagnostic::warning(
+                    "only_drivers_in_use",
+                    PATH,
+                    "The compiled kernel only has drivers for what's connected while it's compiled. Other devices may not work with it.".to_owned(),
+                )
+                .fix("Connect everything you use first, or use \"distro\" to include every driver."),
+            ),
+            KernelBase::File(path) if !path.contains(['/', '\\']) => self.report(
                 Diagnostic::error(
                     "unknown_id",
                     PATH,
-                    format!("\"{base}\" isn't a kernel configuration."),
+                    format!("\"{path}\" isn't a kernel configuration."),
                 )
                 .fix("Use \"distro\", \"defconfig\", \"localmodconfig\", or a path like \"./my.config\"."),
+            ),
+            KernelBase::Distro | KernelBase::Defconfig | KernelBase::File(_) => {}
+        }
+    }
+
+    /// Says how long compiling a kernel takes, and what it needs.
+    fn kernel_cost(&mut self, kernel: &Kernel) {
+        let base = kernel.base();
+        let hardware = self.resolved.hardware.as_ref();
+        let jobs = hardware
+            .map(|hardware| kernel_jobs(kernel, hardware.cpu.threads, hardware.memory_bytes));
+        let time = hardware.zip(jobs).map_or_default(|(hardware, jobs)| {
+            // More jobs than threads don't make it faster.
+            let at_once = jobs.min(hardware.cpu.threads).max(1);
+            let minutes = compile_minutes(base).div_ceil(at_once);
+            format!(", and takes about {} on this computer", duration(minutes))
+        });
+        let gigabytes = base.build_gigabytes();
+        let message = format!("Compiling the kernel needs {gigabytes} GB of free space{time}.");
+        self.report(Diagnostic::warning(
+            "compiles_kernel",
+            "kernel.build",
+            message,
+        ));
+
+        let memory = hardware.and_then(|hardware| hardware.memory_bytes);
+        let Some((jobs, memory)) = jobs.zip(memory) else {
+            return;
+        };
+        let fitting = jobs_in_memory(memory);
+        if jobs > fitting {
+            let message = format!(
+                "Compiling with {jobs} jobs can take more memory than this computer has, and then it fails."
             );
+            let problem = Diagnostic::warning("little_memory", "kernel.jobs", message);
+            self.report(problem.fix(format!("Set \"jobs\" to {fitting} or less.")));
         }
     }
 
@@ -394,7 +519,7 @@ impl Checker<'_> {
             );
         } else if hardware.apple_t2 && !self.resolved.is_t2() {
             let kernel = self.config.kernel.as_ref();
-            let compiles = kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source));
+            let compiles = kernel.is_some_and(Kernel::is_from_source);
             let field = if compiles {
                 "kernel.build"
             } else {

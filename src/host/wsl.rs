@@ -8,7 +8,7 @@ use std::{
 
 use super::{handover::Handover, windows};
 use crate::{
-    config::storage::Filesystem,
+    config::{storage::Filesystem, system::KernelBase},
     detect::{self, Disk},
     diagnostic::Diagnostic,
     programs,
@@ -53,6 +53,13 @@ pub(super) fn problems(resolved: &Resolved, target: &Disk) -> Result<Vec<Diagnos
     }
     if resolved.filesystem == Filesystem::Zfs {
         found.push(refuse("WSL has no ZFS."));
+    }
+    let kernel = resolved.compiled_kernel();
+    if kernel.is_some_and(|kernel| kernel.base() == KernelBase::Localmodconfig) {
+        // The devices there are Windows' virtual ones.
+        found.push(refuse(
+            "WSL can't see which drivers this computer uses, so \"localmodconfig\" doesn't work there.",
+        ));
     }
     if run(&["--version"]).is_err() {
         // Only the version from the Store can attach disks on Windows 10 too, and has this option.

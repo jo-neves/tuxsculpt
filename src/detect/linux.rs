@@ -150,7 +150,7 @@ fn x86_level(flags: &str) -> Option<u8> {
     u8::try_from(levels).ok().filter(|&level| level > 0)
 }
 
-fn memory(root: &Path) -> Option<u64> {
+pub(crate) fn memory(root: &Path) -> Option<u64> {
     let info = text(root, "proc/meminfo")?;
     let total = info
         .lines()

@@ -24,11 +24,13 @@ use crate::{
             chroot::Chroot,
             graphics::NVIDIA_FILES,
             init::{self, is_enabled},
-            inventory, snapshots, theme, users,
+            inventory, kernel, snapshots, theme, users,
         },
         tracked::{Tracked, copy, digest, exists},
     },
-    plan::{Action, Change, GIT_STEP, Manager, Step, takes_snapshots, uses_timeshift},
+    plan::{
+        Action, COMPILED_KERNEL, Change, GIT_STEP, Manager, Step, takes_snapshots, uses_timeshift,
+    },
     resolve::GraphicsDriver,
     text::hex,
 };
@@ -440,7 +442,13 @@ impl Work for Changer<'_> {
                     return inventory::remove_flatpaks(self.chroot(), packages);
                 }
                 let wanted = self.installer.wanted_packages();
-                inventory::remove(self.chroot(), self.distro(), packages, &wanted)?;
+                let is_compiled = |name: &&String| *name == COMPILED_KERNEL;
+                if packages.iter().any(|name| is_compiled(&name)) {
+                    kernel::remove(self.chroot(), self.distro())?;
+                }
+                let packages = packages.iter().filter(|name| !is_compiled(name));
+                let packages: Vec<_> = packages.cloned().collect();
+                inventory::remove(self.chroot(), self.distro(), &packages, &wanted)?;
                 users::replace_missing_shells(self.chroot(), self.distro())
             }
             Action::Configure { section, .. } if section == "locale" => {

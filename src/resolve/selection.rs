@@ -12,7 +12,7 @@ use crate::{
         Config,
         hardware::AudioServer,
         software::{CredentialHelper, DevEnv, DevEnvManager, PackageManager, VersionManager},
-        system::{DistroName, Firmware, InputFramework, KernelBuild},
+        system::{DistroName, Firmware, InputFramework},
     },
     detect::Hardware,
 };
@@ -150,7 +150,8 @@ impl Selector {
         let Some(kernel) = &config.kernel else {
             return;
         };
-        if kernel.build == Some(KernelBuild::Source) {
+        if kernel.is_from_source() {
+            self.add("kernel.build.source", "kernel.build");
             if kernel.fallback_kernel == Some(false) {
                 return;
             }

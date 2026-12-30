@@ -26,7 +26,9 @@ pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use change::{GIT_STEP, may_create_ssh_key, takes_snapshots, uses_timeshift};
+pub(crate) use change::{
+    COMPILED_KERNEL, GIT_STEP, may_create_ssh_key, takes_snapshots, uses_timeshift,
+};
 pub(crate) use change::{changed_options, is_fixed, options};
 
 /// What a plan is for.

@@ -26,6 +26,8 @@ enum FixArg {
     Bootloader,
     /// Build the initramfs of every kernel again.
     Initramfs,
+    /// Replace the kernel that was compiled from source with the distro's own.
+    FallbackKernel,
     /// Replace NVIDIA's driver with an open-source one.
     OpenSourceGraphics,
     /// Go back to before the last change that tuxsculpt made.
@@ -56,6 +58,7 @@ mod linux {
         fn from(fix: FixArg) -> Self {
             match fix {
                 FixArg::Bootloader => Self::Bootloader,
+                FixArg::FallbackKernel => Self::FallbackKernel,
                 FixArg::Initramfs => Self::Initramfs,
                 FixArg::OpenSourceGraphics => Self::OpenSourceGraphics,
                 FixArg::Undo => Self::Undo,

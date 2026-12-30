@@ -15,7 +15,7 @@ use crate::{
         security::TorLevel,
         software::DevEnv,
         storage::{Filesystem, OtherSystem, SwapKind},
-        system::{Bootloader, DistroName, Init, SecureBoot},
+        system::{Bootloader, DistroName, Init, Kernel, SecureBoot},
         text::Size,
     },
     detect::Hardware,
@@ -32,6 +32,21 @@ const MAX_SWAP_GIB: u64 = 8;
 const UNKNOWN_MEMORY_SWAP_GIB: u64 = 4;
 /// The size of a swap file when the config doesn't say.
 pub(crate) const DEFAULT_SWAP_FILE_GIB: u64 = 4;
+
+/// Returns how many jobs compile a kernel at once: what the config says, or as many as the computer
+/// can do.
+pub(crate) fn kernel_jobs(kernel: &Kernel, threads: usize, memory_bytes: Option<u64>) -> usize {
+    let threads = threads.max(1);
+    let possible = memory_bytes.map_or(threads, |memory| threads.min(jobs_in_memory(memory)));
+    kernel.jobs.map_or(possible, |jobs| jobs.get().into())
+}
+
+/// Returns how many jobs fit in memory. A compiler can take 1 GiB.
+pub(crate) fn jobs_in_memory(memory_bytes: u64) -> usize {
+    // Firmware and graphics take a part of what's built in.
+    let gibibytes = memory_bytes.div_ceil(GIB).max(1);
+    usize::try_from(gibibytes).unwrap_or(usize::MAX)
+}
 
 /// A config with every choice made.
 #[derive(Debug, Clone)]
@@ -139,6 +154,12 @@ impl Resolved {
             Some(memory) => memory.min(MAX_SWAP_GIB),
             None => UNKNOWN_MEMORY_SWAP_GIB,
         }
+    }
+
+    /// Returns the kernel's settings when it's compiled during the install.
+    pub(crate) fn compiled_kernel(&self) -> Option<&Kernel> {
+        let kernel = self.config.kernel.as_ref();
+        kernel.filter(|kernel| kernel.is_from_source())
     }
 
     /// Returns whether a catalog entry was chosen.

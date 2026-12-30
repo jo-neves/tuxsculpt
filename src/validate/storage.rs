@@ -13,7 +13,7 @@ use crate::{
             Clock, Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid,
             RaidBackend, RaidDisks, Subvolume, SwapKind, UnlockMethod,
         },
-        system::{Firmware, KernelBuild, SnapshotTool},
+        system::{Firmware, SnapshotTool},
         text::{DevicePath, DiskTarget, Size},
     },
     detect::{self, Hardware, Host},
@@ -24,7 +24,6 @@ use crate::{
 const GB: u64 = 1_000_000_000;
 const SERVER_GB: u64 = 8;
 const DESKTOP_GB: u64 = 25;
-const KERNEL_BUILD_GB: u64 = 25;
 
 impl Checker<'_> {
     /// `detected` is the computer tuxsculpt runs on, even when the config is for another one.
@@ -159,18 +158,15 @@ impl Checker<'_> {
                 "disk.target",
             )
         };
-        let builds_kernel = self
-            .config
-            .kernel
-            .as_ref()
-            .is_some_and(|kernel| kernel.build == Some(KernelBuild::Source));
+        let kernel = self.config.kernel.as_ref();
+        let compiled = kernel.filter(|kernel| kernel.is_from_source());
         let mut needed = if self.has_desktop() {
             DESKTOP_GB
         } else {
             SERVER_GB
         };
-        if builds_kernel {
-            needed += KERNEL_BUILD_GB;
+        if let Some(kernel) = compiled {
+            needed += kernel.base().build_gigabytes();
         }
         // The sizes above include the boot partitions, but not swap, which can be large.
         let swap = self.resolved.swap_size().map_or(0, |size| size.bytes());

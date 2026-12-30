@@ -388,6 +388,44 @@ impl Managed<'_> {
         self.start(self.job(change, None), request).map(Some)
     }
 
+    /// Plans compiling the kernel again, as `version` or as the one it has now.
+    pub(crate) fn plan_rebuild(&self, version: Option<&str>) -> Result<Plan, Stop> {
+        self.rebuilt(version).map(|change| change.plan)
+    }
+
+    /// Compiles the kernel again, as `version` or as the one it has now.
+    pub(crate) fn rebuild(
+        &self,
+        version: Option<&str>,
+        request: &Request,
+    ) -> Result<Changed, Stop> {
+        none_unfinished(self.unfinished()?)?;
+        self.start(self.job(self.rebuilt(version)?, None), request)
+    }
+
+    fn rebuilt(&self, version: Option<&str>) -> Result<Change, Stop> {
+        let applied = &self.state.applied;
+        let Some(before) = applied.without_compiled_kernel() else {
+            let message = "This system's kernel wasn't compiled from source.".to_owned();
+            let problem = Diagnostic::general("no_compiled_kernel", message);
+            return Err(Stop::not_ready(problem.fix(
+                "To compile one, set \"build\" to \"source\" under \"kernel\" in the config, and apply it.",
+            )));
+        };
+        let mut config = applied.config.clone();
+        if let (Some(kernel), Some(version)) = (&mut config.kernel, version) {
+            kernel.version = Some(version.to_owned());
+        }
+        plan::change(
+            &before,
+            &config,
+            self.hardware.as_ref(),
+            &self.state.edited_files(&self.root),
+            self.today,
+        )
+        .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
+    }
+
     /// Plans going back to before change `number`, or before the last one.
     pub(crate) fn plan_undo(&self, number: Option<u32>) -> Result<Plan, Stop> {
         self.undo_job(number).map(|job| job.change.plan)

@@ -212,7 +212,7 @@ pub(crate) fn build_static(is_release: bool) -> Result<PathBuf, String> {
 }
 
 /// Puts a `tuxsculpt` that works on Alpine in the shared folder.
-fn build_for_alpine(shared: &Path) -> Result<(), String> {
+pub(crate) fn build_for_alpine(shared: &Path) -> Result<(), String> {
     let binary = build_static(false)?;
     fs::copy(&binary, shared.join("tuxsculpt-musl"))
         .map_err(|error| format!("Couldn't copy {}: {error}.", binary.display()))?;

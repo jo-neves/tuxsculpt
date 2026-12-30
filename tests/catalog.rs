@@ -282,6 +282,8 @@ fn kernels_have_headers_where_drivers_are_compiled() {
         for (path, entry) in catalog
             .entries()
             .filter(|(path, _)| path.starts_with("kernel."))
+            // It's what compiles a kernel, which then comes with its own headers.
+            .filter(|(path, _)| *path != "kernel.build.source")
         {
             if entry.distros().contains(&distro) {
                 assert!(
@@ -519,6 +521,22 @@ fn assert_installs(key: &str, distro: DistroName, package: &str) {
         sources.contains(&Source::Package(package.to_owned())),
         "{key} on {distro}: {sources:?}"
     );
+}
+
+#[test]
+fn every_distro_s_kernel_options_can_be_compiled() {
+    for distro in DistroName::ALL {
+        for package in ["gawk", "zstd"] {
+            assert_installs("kernel.build.source", distro, package);
+        }
+    }
+}
+
+#[test]
+fn alpine_can_compile_the_plugins_that_its_kernel_uses() {
+    for package in ["gmp-dev", "mpc1-dev", "mpfr-dev"] {
+        assert_installs("kernel.build.source", DistroName::Alpine, package);
+    }
 }
 
 #[test]

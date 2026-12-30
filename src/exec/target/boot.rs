@@ -5,7 +5,7 @@ mod windows;
 
 use std::fmt::Write as _;
 
-use super::{apple, chroot::Chroot, graphics, storage::Windows};
+use super::{apple, chroot::Chroot, graphics, kernel, storage::Windows};
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
     exec::{Failure, succeeded},
@@ -154,8 +154,8 @@ pub(in crate::exec) fn alpine_initramfs(chroot: Chroot) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Returns the names of the kernels in `/boot`, in order, such as `linux-lts` on Arch and `lts` on
-/// Alpine.
+/// Returns the names of the kernels in `/boot`, such as `linux-lts` on Arch and `lts` on Alpine. The
+/// one that `tuxsculpt` compiled comes first, because the first one starts by default.
 fn kernels_in_boot(chroot: Chroot) -> Result<Vec<String>, Failure> {
     let args = [
         "/boot",
@@ -172,7 +172,7 @@ fn kernels_in_boot(chroot: Chroot) -> Result<Vec<String>, Failure> {
         .filter_map(|file| file.strip_prefix("vmlinuz-"))
         .map(str::to_owned)
         .collect();
-    kernels.sort_unstable();
+    kernels.sort_unstable_by(|a, b| (!kernel::is_own(a), a).cmp(&(!kernel::is_own(b), b)));
     Ok(kernels)
 }
 
@@ -254,8 +254,13 @@ fn systemd_boot_with_kernel_install(
     bootctl_install(chroot, resolved, startup)?;
     add_kernels(chroot, resolved, startup)?;
     // Without a default, the newest kernel starts.
-    let settings =
-        timeout(resolved).map_or_else(String::new, |seconds| format!("timeout {seconds}\n"));
+    let mut settings = String::new();
+    if resolved.compiled_kernel().is_some() {
+        let _ = writeln!(settings, "default *{}.conf", kernel::NAME);
+    }
+    if let Some(seconds) = timeout(resolved) {
+        let _ = writeln!(settings, "timeout {seconds}");
+    }
     chroot.write(
         &format!("{}/loader/loader.conf", startup.esp),
         "0600",
@@ -314,9 +319,10 @@ fn bootctl_install(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Re
 /// left is its menu, and telling the computer about it.
 fn fedora_grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
     let parameters = parameters(resolved, startup).join(" ");
+    let default = fedora_default(chroot, resolved)?;
     let settings = format!(
         "# Written by tuxsculpt.\n\
-         GRUB_DEFAULT=saved\n\
+         GRUB_DEFAULT=\"{default}\"\n\
          GRUB_TIMEOUT={}\n\
          GRUB_DISTRIBUTOR=\"Fedora\"\n\
          GRUB_CMDLINE_LINUX=\"{parameters}\"\n\
@@ -337,6 +343,28 @@ fn fedora_grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result
         return Ok(());
     }
     firmware_entry(chroot, resolved, startup, "\\EFI\\fedora\\shimx64.efi")
+}
+
+/// Returns what Fedora's GRUB starts: the entry of the kernel that `tuxsculpt` compiled, or else the
+/// newest kernel, which each update saves as the default.
+fn fedora_default(chroot: Chroot, resolved: &Resolved) -> Result<String, Failure> {
+    if resolved.compiled_kernel().is_none() {
+        return Ok("saved".to_owned());
+    }
+    let name = format!("*{}.conf", kernel::NAME);
+    let args = [
+        "/boot/loader/entries",
+        "-maxdepth",
+        "1",
+        "-name",
+        &name,
+        "-printf",
+        "%f\\n",
+    ];
+    let entries = chroot.run("find", args)?;
+    let entry = entries.lines().next();
+    let id = entry.and_then(|entry| entry.strip_suffix(".conf"));
+    id.map(str::to_owned).ok_or_else(no_kernel)
 }
 
 /// Whether the firmware already starts the bootloader at `loader` on this EFI partition first. Debian's
@@ -428,7 +456,7 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
         }
     }
     let parameters = parameters(resolved, startup).join(" ");
-    let settings = format!(
+    let mut settings = format!(
         "# Written by tuxsculpt.\n\
          GRUB_DEFAULT=0\n\
          GRUB_TIMEOUT={}\n\
@@ -437,6 +465,13 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
          GRUB_DISABLE_RECOVERY=true\n",
         timeout(resolved).unwrap_or(5)
     );
+    if resolved.compiled_kernel().is_some() {
+        let kernels = kernels_in_boot(chroot)?;
+        let own = kernels.iter().find(|name| kernel::is_own(name));
+        let own = own.ok_or_else(no_kernel)?;
+        // Otherwise the newest one starts, which can be the distro's.
+        let _ = writeln!(settings, "GRUB_TOP_LEVEL=\"/boot/vmlinuz-{own}\"");
+    }
     chroot.write("/etc/default/grub", "0644", settings)?;
     add_windows_to_grub(chroot, startup)?;
     chroot
@@ -866,6 +901,42 @@ mod tests {
             !lines.contains("grub2") && !lines.contains("efibootmgr"),
             "{lines}"
         );
+    }
+
+    /// Returns what installing the bootloader does on a system with a compiled kernel.
+    fn with_compiled_kernel(distro: &str, loader: &str) -> Recorder {
+        let runner = Recorder::default()
+            .answer("find /boot/loader", "abc-7.3.11-tuxsculpt.conf\n")
+            .answer(
+                "find /boot",
+                "vmlinuz-9.0-distro\nvmlinuz-7.3.11-tuxsculpt\n",
+            )
+            .answer("find /usr/lib/modules", "/usr/lib/modules/9.0-distro\n")
+            .answer("kernel.release", "9.0\n");
+        let resolved = resolved(&json!({
+            "distro": { "name": distro },
+            "boot": { "loader": loader },
+            "kernel": { "build": "source", "version": "7.3.11" },
+        }));
+        install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+        runner
+    }
+
+    #[test]
+    fn a_compiled_kernel_starts_by_default() {
+        for distro in ["arch", "debian", "ubuntu", "alpine"] {
+            let settings = with_compiled_kernel(distro, "grub").find("/etc/default/grub");
+            assert!(
+                settings.has_input("GRUB_TOP_LEVEL=\"/boot/vmlinuz-7.3.11-tuxsculpt\"\n"),
+                "{settings:?}"
+            );
+        }
+        let fedora = with_compiled_kernel("fedora", "grub").find("/etc/default/grub");
+        assert!(fedora.has_input("GRUB_DEFAULT=\"abc-7.3.11-tuxsculpt\"\n"));
+        let arch = with_compiled_kernel("arch", "systemd-boot").find("loader.conf");
+        assert!(arch.has_input("default 7.3.11-tuxsculpt.conf\n"));
+        let debian = with_compiled_kernel("debian", "systemd-boot").find("loader.conf");
+        assert!(debian.has_input("default *tuxsculpt.conf\n"));
     }
 
     #[test]

@@ -29,7 +29,7 @@ const RELEASES: [&str; 8] = [
     "gaming.proton_ge",
 ];
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 79] = [
+const SUPPORTED: [&str; 85] = [
     "apple.broadcom_wifi",
     "apple.experimental",
     "apple.facetime_camera",
@@ -38,8 +38,14 @@ const SUPPORTED: [&str; 79] = [
     "apple.wifi_firmware",
     "distro",
     "kernel.build",
+    "kernel.config",
+    "kernel.fallback_kernel",
+    "kernel.from",
+    "kernel.jobs",
+    "kernel.patches",
     "kernel.source",
     "kernel.variant",
+    "kernel.version",
     "init",
     "system_libs",
     "disk.target",
@@ -286,7 +292,13 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .as_ref()
         .and_then(|locale| locale.console_keymap.as_ref());
     let is_alpine = resolved.target.distro == DistroName::Alpine;
+    let kernel = config.kernel.as_ref();
     let checks = [
+        (
+            kernel.is_none_or(|kernel| kernel.is_from_source() || kernel.version.is_none()),
+            "kernel.version",
+            "A precompiled kernel can't be kept at a version yet.",
+        ),
         (
             !is_alpine || !has_new_hash(resolved),
             "users.accounts.password_hash",
@@ -706,6 +718,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::CopyFile { .. }
         | Action::RunScript { .. }
         | Action::ApplyDotfiles { .. }
+        | Action::BuildKernel { .. }
         | Action::InstallTool { .. }
         | Action::InstallWithMise { .. }
         | Action::TakeSnapshot
@@ -715,7 +728,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::RemoveOldSettings
         | Action::WriteState
         | Action::Unmount => true,
-        Action::Raid { .. } | Action::CreateVolumes { .. } | Action::BuildKernel { .. } => false,
+        Action::Raid { .. } | Action::CreateVolumes { .. } => false,
         Action::InstallRelease { url, .. } => is_known_release(url),
     }
 }

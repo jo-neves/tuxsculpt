@@ -6,7 +6,7 @@ use crate::{
     config::{
         Config,
         storage::{DiskScheme, DualBoot, OtherSystem},
-        system::{Init, KernelBuild},
+        system::Init,
         text::CatalogId,
     },
     detect::Hardware,
@@ -58,7 +58,7 @@ pub(super) fn fill_in(config: &mut Config, target: &Target, init: Init, hardware
     }
     if hardware.apple_t2 {
         let kernel = config.kernel.get_or_insert_default();
-        let is_precompiled = kernel.build != Some(KernelBuild::Source);
+        let is_precompiled = !kernel.is_from_source();
         if is_precompiled && is_available("kernel.t2linux.default", target) {
             let t2 = || CatalogId::try_from(T2_KERNEL.to_owned()).ok();
             kernel.source = kernel.source.take().or_else(t2);

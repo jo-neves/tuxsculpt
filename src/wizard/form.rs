@@ -101,6 +101,13 @@ pub(super) const PAGES: &[Page] = &[
             f("kernel.build", Choice),
             f("kernel.source", Choice),
             f("kernel.variant", Choice),
+            f("kernel.version", Line),
+            f("kernel.from", Line),
+            f("kernel.config.base", Line),
+            f("kernel.config.fragments", List),
+            f("kernel.patches", List),
+            f("kernel.jobs", Number),
+            f("kernel.fallback_kernel", Toggle),
             f("init", Choice),
         ],
     },
@@ -363,6 +370,8 @@ fn kernel_sources() -> Vec<ValueHelp> {
         .entries()
         .filter_map(|(path, _)| path.strip_prefix("kernel."))
         .filter_map(|rest| rest.split_once('.').map(|(source, _)| source.to_owned()))
+        // What compiles one.
+        .filter(|source| source != "build")
         .collect();
     names.dedup();
     names

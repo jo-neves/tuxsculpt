@@ -1,6 +1,6 @@
 //! Packages that don't come from the distro's main repos, and the package managers' settings.
 
-use super::chroot::Chroot;
+use super::{builder, chroot::Chroot};
 use crate::{
     config::software::{AurHelper, PackageManagement},
     exec::{
@@ -13,9 +13,6 @@ use crate::{
 const PACMAN_SETTINGS: &str = "/etc/pacman.conf";
 const MIRRORS: &str = "Include = /etc/pacman.d/mirrorlist\n";
 const FLATHUB: [&str; 2] = ["flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"];
-/// Builds packages from the AUR, because `makepkg` refuses to run as root. Removed afterwards.
-const BUILDER: &str = "tuxsculpt-build";
-const BUILDER_HOME: &str = "/var/lib/tuxsculpt/build";
 const BUILDER_RULE: &str = "/etc/sudoers.d/90-tuxsculpt-build";
 
 /// Adds a package repo that isn't on by default.
@@ -177,32 +174,16 @@ fn remove_helper(chroot: Chroot, helper: &str) -> Result<(), Failure> {
 fn create_builder(chroot: Chroot) -> Result<(), Failure> {
     // An interrupted install may have left it.
     remove_builder(chroot)?;
-    let args = [
-        "--system",
-        "--create-home",
-        "--home-dir",
-        BUILDER_HOME,
-        "--",
-        BUILDER,
-    ];
-    chroot.run("useradd", args)?;
-    let rule = format!("{BUILDER} ALL=(root) NOPASSWD: /usr/bin/pacman\n");
-    chroot.write(BUILDER_RULE, "0440", rule)
+    builder::create(chroot)?;
+    chroot.write(BUILDER_RULE, "0440", builder::sudo_rule("/usr/bin/pacman"))
 }
 
 /// Removes the build user and its right to run `pacman`. Its commands must finish, because a
 /// cancelled install would otherwise stop them and leave that right behind.
 fn remove_builder(chroot: Chroot) -> Result<(), Failure> {
-    let run = |program, args: &[&str]| {
-        let command = Chroot::command(program, args.iter().copied()).must_finish();
-        chroot.runner.run(&command)
-    };
-    run("rm", &["--force", "--", BUILDER_RULE])?;
-    if !succeeded(run("id", &["--user", "--", BUILDER]))? {
-        return Ok(());
-    }
-    run("userdel", &["--", BUILDER])?;
-    run("rm", &["--recursive", "--force", "--", BUILDER_HOME]).map(|_| ())
+    let remove = Chroot::command("rm", ["--force", "--", BUILDER_RULE]).must_finish();
+    chroot.runner.run(&remove)?;
+    builder::remove(chroot)
 }
 
 /// Builds `source`, the package that provides the `helper` program, unless it's `None` because the
@@ -214,12 +195,16 @@ fn build(
     packages: &[&str],
 ) -> Result<(), Failure> {
     let as_builder = |folder: &str, program: &str, args: &[&str]| -> Cmd {
-        Chroot::command_as(BUILDER, BUILDER_HOME, folder, program, args.iter().copied())
+        builder::command(folder, program, args.iter().copied())
     };
     if let Some(source) = source {
         let address = format!("https://aur.archlinux.org/{source}.git");
-        let folder = format!("{BUILDER_HOME}/{source}");
-        let clone = as_builder(BUILDER_HOME, "git", &["clone", "--depth=1", "--", &address]);
+        let folder = format!("{}/{source}", builder::HOME);
+        let clone = as_builder(
+            builder::HOME,
+            "git",
+            &["clone", "--depth=1", "--", &address],
+        );
         run_with_retries(chroot.runner, &clone)?;
         let options = ["--syncdeps", "--rmdeps", "--install", "--noconfirm"];
         // They install packages too, so stopping them could leave one half installed.
@@ -231,7 +216,7 @@ fn build(
     }
     let options = ["--sync", "--noconfirm", "--needed", "--removemake", "--"];
     let args = [options.as_slice(), packages].concat();
-    let install = as_builder(BUILDER_HOME, helper, &args).must_finish();
+    let install = as_builder(builder::HOME, helper, &args).must_finish();
     run_with_retries(chroot.runner, &install).map(|_| ())
 }
 

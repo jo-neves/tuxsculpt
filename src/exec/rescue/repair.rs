@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::check;
 use crate::{
-    config::system::DistroName,
+    config::{Config, system::DistroName},
     exec::{
         Failure,
         command::{Runner, run_with_retries},
@@ -24,19 +24,22 @@ const OWN_FOLDER: &str = "mount -t tmpfs tmpfs /run/tuxsculpt && exec \"$@\"";
 
 /// What `tuxsculpt` is asked to do on the system it repairs.
 pub(crate) const UNDO: [&str; 2] = ["undo", "--yes"];
-pub(crate) const OPEN_SOURCE_GRAPHICS: [&str; 11] = [
+pub(crate) const APPLY: [&str; 7] = [
     "apply",
     "--mode",
     "manage",
     "--config",
     CHANGED_CONFIG,
+    "--yes",
+    "--allow-risky-changes",
+];
+/// What to change with [`APPLY`] to replace NVIDIA's driver.
+pub(crate) const OPEN_SOURCE_GRAPHICS: [&str; 4] = [
     // The driver may have been chosen for each card.
     "--set",
     "graphics.gpus=null",
     "--set",
     "graphics.policy=open-source",
-    "--yes",
-    "--allow-risky-changes",
 ];
 
 /// Runs the copy of `tuxsculpt` on the system.
@@ -207,15 +210,19 @@ impl Repair<'_> {
         self.with_own_copy(|chroot| run_own_copy(chroot, &UNDO))
     }
 
-    /// Replaces the graphics driver with an open-source one. `config` is what the system has now.
-    pub(super) fn open_source_graphics(&self, config: &str) -> Result<(), Failure> {
+    /// Changes the system to what `config` describes, with `changes` to it.
+    pub(super) fn apply(&self, config: &Config, changes: &[&str]) -> Result<(), Failure> {
+        let config = serde_json::to_vec(config).map_err(|error| {
+            let message = format!("Couldn't write the changed config: {error}.");
+            Failure::problem("rescue_failed", message)
+        })?;
         self.with_own_copy(|chroot| {
             chroot.run_with_input(
                 "install",
                 ["-m", "0600", "/dev/stdin", CHANGED_CONFIG],
                 config,
             )?;
-            let applied = run_own_copy(chroot, &OPEN_SOURCE_GRAPHICS);
+            let applied = run_own_copy(chroot, &[&APPLY, changes].concat());
             let remove = Chroot::command("rm", ["--force", "--", CHANGED_CONFIG]);
             applied.and(self.runner.run(&remove.must_finish()).map(|_| ()))
         })

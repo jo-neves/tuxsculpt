@@ -4,7 +4,7 @@ use super::GraphicsDriver;
 use crate::{
     config::{
         Config,
-        system::{Bootloader, DistroName, Firmware, KernelBuild, SecureBoot},
+        system::{Bootloader, DistroName, Firmware, Kernel, SecureBoot},
     },
     detect::Hardware,
 };
@@ -45,7 +45,7 @@ pub(super) fn unsigned(
     graphics: &[GraphicsDriver],
 ) -> Option<Unsigned> {
     let kernel = config.kernel.as_ref();
-    if kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source)) {
+    if kernel.is_some_and(Kernel::is_from_source) {
         return Some(Unsigned {
             field: "kernel.build".to_owned(),
             name: "A kernel you compile",

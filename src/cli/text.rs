@@ -171,13 +171,7 @@ pub(super) fn interrupted(has_failed: bool, can_resume: bool, log: &str) -> Stri
 pub(super) fn outcome(outcome: &Outcome) -> String {
     let installed = match outcome {
         Outcome::Installed(installed) => installed,
-        Outcome::Changed(changed) if changed.did_change => {
-            return format!("Changed the system. {RESTART}\n{}", after(changed));
-        }
-        Outcome::Changed(_) => {
-            return "The system already is what the config asks for. Nothing was changed.\n"
-                .to_owned();
-        }
+        Outcome::Changed(done) => return changed(done),
     };
     let done = match &installed.image {
         Some(path) => format!("Built the disk image {path}.\n"),
@@ -222,6 +216,14 @@ fn git(git: &GitSetup) -> String {
 
 #[cfg(target_os = "linux")]
 const RESTART: &str = "Restart this computer to use everything that's new.";
+
+#[cfg(target_os = "linux")]
+pub(super) fn changed(changed: &Changed) -> String {
+    if !changed.did_change {
+        return "The system already is what the config asks for. Nothing was changed.\n".to_owned();
+    }
+    format!("Changed the system. {RESTART}\n{}", after(changed))
+}
 
 #[cfg(target_os = "linux")]
 pub(super) fn undone(changed: &Changed) -> String {

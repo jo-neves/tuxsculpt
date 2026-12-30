@@ -19,14 +19,12 @@ use crate::{
         security::Account,
         software::{GitSshKey, PackageManager},
         storage::{Disk as DiskConfig, DiskScheme, PartitionAction, UnlockMethod},
+        system::Kernel,
         text::{CatalogId, SecretRef},
     },
     detect::{Disk, Partition},
     resolve::Resolved,
 };
-
-/// Official source code, so it isn't listed as code to review.
-const OFFICIAL_KERNEL_SOURCE: &str = "kernel.org";
 
 /// A disk the plan changes, as it is now.
 #[skip_serializing_none]
@@ -316,9 +314,8 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         );
     }
     let kernel = config.kernel.as_ref();
-    let source = kernel.and_then(|kernel| kernel.from.as_ref());
-    if let Some(source) = source.filter(|source| source.as_str() != OFFICIAL_KERNEL_SOURCE) {
-        add(CodeKind::KernelSource, source.as_str(), ROOT, "kernel.from");
+    if let Some(repository) = kernel.and_then(Kernel::repository) {
+        add(CodeKind::KernelSource, repository, ROOT, "kernel.from");
     }
     for patch in kernel
         .iter()

@@ -147,7 +147,7 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
     for step in &plan.steps {
         match step.action {
             Action::Shrink { .. } => tools.extend(NTFS),
-            Action::InstallRelease { .. } => tools.push(CURL),
+            Action::BuildKernel { .. } | Action::InstallRelease { .. } => tools.push(CURL),
             _ => {}
         }
     }
@@ -175,7 +175,7 @@ pub(super) fn missing_for_change(resolved: &Resolved, plan: &Plan, path: &OsStr)
     }
     for step in &plan.steps {
         match &step.action {
-            Action::InstallRelease { .. } => tools.push(CURL),
+            Action::BuildKernel { .. } | Action::InstallRelease { .. } => tools.push(CURL),
             Action::InstallBootloader { .. } => tools.extend([SFDISK, BLKID]),
             // Timeshift's settings name the disk.
             Action::Configure { section, .. }

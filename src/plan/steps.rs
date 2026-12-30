@@ -18,7 +18,6 @@ use crate::{
         storage::{
             Disk, DiskScheme, Filesystem, ImageFormat, PartitionTable, SwapKind, UnlockMethod,
         },
-        system::KernelBuild,
     },
     resolve::Resolved,
     text::count,
@@ -368,10 +367,9 @@ impl Builder<'_> {
         if matches!(swap, Some(SwapKind::File | SwapKind::Zram)) {
             self.configure(Phase::Configure, "disk.swap", "Set up swap");
         }
-        let kernel = resolved.config.kernel.as_ref();
-        if kernel.is_some_and(|kernel| kernel.build == Some(KernelBuild::Source)) {
-            let version = kernel.and_then(|kernel| kernel.version.as_deref());
-            let description = format!("Compile Linux {}", version.unwrap_or_default());
+        if let Some(kernel) = resolved.compiled_kernel() {
+            let version = kernel.version.as_deref().unwrap_or_default();
+            let description = format!("Compile Linux {version}");
             let action = Action::BuildKernel {
                 settings: self.settings("kernel"),
             };

@@ -87,6 +87,12 @@ const READS: [(&str, &[&str]); 12] = [
     ("users.", &["users.privilege_tool"]),
 ];
 
+/// Stands for every package with a kernel that `tuxsculpt` compiled, whose names depend on the version.
+pub(crate) const COMPILED_KERNEL: &str = "linux-tuxsculpt";
+
+/// Warnings about compiling a kernel, which only matter to a change that does.
+const ABOUT_COMPILING: [&str; 3] = ["compiles_kernel", "little_memory", "only_drivers_in_use"];
+
 /// Recipes that replace the version from before, instead of keeping both.
 const REPLACED: [&str; 5] = ["clojure", "go", "ocaml", "scala", "zig"];
 /// The step that sets up Git.
@@ -186,6 +192,22 @@ impl Applied {
         }
     }
 
+    /// Returns the same system before its kernel was compiled, so that a change to its config compiles
+    /// the kernel again. `None` when it doesn't have a compiled one.
+    #[must_use]
+    pub fn without_compiled_kernel(&self) -> Option<Self> {
+        let mut before = self.clone();
+        before
+            .steps
+            .retain(|step| !matches!(step.action, Action::BuildKernel { .. }));
+        if before.steps.len() == self.steps.len() {
+            return None;
+        }
+        // What starts the kernel and what's built for it depend on its options.
+        before.config.kernel.as_mut()?.version = None;
+        Some(before)
+    }
+
     /// Returns the names of what was installed with `managers`.
     #[must_use]
     pub fn packages(&self, managers: &[Manager]) -> BTreeSet<&str> {
@@ -272,6 +294,8 @@ pub fn change(
     } else {
         work.into_steps(takes_snapshots(&from.config))
     };
+    let compiles = compiles_kernel(&steps);
+    found.retain(|problem| compiles || !ABOUT_COMPILING.contains(&problem.code));
     let runs_code = new_code(from, &resolved, hardware, &steps);
     let needs = needs(&resolved, &steps, &runs_code, &changed, edited);
     // The partitions are what they were, whatever the defaults are by now.
@@ -494,6 +518,9 @@ impl Work {
             }
             work.removed_last.extend(gone(true));
         }
+        if compiles_kernel(&from.steps) && !compiles_kernel(all) {
+            work.removed_last.push(COMPILED_KERNEL.to_owned());
+        }
         // An app can move from one phase to another.
         let last = &work.removed_last;
         for (_, names) in &mut work.removed_first {
@@ -578,6 +605,22 @@ impl Work {
         steps.push(record_step());
         steps
     }
+}
+
+fn compiles_kernel(steps: &[Step]) -> bool {
+    let mut actions = steps.iter().map(|step| &step.action);
+    actions.any(|action| matches!(action, Action::BuildKernel { .. }))
+}
+
+/// Returns the settings of a compiled kernel that decide what it is. The others are about how it's
+/// compiled, and what's next to it.
+fn kernel_itself(settings: &Value) -> Value {
+    let mut settings = settings.clone();
+    if let Some(settings) = settings.as_object_mut() {
+        settings.remove("jobs");
+        settings.remove("fallback_kernel");
+    }
+    settings
 }
 
 fn new_step(phase: Phase, id: &str, description: String, action: Action) -> Step {
@@ -686,6 +729,13 @@ fn needed(
             let reads = reads.map_or(&[][..], |(_, reads)| *reads);
             let is_affected = changed.iter().any(|path| is_below(path, reads));
             (is_new(&step.action) || is_affected).then(|| step.clone())
+        }
+        Action::BuildKernel { settings } => {
+            let wanted = kernel_itself(settings);
+            let had = from.steps.iter().any(|old| {
+                matches!(&old.action, Action::BuildKernel { settings } if kernel_itself(settings) == wanted)
+            });
+            (!had).then(|| step.clone())
         }
         _ => is_new(&step.action).then(|| step.clone()),
     }
