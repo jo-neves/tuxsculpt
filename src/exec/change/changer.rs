@@ -198,7 +198,7 @@ impl Changer<'_> {
             let message = format!("Change {number} has no snapshot.");
             return Err(Failure::problem("no_snapshot", message));
         };
-        snapshots::go_back(self.chroot(), before, record.snapshot_after)?;
+        snapshots::go_back(self.chroot(), self.root, before, record.snapshot_after)?;
         let copied = PathBuf::from(self.boot_copy(number));
         let restored = restore_folder(&copied, &self.root.join("boot"));
         restored.map_err(|error| {
