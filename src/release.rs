@@ -2,22 +2,24 @@
 //! the release has, so a changed file is never used, wherever it comes from.
 
 use std::{
+    fmt::Write as _,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Cursor, Read, Write},
     path::Path,
 };
 
 use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest as _, Sha256};
+use zip::ZipArchive;
 
 use crate::{diagnostic::Diagnostic, text, web};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const ADDRESS: &str = concat!(
-    "https://github.com/jo-neves/tuxsculpt/releases/download/v",
-    env!("CARGO_PKG_VERSION")
-);
+/// Stands for the version of the newest release until its signature says it.
+const NEWEST: &str = "latest";
+/// Where every release is.
+const RELEASES: &str = "https://github.com/jo-neves/tuxsculpt/releases";
 /// What `minisign` wrote. Empty until there's a first release.
 const KEY: &str = include_str!("release.pub");
 /// The hashes, as `sha256sum` writes them.
@@ -35,14 +37,29 @@ pub(crate) struct Release {
     key: String,
     version: String,
     https_only: bool,
-    /// The option that takes a file instead of downloading it.
-    instead: &'static str,
+    /// The option that takes a file instead of downloading it, for the advice when that fails.
+    /// `None` when there's none.
+    instead: Option<&'static str>,
 }
 
 impl Release {
     /// The release that this `tuxsculpt` is from. `instead` is the option that takes a file instead of
-    /// downloading it, for the advice when that fails.
+    /// downloading it.
     pub(crate) fn this_one(instead: &'static str) -> Self {
+        Self::at(
+            VERSION,
+            format!("{RELEASES}/download/v{VERSION}"),
+            Some(instead),
+        )
+    }
+
+    /// Finds the newest release.
+    pub(crate) fn newest() -> Result<Self, Diagnostic> {
+        Self::at(NEWEST, format!("{RELEASES}/latest/download"), None).signed_version()
+    }
+
+    fn at(version: &str, address: String, instead: Option<&'static str>) -> Self {
+        let version = version.to_owned();
         #[cfg(debug_assertions)]
         if let (Ok(address), Ok(key)) = (
             std::env::var("TUXSCULPT_TEST_RELEASE"),
@@ -51,29 +68,60 @@ impl Release {
             return Self {
                 address,
                 key,
-                version: VERSION.to_owned(),
+                version,
                 https_only: false,
                 instead,
             };
         }
         Self {
-            address: ADDRESS.to_owned(),
+            address,
             // The first line is a comment.
             key: KEY.lines().nth(1).unwrap_or_default().to_owned(),
-            version: VERSION.to_owned(),
+            version,
             https_only: true,
             instead,
         }
     }
 
-    /// Returns `tuxsculpt` for Linux on ARM.
-    pub(crate) fn linux_arm_program(&self) -> Result<Vec<u8>, Diagnostic> {
-        let name = "tuxsculpt-aarch64-unknown-linux-musl.tar.gz";
-        let hash = self.hash(name)?;
+    /// Returns the same release with the version that its signature names.
+    fn signed_version(self) -> Result<Self, Diagnostic> {
+        let (_, comment) = self.list()?;
+        let Some(version) = comment.strip_prefix("tuxsculpt ") else {
+            return Err(self.changed(LIST));
+        };
+        let version = version.to_owned();
+        // A newer release can come out before the download starts.
+        let address = if self.https_only {
+            format!("{RELEASES}/download/v{version}")
+        } else {
+            self.address
+        };
+        Ok(Self {
+            address,
+            version,
+            ..self
+        })
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Returns `tuxsculpt` for the computers that `target` names, as Rust does.
+    pub(crate) fn program(&self, target: &str) -> Result<Vec<u8>, Diagnostic> {
+        let is_windows = target.contains("windows");
+        let extension = if is_windows { "zip" } else { "tar.gz" };
+        let name = format!("tuxsculpt-{target}.{extension}");
+        let hash = self.hash(&name)?;
         let mut archive = Vec::new();
-        self.download(name, MAX_PROGRAM_BYTES, &mut archive)?;
-        check(name, &Sha256::digest(&archive), &hash)?;
-        unpack(&archive).map_err(|error| self.failed(name, &format!("{error}.")))
+        self.download(&name, MAX_PROGRAM_BYTES, &mut archive)?;
+        self.check(&name, &Sha256::digest(&archive), &hash)?;
+        let program = if is_windows {
+            unzip(&archive)
+        } else {
+            unpack(&archive)
+        };
+        program.map_err(|error| self.failed(&name, &format!("{error}.")))
     }
 
     /// Makes sure that the file `name` of the release is at `path`. Only downloads it when what's
@@ -102,7 +150,7 @@ impl Release {
             .download(name, u64::MAX, &mut file)
             // A full disk isn't a problem of the connection.
             .map_err(|problem| file.failed.take().map_or(problem, not_saved))
-            .and_then(|()| check(name, &file.hasher.finalize(), &hash))
+            .and_then(|()| self.check(name, &file.hasher.finalize(), &hash))
             .and_then(|()| fs::rename(&new, path).map_err(not_saved));
         if result.is_err() {
             // The reason that matters is the one above.
@@ -113,12 +161,26 @@ impl Release {
 
     /// Returns the SHA-256 hash that the signed list has for a file.
     fn hash(&self, name: &str) -> Result<String, Diagnostic> {
+        let (list, comment) = self.list()?;
+        // Otherwise an older release, with known problems, could take the place of this one.
+        if comment != format!("tuxsculpt {}", self.version) {
+            return Err(self.changed(LIST));
+        }
+        list.lines()
+            .filter_map(|line| line.split_once("  "))
+            .find_map(|(hash, file)| (file == name).then(|| hash.to_owned()))
+            .ok_or_else(|| self.failed(name, "The release doesn't have it."))
+    }
+
+    /// Returns the list of hashes, and the comment that was signed with it.
+    fn list(&self) -> Result<(String, String), Diagnostic> {
         let key = PublicKey::from_base64(&self.key).map_err(|_| {
             let message = "This tuxsculpt isn't from a release, so there's nothing to download.";
-            Diagnostic::general("no_release", message.to_owned()).fix(format!(
-                "Use \"{}\" with a file that you built.",
-                self.instead
-            ))
+            let fix = self.instead.map_or_else(
+                || format!("Get a release from {RELEASES}."),
+                |option| format!("Use \"{option}\" with a file that you built."),
+            );
+            Diagnostic::general("no_release", message.to_owned()).fix(fix)
         })?;
         let mut list = Vec::new();
         self.download(LIST, MAX_LIST_BYTES, &mut list)?;
@@ -128,30 +190,42 @@ impl Release {
             .ok()
             .and_then(|text| Signature::decode(text).ok())
             .filter(|signature| key.verify(&list, signature, false).is_ok())
-            // Otherwise an older release, with known problems, could take the place of this one.
-            .filter(|signature| {
-                signature.trusted_comment() == format!("tuxsculpt {}", self.version)
-            });
-        if signature.is_none() {
-            return Err(changed(LIST));
+            .ok_or_else(|| self.changed(LIST))?;
+        let list = String::from_utf8_lossy(&list).into_owned();
+        Ok((list, signature.trusted_comment().to_owned()))
+    }
+
+    /// Returns what messages call this release.
+    fn name(&self) -> String {
+        if self.version == NEWEST {
+            return "the newest tuxsculpt".to_owned();
         }
-        String::from_utf8_lossy(&list)
-            .lines()
-            .filter_map(|line| line.split_once("  "))
-            .find_map(|(hash, file)| (file == name).then(|| hash.to_owned()))
-            .ok_or_else(|| self.failed(name, "The release doesn't have it."))
+        format!("tuxsculpt {}", self.version)
     }
 
     fn failed(&self, name: &str, reason: &str) -> Diagnostic {
-        let message = format!(
-            "Couldn't download {name} of tuxsculpt {}. {reason}",
-            self.version
-        );
-        let fix = format!(
-            "Check the internet connection, then try again. Or use \"{}\" with a file that you have.",
-            self.instead
-        );
+        let message = format!("Couldn't download {name} of {}. {reason}", self.name());
+        let mut fix = "Check the internet connection, then try again.".to_owned();
+        if let Some(option) = self.instead {
+            let _ = write!(fix, " Or use \"{option}\" with a file that you have.");
+        }
         Diagnostic::general("download_failed", message).fix(fix)
+    }
+
+    fn check(&self, name: &str, found: &[u8], expected: &str) -> Result<(), Diagnostic> {
+        if text::hex(found) == expected {
+            return Ok(());
+        }
+        Err(self.changed(name))
+    }
+
+    fn changed(&self, name: &str) -> Diagnostic {
+        let message = format!(
+            "{name} isn't what {} was released with, so it wasn't used.",
+            self.name()
+        );
+        Diagnostic::general("wrong_signature", message)
+            .fix("Try again on another network. If it happens again, report it as in SECURITY.md.")
     }
 
     fn download(&self, name: &str, max_bytes: u64, to: &mut impl Write) -> Result<(), Diagnostic> {
@@ -207,13 +281,6 @@ fn hash_of(path: &Path) -> io::Result<String> {
     }
 }
 
-fn check(name: &str, found: &[u8], expected: &str) -> Result<(), Diagnostic> {
-    if text::hex(found) == expected {
-        return Ok(());
-    }
-    Err(changed(name))
-}
-
 /// Returns the program in the archive of a release.
 fn unpack(archive: &[u8]) -> io::Result<Vec<u8>> {
     let mut archive = tar::Archive::new(GzDecoder::new(archive));
@@ -230,21 +297,24 @@ fn unpack(archive: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::Error::other("The archive doesn't have tuxsculpt"))
 }
 
-fn changed(name: &str) -> Diagnostic {
-    let message =
-        format!("{name} isn't what tuxsculpt {VERSION} was released with, so it wasn't used.");
-    Diagnostic::general("wrong_signature", message)
-        .fix("Try again on another network. If it happens again, report it as in SECURITY.md.")
+/// Returns the program in the archive of a release for Windows.
+fn unzip(archive: &[u8]) -> io::Result<Vec<u8>> {
+    let mut archive = ZipArchive::new(Cursor::new(archive)).map_err(io::Error::other)?;
+    let file = archive.by_name("tuxsculpt.exe").map_err(io::Error::other)?;
+    let mut program = Vec::new();
+    file.take(MAX_PROGRAM_BYTES).read_to_end(&mut program)?;
+    Ok(program)
 }
 
 #[cfg(test)]
 #[path = "../tests/common/release.rs"]
-mod testing;
+pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests {
     use super::{testing, *};
 
+    const ARM: &str = "aarch64-unknown-linux-musl";
     const PROGRAM: &str = "tuxsculpt-aarch64-unknown-linux-musl.tar.gz";
 
     /// Returns the release that `served` pretends to be, as version 2.0.0.
@@ -254,7 +324,7 @@ mod tests {
             key: served.key.clone(),
             version: "2.0.0".to_owned(),
             https_only: false,
-            instead: "--file",
+            instead: Some("--file"),
         }
     }
 
@@ -298,7 +368,7 @@ mod tests {
         let problem = release(&served).save("a.bin", &path).unwrap_err();
         assert_eq!(problem.code, "wrong_signature");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
-        let problem = release(&served).linux_arm_program().unwrap_err();
+        let problem = release(&served).program(ARM).unwrap_err();
         assert_eq!(problem.code, "wrong_signature");
     }
 
@@ -349,14 +419,14 @@ mod tests {
     #[test]
     fn what_a_release_does_not_have_fails() {
         let served = testing::Release::new("2.0.0", &[("a.bin", b"new")]);
-        let problem = release(&served).linux_arm_program().unwrap_err();
+        let problem = release(&served).program(ARM).unwrap_err();
         assert_eq!(problem.code, "download_failed");
 
         let unreleased = Release {
             key: String::new(),
             ..release(&served)
         };
-        let problem = unreleased.linux_arm_program().unwrap_err();
+        let problem = unreleased.program(ARM).unwrap_err();
         assert_eq!(problem.code, "no_release");
     }
 
@@ -364,10 +434,40 @@ mod tests {
     fn the_program_comes_out_of_its_archive() {
         let file = archive("tuxsculpt-aarch64-unknown-linux-musl/tuxsculpt");
         let served = testing::Release::new("2.0.0", &[(PROGRAM, &file)]);
-        assert_eq!(release(&served).linux_arm_program().unwrap(), b"program");
+        assert_eq!(release(&served).program(ARM).unwrap(), b"program");
         let served = testing::Release::new("2.0.0", &[(PROGRAM, &archive("a/other"))]);
-        let problem = release(&served).linux_arm_program().unwrap_err();
+        let problem = release(&served).program(ARM).unwrap_err();
         assert_eq!(problem.code, "download_failed");
+    }
+
+    #[test]
+    fn windows_gets_its_program_from_a_zip_file() {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in [("README.md", &b"text"[..]), ("tuxsculpt.exe", b"program")] {
+            let options = zip::write::SimpleFileOptions::default();
+            archive.start_file(name, options).unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        let file = archive.finish().unwrap().into_inner();
+        let name = "tuxsculpt-x86_64-pc-windows-msvc.zip";
+        let served = testing::Release::new("2.0.0", &[(name, &file)]);
+        let program = release(&served).program("x86_64-pc-windows-msvc");
+        assert_eq!(program.unwrap(), b"program");
+    }
+
+    #[test]
+    fn the_newest_version_is_the_signed_one() {
+        let served = testing::Release::new("3.1.0", &[]);
+        let latest = |served: &testing::Release| release(served).signed_version();
+        assert_eq!(latest(&served).unwrap().version(), "3.1.0");
+        served.replace(LIST, b"changed");
+        let unnamed = Release {
+            version: NEWEST.to_owned(),
+            ..release(&served)
+        };
+        let problem = unnamed.signed_version().err().unwrap();
+        assert_eq!(problem.code, "wrong_signature");
+        assert!(problem.message.contains("the newest tuxsculpt"));
     }
 
     #[test]

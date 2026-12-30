@@ -105,7 +105,12 @@ const NTFS: [Tool; 2] = [
 ];
 const CURL: Tool = tool("curl", ["curl"; 4]);
 /// They download and check the keys of repos that the catalog pins.
-const KEYS: [Tool; 2] = [CURL, tool("gpg", ["gnupg", "gpg", "gnupg2", "gnupg"])];
+const KEYS: [Tool; 3] = [
+    CURL,
+    tool("gpg", ["gnupg", "gpg", "gnupg2", "gnupg"]),
+    // gpg starts it. Debian and Ubuntu only recommend it.
+    tool("gpg-agent", ["gnupg", "gpg-agent", "gnupg2", "gnupg"]),
+];
 
 /// Returns the file with the key that checks the packages of a Fedora `release`.
 fn fedora_keys(release: &str) -> Tool {
@@ -191,14 +196,21 @@ pub(super) fn missing_for_change(resolved: &Resolved, plan: &Plan, path: &OsStr)
 
 /// Returns whether a step adds a repo that's signed with its own key instead of the distro's.
 fn adds_repo_with_own_key(resolved: &Resolved, plan: &Plan) -> bool {
-    plan.steps.iter().any(|step| {
-        let Action::AddRepo { repo, .. } = &step.action else {
-            return false;
-        };
-        Catalog::get().repo(repo).is_some_and(|repo| {
-            let sources = repo.sources(&resolved.target);
-            sources.iter().any(|source| source.key.is_some())
-        })
+    let repos = plan.steps.iter().flat_map(|step| match &step.action {
+        Action::AddRepo { repo, .. } => vec![repo],
+        // dnf's repos fit every release, so they stay.
+        Action::PrepareUpgrade {
+            distro,
+            repos,
+            dropped_repos,
+            ..
+        } if distro.uses_apt() => repos.iter().chain(dropped_repos).collect(),
+        _ => Vec::new(),
+    });
+    let mut repos = repos.filter_map(|repo| Catalog::get().repo(repo));
+    repos.any(|repo| {
+        let sources = repo.sources(&resolved.target);
+        sources.iter().any(|source| source.key.is_some())
     })
 }
 
@@ -284,6 +296,13 @@ impl HostManager {
 
     /// Tells the user how to install the packages of `tools`, on a live system or an installed one.
     pub(super) fn install_advice(self, tools: &[Tool], is_live: bool) -> String {
+        if self == Self::Apt && !is_live {
+            // Otherwise gpg brings a program that needs a mail server since Debian 13.
+            let packages: BTreeSet<_> = tools.iter().map(|tool| tool.debian).collect();
+            let options = ["install", "--no-install-recommends", "--yes", "--"];
+            let command = Cmd::new("apt-get", options.into_iter().chain(packages));
+            return format!("Install them with \"{command}\".");
+        }
         if self != Self::Pacman || is_live {
             return format!("Install them with \"{}\".", self.install_command(tools));
         }
@@ -443,6 +462,15 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_debian_gets_no_recommended_packages() {
+        let tools = needed(&json!({}));
+        let advice = |is_live| HostManager::Apt.install_advice(&tools, is_live);
+        let option = "apt-get install --no-install-recommends --yes -- ";
+        assert!(advice(false).contains(option), "{}", advice(false));
+        assert!(!advice(true).contains(option), "{}", advice(true));
+    }
+
+    #[test]
     fn debian_and_ubuntu_are_bootstrapped_with_their_own_keys() {
         for (distro, keyring) in [("debian", "debian-archive"), ("ubuntu", "ubuntu-archive")] {
             let needed = names(&needed(&json!({ "distro": { "name": distro } })));
@@ -526,6 +554,29 @@ mod tests {
         };
         assert_eq!(missing("timeshift"), ["sfdisk", "blkid"]);
         assert_eq!(missing("none"), [""; 0]);
+    }
+
+    #[test]
+    fn an_upgrade_only_checks_keys_where_repos_are_added_again() {
+        for (distro, expected) in [
+            ("debian", &["curl", "gpg", "gpg-agent"][..]),
+            ("fedora", &[]),
+        ] {
+            let changes = json!({
+                "distro": { "name": distro },
+                "package_management": { "third_party_repos": ["docker"] },
+            });
+            let (resolved, mut plan) = (resolved(&changes), plan_for(&changes));
+            plan.steps.truncate(1);
+            plan.steps[0].action = Action::PrepareUpgrade {
+                distro: resolved.target.distro,
+                release: resolved.target.release.clone(),
+                repos: Vec::new(),
+                dropped_repos: vec!["docker".to_owned()],
+            };
+            let tools = missing_for_change(&resolved, &plan, OsStr::new(""));
+            assert_eq!(names(&tools), expected, "{distro}");
+        }
     }
 
     #[test]

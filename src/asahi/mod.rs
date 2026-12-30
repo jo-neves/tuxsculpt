@@ -106,7 +106,7 @@ pub(crate) fn read_program(path: &Path) -> Result<Vec<u8>, Diagnostic> {
 
 /// Downloads the program to put on the new system.
 pub(crate) fn download_program() -> Result<Vec<u8>, Diagnostic> {
-    let bytes = Release::this_one("--linux-program").linux_arm_program()?;
+    let bytes = Release::this_one("--linux-program").program("aarch64-unknown-linux-musl")?;
     check_program(bytes, "The downloaded tuxsculpt")
 }
 

@@ -1,0 +1,11 @@
+---
+source: tests/change.rs
+expression: steps(&change.plan)
+---
+preflight.check: Check the computer
+upgrade.update: Update every package
+upgrade.prepare: Prepare the upgrade to Debian 13
+upgrade.install: Upgrade to Debian 13
+boot.install: Install the bootloader
+settings.remove: Remove settings that nothing uses anymore
+state.write: Record what was changed

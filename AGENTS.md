@@ -8,7 +8,7 @@ This is the contract for programs that run `tuxsculpt`. It follows semantic vers
 
 - **Add `--json` to any command.** Results and problems go to standard output as JSON. Notes go to standard error.
 - **Nothing waits for input.** Every command finishes or fails on its own. The exception is the wizard, which is for people: don't run `tuxsculpt wizard`, `tuxsculpt manage`, `tuxsculpt continue`, or `tuxsculpt` without a command, which opens one of them in a terminal. `tuxsculpt apple-silicon-prepare` starts Asahi's installer, which asks questions too.
-- **Only `apply` needs root access** (an administrator in Windows), `make-usb`, `prepare-dualboot`, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, `rescue`, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
+- **Only `apply` needs root access** (an administrator in Windows), `make-usb`, `prepare-dualboot`, `preflight` to check everything next to Windows, `report` when it reads the logs of an install, `rescue`, `self-update` when the program is in a system folder, and everything about an installed system (see "Changing an installed system"). The other commands run in an ordinary container.
 - **Branch on `code`, not on `message`.** Codes are stable. Messages are for people and may change.
 
 | Exit code | Meaning |
@@ -18,6 +18,7 @@ This is the contract for programs that run `tuxsculpt`. It follows semantic vers
 | 3 | This computer isn't ready, the plan changed, or the config can't be installed yet. Nothing was changed on the disks. |
 | 4 | The command failed while it ran. An install can be continued with `--resume`. |
 | 5 | The user has to agree to something, or a secret is missing. `problems` lists everything that's needed. |
+| 6 | `tuxsculpt` was updated, and this system has to follow first. Run `tuxsculpt migrate`. Nothing was changed. |
 | 7 | The command doesn't work on this operating system. |
 | 8 | The install was cancelled. Continue it with `--resume`. |
 | 9 | Another `tuxsculpt` is installing or changing a system. |
@@ -296,6 +297,7 @@ tuxsculpt undo --plan-id <id> --yes --json
 - **`managed_by_ansible` and `managed_by_nix`** in `warnings` mean that Ansible or Home Manager may undo a part of the change. tuxsculpt doesn't edit their files, so tell the user.
 - **If a change stops,** the exit code is 4 or 8. Continue with the same command and `--resume`, or go back with `undo`. Other changes are refused with `unfinished_change` until then.
 - **`kernel rebuild`** compiles a kernel from source again, with the options, patches and files of the install. `--version <version>` changes its version. Like `undo`, it takes `--dry-run`, `--plan-id`, `--yes` and `--overwrite-edited-files`, and returns what `apply` does. Continue it with `apply --resume`.
+- **After an update of `tuxsculpt`,** `plan` and `apply` can exit with 6 and `needs_migration`. `needs_migration` in `status` says so too. Show the user the plan of `migrate --dry-run`, then run `migrate --plan-id <id> --yes`. If the saved config isn't valid anymore, add the corrected one with `-c`. `undo` and `--resume` work without it.
 - **`forget --yes`** deletes the records, so the system can't be changed or undone with `tuxsculpt` anymore. Ask the user first.
 
 | Code | Exit code | Meaning |
@@ -305,10 +307,46 @@ tuxsculpt undo --plan-id <id> --yes --json
 | `needs_root` | 3 | Run the command as root. |
 | `newer_state` | 3 | A newer `tuxsculpt` changed this system. `message` says which version is needed. |
 | `hardware_unknown` | 3 | Detecting the hardware failed, so a change could remove what it needs. |
+| `needs_migration` | 6 | Run `tuxsculpt migrate` first. |
 | `unfinished_change` | 3 | Continue or undo the last change first. |
 | `no_compiled_kernel` | 3 | `kernel rebuild` only works when the kernel was compiled from source. |
 | `nothing_to_undo`, `unknown_change` | 3 | There's no such change. |
 | `plan_changed` | 3 | The plan isn't the one the user reviewed. |
+
+### Upgrading the distro
+
+```sh
+tuxsculpt system-upgrade --dry-run --json
+tuxsculpt system-upgrade --plan-id <id> --yes --json
+```
+
+- It goes to the newest release, or to the one in `--to`. `changed` is `false` when the system already has it. It includes what `migrate` would do.
+- **Ask the user to back up first,** above all with the warning `no_way_back`: without snapshots, an upgrade can't be undone.
+- It can take an hour, and only returns when it's done.
+- **`turned_off_repos`** in the result lists repos that aren't in the config anymore and have nothing for the new release. Their packages stay, but don't get updates, so tell the user. The warning `repo_not_in_config` in the plan says which repos this can happen to.
+- **`reboot_required: true`** (Fedora) means that the upgrade is ready, not installed. Restart after you ask the user, then run `apply --resume --yes`. If the result has `reboot_required` again, the upgrade failed during the restart: `sudo dnf offline log` says why. `undo` before the restart cancels it.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `unknown_release`, `older_release`, `release_ended` | 2 | The system can't be upgraded to the release in `--to`. |
+| `unreachable_release` | 2 | The distro needs another release in between. `fix` says which. |
+| `repo_not_ready` | 3 | A vendor's repo has nothing for the new release yet. |
+| `release_moved` | 3 | Ubuntu moved the old release to another server, and the config has its own `distro.mirrors`. `fix` says what to edit. **Ask the user first.** |
+| `not_enough_free_space` | 3 | The new packages don't fit. |
+| `upgrade_not_installed` | 4 | The distro's tool ended without the new release. |
+| `needs_snapshot` | 3 | An upgrade can't be undone without a snapshot. |
+
+### Updating tuxsculpt
+
+`tuxsculpt self-update --json` replaces the program with the newest release. The result has `updated`, `from` and `version`. **Ask the user first.** `tuxsculpt status --check-updates --json` only checks, and adds `newest` with a `version` and `is_newer`.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `installed_by_other_tool` | 3 | `fix` has the command of the tool that installed it. |
+| `needs_root` | 3 | It's in a folder that only root can change. |
+| `download_failed`, `no_release` | 3 | Nothing could be downloaded. |
+| `wrong_signature` | 3 | The download isn't what was released. **Don't work around it.** Tell the user. |
+| `program_not_replaced` | 4 | The old program is still there. |
 
 ## Planning for another computer
 

@@ -140,6 +140,8 @@ pub(crate) enum Reason {
     NotReady,
     Failed,
     NeedsConfirmation,
+    /// `tuxsculpt` was updated, and the system has to follow first.
+    NeedsMigration,
     Cancelled,
     /// Another install is running.
     Locked,
@@ -273,9 +275,7 @@ pub(crate) fn plan_change(config: &Config, mode: Option<Mode>) -> Result<Option<
     let Some(managed) = change::managed(&system, Some(config), mode)? else {
         return Ok(None);
     };
-    let plan = managed.plan(config);
-    plan.map(Some)
-        .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
+    managed.plan(config).map(Some)
 }
 
 /// Returns whether `tuxsculpt` installed this computer's system. Doesn't need root access.
@@ -300,11 +300,38 @@ pub(crate) fn plan_kernel_rebuild(version: Option<&str>) -> Result<Plan, Stop> {
 
 /// Compiles this system's kernel again, as `version` or as the one it has now.
 pub(crate) fn rebuild_kernel(version: Option<&str>, request: &Request) -> Result<Changed, Stop> {
+    change_this_system(|managed| managed.rebuild(version, request))
+}
+
+/// Plans what this version sets up in another way than the one that changed this system last.
+pub(crate) fn plan_migration(config: Option<&Config>) -> Result<Plan, Stop> {
+    change::this_system(&this_computer())?.plan_migration(config)
+}
+
+/// Makes this system what this version sets up, and brings its records up to date.
+pub(crate) fn migrate(request: &Request) -> Result<Changed, Stop> {
+    change_this_system(|managed| managed.migrate(request))
+}
+
+/// Plans the upgrade of this system to another release of its distro.
+pub(crate) fn plan_upgrade(release: Option<&str>) -> Result<Plan, Stop> {
+    change::this_system(&this_computer())?.plan_upgrade(release)
+}
+
+/// Upgrades this system to another release of its distro.
+pub(crate) fn upgrade(release: Option<&str>, request: &Request) -> Result<Changed, Stop> {
+    change_this_system(|managed| managed.upgrade(release, request))
+}
+
+/// Calls `change` with this computer's system, while no other `tuxsculpt` can change it.
+fn change_this_system(
+    change: impl FnOnce(&change::Managed) -> Result<Changed, Stop>,
+) -> Result<Changed, Stop> {
     let _lock = preflight::is_root().then(prepare).transpose()?;
     let system = this_computer();
     let managed = change::this_system(&system)?;
     system.cancel.listen().map_err(|error| no_signals(&error))?;
-    managed.rebuild(version, request)
+    change(&managed)
 }
 
 /// Plans going back to before change `number`, or before the last one.
@@ -314,11 +341,7 @@ pub(crate) fn plan_undo(number: Option<u32>) -> Result<Plan, Stop> {
 
 /// Goes back to before change `number`, or before the last one.
 pub(crate) fn undo(number: Option<u32>, request: &Request) -> Result<Changed, Stop> {
-    let _lock = preflight::is_root().then(prepare).transpose()?;
-    let system = this_computer();
-    let managed = change::this_system(&system)?;
-    system.cancel.listen().map_err(|error| no_signals(&error))?;
-    managed.undo(number, request)
+    change_this_system(|managed| managed.undo(number, request))
 }
 
 fn this_computer() -> System {

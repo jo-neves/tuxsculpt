@@ -65,6 +65,13 @@ impl Progress {
     }
 }
 
+/// Says that the rest happens after a restart.
+pub(super) fn needs_restart(format: Format) {
+    if format == Format::Json {
+        print_event(&json!({ "event": "reboot_required" }));
+    }
+}
+
 fn print_event(event: &Value) {
     print(&event.to_string());
 }

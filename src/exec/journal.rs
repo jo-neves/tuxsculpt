@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Failure, command::Files, private_file};
 use crate::{
+    catalog::CATALOG_VERSION,
     config::Config,
     detect::Hardware,
+    migrate::{self, FORMAT},
     plan::{Action, Plan},
 };
 
@@ -28,6 +30,8 @@ pub(super) struct Layout {
 /// What an install did so far, and everything needed to make the same plan again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Journal {
+    format: u32,
+    catalog_version: u32,
     pub(super) version: String,
     pub(super) plan_id: String,
     /// The day of the plan. Some checks depend on it.
@@ -57,6 +61,8 @@ impl Journal {
     ) -> Self {
         let kept = config.without_password_hashes();
         Self {
+            format: FORMAT,
+            catalog_version: CATALOG_VERSION,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             plan_id: plan_id.to_owned(),
             date,
@@ -73,7 +79,11 @@ impl Journal {
     /// Reads the journal in `folder`. Returns `None` when there isn't one.
     pub(super) fn read(folder: &Path) -> io::Result<Option<Self>> {
         match fs::read_to_string(folder.join(FILE_NAME)) {
-            Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+            Ok(text) => {
+                let mut journal = serde_json::from_str(&text)?;
+                migrate::update(&mut journal);
+                Ok(Some(serde_json::from_value(journal)?))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
@@ -117,6 +127,11 @@ impl Journal {
                 self.done.retain(|done| *done != step.id);
             }
         }
+    }
+
+    /// Makes steps run again.
+    pub(super) fn forget(&mut self, is_forgotten: impl Fn(&str) -> bool) {
+        self.done.retain(|step| !is_forgotten(step));
     }
 
     pub(super) fn finish(&mut self, step: &str) -> io::Result<()> {

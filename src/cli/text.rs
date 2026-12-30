@@ -15,12 +15,16 @@ use crate::{
     plan::{Action, AffectedDisk, CodeKind, Need, PartitionFate, Plan, RunsCode},
     record::report::{ISSUE_FORM, Report},
     text::{count, size},
+    update::Updated,
 };
 
 #[cfg(target_os = "linux")]
-use crate::exec::{
-    Changed, Differences, GitSetup, Outcome, Status,
-    rescue::{Repaired, Survey},
+use crate::{
+    exec::{
+        Changed, Differences, GitSetup, Outcome, Status,
+        rescue::{Repaired, Survey},
+    },
+    update::Newest,
 };
 
 // Writing to a string can't fail, so the results of `write!` are ignored below.
@@ -222,7 +226,41 @@ pub(super) fn changed(changed: &Changed) -> String {
     if !changed.did_change {
         return "The system already is what the config asks for. Nothing was changed.\n".to_owned();
     }
+    if changed.reboot_required {
+        let repos = turned_off_repos(changed);
+        return format!(
+            "The upgrade is ready. Restart this computer to install it, which can take an hour. Then run \"sudo tuxsculpt apply --resume\" to finish.\nTo cancel it, run \"sudo tuxsculpt undo\" before you restart.\n{repos}"
+        );
+    }
     format!("Changed the system. {RESTART}\n{}", after(changed))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn upgraded(changed: &Changed) -> String {
+    if !changed.did_change {
+        return "This system already has the release to upgrade to. Nothing was changed.\n"
+            .to_owned();
+    }
+    self::changed(changed)
+}
+
+/// Says whether there's a newer `tuxsculpt`.
+#[cfg(target_os = "linux")]
+pub(super) fn newest(newest: &Newest) -> String {
+    if !newest.is_newer {
+        return "\nThis is the newest tuxsculpt.\n".to_owned();
+    }
+    let version = &newest.version;
+    format!("\ntuxsculpt {version} is available. Run \"tuxsculpt self-update\" to get it.\n")
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn migrated(changed: &Changed) -> String {
+    if !changed.did_change {
+        let version = env!("CARGO_PKG_VERSION");
+        return format!("This system is ready for tuxsculpt {version}. Nothing had to change.\n");
+    }
+    self::changed(changed)
 }
 
 #[cfg(target_os = "linux")]
@@ -240,7 +278,20 @@ fn after(changed: &Changed) -> String {
     let undo = changed
         .change
         .map_or_default(|number| format!("To go back, run \"sudo tuxsculpt undo {number}\".\n"));
-    undo + &kept_files(changed) + &changed.git.as_ref().map_or_default(git)
+    undo + &kept_files(changed)
+        + &turned_off_repos(changed)
+        + &changed.git.as_ref().map_or_default(git)
+}
+
+#[cfg(target_os = "linux")]
+fn turned_off_repos(changed: &Changed) -> String {
+    if changed.turned_off_repos.is_empty() {
+        return String::new();
+    }
+    let repos = changed.turned_off_repos.join(", ");
+    format!(
+        "These package repos are off now, because they have nothing for the new release: {repos}. Packages from them stay, but don't get updates.\n"
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -278,6 +329,11 @@ pub(super) fn status(status: &Status) -> String {
         let _ = writeln!(
             text,
             "\nChange {number} didn't finish. Run \"tuxsculpt apply --resume\" to continue, or \"tuxsculpt undo\" to go back."
+        );
+    }
+    if status.needs_migration {
+        text.push_str(
+            "\ntuxsculpt was updated, and this system has to follow before it can change. Run \"tuxsculpt migrate --dry-run\" to check the steps.\n",
         );
     }
     if status.drift.is_empty() {
@@ -531,6 +587,20 @@ pub(super) fn prepared(prepared: &Prepared) -> String {
     text
 }
 
+pub(super) fn updated(updated: &Updated, is_managed: bool) -> String {
+    let version = &updated.version;
+    if !updated.did_update {
+        return format!("tuxsculpt {version} is the newest version. Nothing was changed.\n");
+    }
+    let mut text = format!("Updated tuxsculpt from {} to {version}.\n", updated.from);
+    if is_managed {
+        text.push_str(
+            "Run \"sudo tuxsculpt migrate --dry-run\" to check whether this system has to change too.\n",
+        );
+    }
+    text
+}
+
 pub(super) fn explanation(help: &Explanation) -> String {
     let mut text = format!("{}\n{}\n", help.path, help.summary);
     if let Some(details) = &help.details {
@@ -704,6 +774,65 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn an_upgrade_that_needs_a_restart_says_how_to_finish() {
+        let mut found = Changed {
+            did_change: true,
+            plan_id: "a".to_owned(),
+            change: Some(3),
+            kept: Vec::new(),
+            turned_off_repos: vec!["docker".to_owned()],
+            git: None,
+            reboot_required: true,
+            log: None,
+        };
+        let text = upgraded(&found);
+        assert!(text.contains("sudo tuxsculpt apply --resume"), "{text}");
+        assert!(!text.contains("Changed the system"), "{text}");
+        assert!(
+            text.contains("nothing for the new release: docker."),
+            "{text}"
+        );
+        found.reboot_required = false;
+        let text = upgraded(&found);
+        assert!(text.contains("sudo tuxsculpt undo 3"), "{text}");
+        found.did_change = false;
+        assert!(upgraded(&found).contains("already has the release"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_newer_version_comes_with_how_to_get_it() {
+        let mut found = Newest {
+            version: "1.1.0".to_owned(),
+            is_newer: true,
+        };
+        let text = newest(&found);
+        assert!(
+            text.contains("1.1.0") && text.contains("self-update"),
+            "{text}"
+        );
+        found.is_newer = false;
+        assert!(!newest(&found).contains("self-update"));
+    }
+
+    #[test]
+    fn an_update_only_asks_to_migrate_an_installed_system() {
+        let mut found = Updated {
+            did_update: true,
+            from: "1.0.0",
+            version: "1.1.0".to_owned(),
+        };
+        assert_eq!(
+            updated(&found, false),
+            "Updated tuxsculpt from 1.0.0 to 1.1.0.\n"
+        );
+        assert!(updated(&found, true).contains("migrate --dry-run"));
+        found.did_update = false;
+        assert!(!updated(&found, true).contains("migrate"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn the_status_only_lists_what_differs() {
         use crate::exec::Drift;
 
@@ -713,6 +842,7 @@ mod tests {
             changed: None,
             config: serde_json::from_str("{}").unwrap(),
             changes: vec![1, 3],
+            needs_migration: false,
             unfinished: None,
             drift: Drift::default(),
         };
@@ -722,11 +852,14 @@ mod tests {
             text.ends_with("Nothing changed outside tuxsculpt.\n"),
             "{text}"
         );
+        assert!(!text.contains("tuxsculpt migrate"), "{text}");
         found.drift.packages.added.push("htop".to_owned());
         found.drift.files.push("/etc/hostname".to_owned());
+        found.needs_migration = true;
         found.unfinished = Some(4);
         let text = status(&found);
         assert!(text.contains("Change 4 didn't finish."), "{text}");
+        assert!(text.contains("tuxsculpt migrate --dry-run"), "{text}");
         assert!(text.contains("  Packages installed: htop\n"), "{text}");
         assert!(text.contains("    /etc/hostname\n"), "{text}");
         assert!(

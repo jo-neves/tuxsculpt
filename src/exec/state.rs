@@ -8,26 +8,37 @@ use std::{
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::{command::Files, needs_root, private_file, target::theme, tracked::digest};
+use super::{
+    command::Files,
+    needs_root, private_file,
+    target::{repos, theme},
+    tracked::{copy, digest},
+};
 use crate::{
     catalog::CATALOG_VERSION,
     diagnostic::Diagnostic,
+    migrate::{self, FORMAT},
     plan::{Applied, Plan},
     resolve::Resolved,
 };
 
 /// Where it's kept on the system. Only root can read it.
 pub(super) const STATE_FILE: &str = "/var/lib/tuxsculpt/state.json";
-/// The version of the file's format.
-const FORMAT: u32 = 1;
+/// Where older states are kept when a newer `tuxsculpt` replaces them.
+pub(super) const BACKUPS: &str = "var/lib/tuxsculpt/backups";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct State {
     format: u32,
     /// The `tuxsculpt` that wrote it.
     pub(super) version: String,
-    catalog_version: u32,
+    /// The catalog that the packages and settings come from.
+    pub(super) catalog_version: u32,
+    /// Whether an older `tuxsculpt` wrote the file in another format.
+    #[serde(skip)]
+    has_old_format: bool,
     pub(super) installed: Timestamp,
     /// When the last change finished.
     pub(super) changed: Option<Timestamp>,
@@ -79,6 +90,7 @@ impl State {
             format: FORMAT,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             catalog_version: CATALOG_VERSION,
+            has_old_format: false,
             installed: Timestamp::now(),
             changed: None,
             applied: Applied::new(plan, &resolved.config),
@@ -95,6 +107,7 @@ impl State {
             format: FORMAT,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             catalog_version: CATALOG_VERSION,
+            has_old_format: false,
             installed: Timestamp::now(),
             changed: None,
             applied,
@@ -110,6 +123,7 @@ impl State {
         #[derive(Deserialize)]
         struct Header {
             format: u32,
+            catalog_version: u32,
             version: String,
         }
         let path = root.join(STATE_FILE.trim_start_matches('/'));
@@ -123,9 +137,10 @@ impl State {
             }
             Err(error) => return Err(unreadable(&error.to_string())),
         };
-        let header: Header =
+        let mut saved: Value =
             serde_json::from_str(&text).map_err(|error| unreadable(&error.to_string()))?;
-        if header.format > FORMAT {
+        let header = Header::deserialize(&saved).map_err(|error| unreadable(&error.to_string()))?;
+        if header.format > FORMAT || header.catalog_version > CATALOG_VERSION {
             let message = format!(
                 "This system was set up with tuxsculpt {}, which is newer than this one.",
                 header.version
@@ -133,17 +148,44 @@ impl State {
             let fix = format!("Use tuxsculpt {} or newer.", header.version);
             return Err(Diagnostic::general("newer_state", message).fix(fix));
         }
-        serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|error| unreadable(&error.to_string()))
+        migrate::update(&mut saved);
+        let state = Self::deserialize(saved).map_err(|error| unreadable(&error.to_string()))?;
+        Ok(Some(Self {
+            has_old_format: header.format < FORMAT,
+            ..state
+        }))
+    }
+
+    /// Returns whether an older `tuxsculpt` set the system up in a way that has to change first.
+    pub(super) fn is_outdated(&self) -> bool {
+        self.has_old_format || self.catalog_version < CATALOG_VERSION
+    }
+
+    /// Copies the file of the system in `root`, before a newer format or catalog replaces it.
+    pub(super) fn back_up(&self, root: &Path) -> io::Result<()> {
+        let name = format!("state.{}.json", self.version);
+        let file = root.join(STATE_FILE.trim_start_matches('/'));
+        copy(&file, &root.join(BACKUPS).join(name))
     }
 
     /// Saves the state on the system in `root`.
     pub(super) fn save(&mut self, root: &Path) -> io::Result<()> {
         env!("CARGO_PKG_VERSION").clone_into(&mut self.version);
-        self.catalog_version = CATALOG_VERSION;
+        self.has_old_format = false;
         let text = serde_json::to_string_pretty(self)?;
         private_file::write(&root.join(STATE_FILE.trim_start_matches('/')), &text)
+    }
+
+    /// Returns the repos that were added to the system in `root` and are still on. The config may not
+    /// have them anymore.
+    pub(super) fn repos_in_use(&self, root: &Path) -> BTreeSet<String> {
+        let repos = self.files.iter().filter_map(|(path, file)| {
+            let id = repos::id_in(path)?;
+            let is_ours = file.steps.contains(&format!("repo.{id}"));
+            let text = fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()?;
+            (is_ours && repos::is_on(&text)).then(|| id.to_owned())
+        });
+        repos.collect()
     }
 
     /// Returns the files that were edited or removed since, with the steps that wrote each one.
@@ -184,7 +226,7 @@ fn unreadable(reason: &str) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
     use crate::exec::{
@@ -220,7 +262,8 @@ mod tests {
 
     #[test]
     fn a_state_that_cannot_be_used_says_why() {
-        let newer = root_with(r#"{ "format": 2, "version": "9.1.0", "other": 1 }"#);
+        let newer =
+            root_with(r#"{ "format": 99, "catalog_version": 1, "version": "9.1.0", "other": 1 }"#);
         let problem = State::read(newer.path()).unwrap_err();
         assert_eq!(problem.code, "newer_state");
         assert!(problem.fix.unwrap().contains("9.1.0"));
@@ -228,6 +271,23 @@ mod tests {
             let problem = State::read(root_with(text).path()).unwrap_err();
             assert_eq!(problem.code, "invalid_state", "{text}");
         }
+    }
+
+    #[test]
+    fn a_state_from_another_catalog_is_older_or_newer() {
+        let root = root_with("");
+        state(Files::new()).save(root.path()).unwrap();
+        let path = root.path().join(&STATE_FILE[1..]);
+        let mut saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let read = |saved: &Value| {
+            fs::write(&path, saved.to_string()).unwrap();
+            State::read(root.path())
+        };
+        assert!(!read(&saved).unwrap().unwrap().is_outdated());
+        saved["catalog_version"] = json!(CATALOG_VERSION - 1);
+        assert!(read(&saved).unwrap().unwrap().is_outdated());
+        saved["catalog_version"] = json!(CATALOG_VERSION + 1);
+        assert_eq!(read(&saved).unwrap_err().code, "newer_state");
     }
 
     #[test]

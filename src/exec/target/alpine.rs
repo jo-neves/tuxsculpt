@@ -119,7 +119,7 @@ pub(super) fn bootstrap(
     chroot.share_dns()?;
     // Administrators use sudo or doas.
     chroot.run("passwd", ["--lock", "root"])?;
-    chroot.write("/etc/apk/repositories", "0644", repos)?;
+    write_repos(chroot, resolved)?;
     chroot.write("/etc/fstab", "0644", fstab)?;
     for (runlevel, services) in SERVICES {
         Openrc::enable_in(chroot, runlevel, services)?;
@@ -144,6 +144,38 @@ pub(super) fn bootstrap(
         "0644",
         initramfs_features(resolved),
     )
+}
+
+/// Writes the list of the distro's repos.
+pub(super) fn write_repos(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    chroot.write("/etc/apk/repositories", "0644", repos(resolved))
+}
+
+/// Installs the updates of every package.
+pub(super) fn update(chroot: Chroot) -> Result<(), Failure> {
+    let update = Chroot::command("apk", ["upgrade", "--update-cache"]);
+    run_with_retries(chroot.runner, &update.must_finish()).map(|_| ())
+}
+
+/// Checks that every package can be upgraded to the release in the repos.
+pub(super) fn check_upgrade(chroot: Chroot) -> Result<(), Failure> {
+    run_with_retries(chroot.runner, &Chroot::command("apk", ["update"]))?;
+    chroot
+        .run("apk", ["upgrade", "--available", "--simulate"])
+        .map(|_| ())
+}
+
+/// Upgrades to the release in the repos. `apk` itself goes first, because the new packages may need
+/// a newer one.
+pub(super) fn upgrade(chroot: Chroot) -> Result<(), Failure> {
+    for args in [
+        &["add", "--upgrade", "--", "apk-tools"][..],
+        &["upgrade", "--available"],
+    ] {
+        let command = Chroot::command("apk", args.iter().copied()).must_finish();
+        run_with_retries(chroot.runner, &command)?;
+    }
+    Ok(())
 }
 
 /// Writes a file of this computer.

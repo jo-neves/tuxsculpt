@@ -462,8 +462,14 @@ fn a_computer_without_an_installed_system_has_nothing_to_manage() {
     let apply = ["apply", "--mode", "manage", "-c", config, "--yes", "--json"];
     let plan = ["plan", "--mode", "manage", "-c", config, "--json"];
     let validate = ["validate", "--mode", "manage", "-c", config, "--json"];
-    let commands: [&[&str]; 6] = [
+    let commands: [&[&str]; 12] = [
         &["status", "--json"],
+        &["migrate", "--yes", "--json"],
+        &["migrate", "--dry-run", "--json"],
+        &["migrate", "-c", config, "--yes", "--json"],
+        &["system-upgrade", "--yes", "--json"],
+        &["system-upgrade", "--to", "13", "--dry-run", "--json"],
+        &["status", "--check-updates", "--json"],
         &["undo", "--yes", "--json"],
         &["undo", "3", "--dry-run", "--json"],
         &apply,

@@ -269,6 +269,30 @@ pub enum Action {
     },
     /// Take a snapshot of the system.
     TakeSnapshot,
+    /// Install the updates of every package.
+    UpdateSystem,
+    /// Get everything ready for another release of the distro, without installing any of it.
+    PrepareUpgrade {
+        /// Distro.
+        distro: DistroName,
+        /// The new release.
+        release: String,
+        /// IDs in the catalog of the repos that have to be there for the new release too.
+        repos: Vec<String>,
+        /// The ones that the config doesn't have anymore. They're turned off if they aren't there.
+        dropped_repos: Vec<String>,
+    },
+    /// Upgrade the system to another release of the distro.
+    UpgradeSystem {
+        /// Distro.
+        distro: DistroName,
+        /// The new release.
+        release: String,
+    },
+    /// Wait for a restart, which installs the prepared upgrade.
+    Restart,
+    /// Remove an upgrade that was prepared for the next restart.
+    CancelUpgrade,
     /// Copy the files that start the system, which snapshots don't have.
     BackUpBoot,
     /// Go back to a snapshot.

@@ -1,0 +1,12 @@
+---
+source: tests/change.rs
+expression: steps(&change.plan)
+---
+preflight.check: Check the computer
+upgrade.update: Update every package
+upgrade.prepare: Prepare the upgrade to Fedora 45
+upgrade.install: Upgrade to Fedora 45 during the next restart
+upgrade.restart: Restart this computer
+boot.install: Install the bootloader
+settings.remove: Remove settings that nothing uses anymore
+state.write: Record what was changed

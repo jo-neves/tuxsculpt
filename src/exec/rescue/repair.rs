@@ -33,7 +33,15 @@ pub(crate) const APPLY: [&str; 7] = [
     "--yes",
     "--allow-risky-changes",
 ];
-/// What to change with [`APPLY`] to replace NVIDIA's driver.
+/// Does the same on a system that an older `tuxsculpt` changed last, where [`APPLY`] is refused.
+pub(crate) const MIGRATE: [&str; 5] = [
+    "migrate",
+    "--config",
+    CHANGED_CONFIG,
+    "--yes",
+    "--allow-risky-changes",
+];
+/// What to change with [`APPLY`] or [`MIGRATE`] to replace NVIDIA's driver.
 pub(crate) const OPEN_SOURCE_GRAPHICS: [&str; 4] = [
     // The driver may have been chosen for each card.
     "--set",
@@ -211,7 +219,13 @@ impl Repair<'_> {
     }
 
     /// Changes the system to what `config` describes, with `changes` to it.
-    pub(super) fn apply(&self, config: &Config, changes: &[&str]) -> Result<(), Failure> {
+    pub(super) fn apply(
+        &self,
+        config: &Config,
+        changes: &[&str],
+        is_outdated: bool,
+    ) -> Result<(), Failure> {
+        let command = if is_outdated { &MIGRATE[..] } else { &APPLY };
         let config = serde_json::to_vec(config).map_err(|error| {
             let message = format!("Couldn't write the changed config: {error}.");
             Failure::problem("rescue_failed", message)
@@ -222,7 +236,7 @@ impl Repair<'_> {
                 ["-m", "0600", "/dev/stdin", CHANGED_CONFIG],
                 config,
             )?;
-            let applied = run_own_copy(chroot, &[&APPLY, changes].concat());
+            let applied = run_own_copy(chroot, &[command, changes].concat());
             let remove = Chroot::command("rm", ["--force", "--", CHANGED_CONFIG]);
             applied.and(self.runner.run(&remove.must_finish()).map(|_| ()))
         })

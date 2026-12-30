@@ -17,19 +17,22 @@ use crate::{
         command::{Cmd, Runner as _},
         command::{Files, Written},
         journal::Journal,
+        preflight::{self, LookUp},
         session::Work,
         state::{State, with_digests},
         target::{
-            self, Installer, apple,
+            self, Installer, apple, apt,
             chroot::Chroot,
+            fedora,
             graphics::NVIDIA_FILES,
             init::{self, is_enabled},
-            inventory, kernel, snapshots, theme, users,
+            inventory, kernel, snapshots, theme, upgrade, users,
         },
         tracked::{Tracked, copy, digest, exists},
     },
     plan::{
-        Action, COMPILED_KERNEL, Change, GIT_STEP, Manager, Step, takes_snapshots, uses_timeshift,
+        Action, COMPILED_KERNEL, Change, GIT_STEP, Manager, Plan, Step, takes_snapshots,
+        uses_timeshift,
     },
     resolve::GraphicsDriver,
     text::hex,
@@ -47,6 +50,7 @@ pub(super) struct Changer<'a> {
     pub(super) record: Record,
     /// For undoing: the state to go back to, and the files as they were.
     pub(super) goal: Option<(State, Originals)>,
+    pub(super) look_up: LookUp,
 }
 
 impl Changer<'_> {
@@ -153,6 +157,89 @@ impl Changer<'_> {
             .map(str::to_owned)
             .collect();
         self.remove_settings(unused)
+    }
+
+    /// Points every repo at the new release. Each file stays a part of the step that installed it, so
+    /// that later changes keep it.
+    fn renew_repos(&self) -> Result<(), Failure> {
+        self.tracked.start("system.bootstrap");
+        upgrade::write_repos(self.chroot(), &self.change.resolved)?;
+        let steps = self.change.plan.steps.iter();
+        let repos = steps.flat_map(|step| match &step.action {
+            Action::PrepareUpgrade {
+                repos,
+                dropped_repos,
+                ..
+            } => [&repos[..], dropped_repos].concat(),
+            _ => Vec::new(),
+        });
+        for repo in repos.filter(|repo| !self.record.turned_off_repos.contains(repo)) {
+            self.tracked.start(&format!("repo.{repo}"));
+            self.installer.renew_repo(&repo)?;
+        }
+        Ok(())
+    }
+
+    /// Turns off the repos in `dropped` that have nothing for the new release. The distro's tool would
+    /// fail because of them, and the config doesn't ask for them.
+    fn turn_off_repos(&mut self, dropped: &[String]) -> Result<(), Failure> {
+        for repo in dropped {
+            if !self.record.turned_off_repos.contains(repo) {
+                if preflight::has_release(repo, &self.change.resolved, self.look_up) {
+                    continue;
+                }
+                self.record.turned_off_repos.push(repo.clone());
+                self.save()?;
+            }
+            self.tracked.start(&format!("repo.{repo}"));
+            self.installer.turn_off_repo(repo)?;
+        }
+        Ok(())
+    }
+
+    /// Installs the updates of every package, which an upgrade starts with.
+    fn update(&self) -> Result<(), Failure> {
+        let before = &self.record.before.applied.config;
+        if let Some(release) = moved_ubuntu(before, &self.change.plan, self.look_up)
+            && !has_mirrors(before)
+        {
+            self.tracked.start("system.bootstrap");
+            apt::use_old_releases(self.chroot(), &release)?;
+        }
+        upgrade::update(self.chroot(), self.distro())
+    }
+
+    fn prepare_upgrade(&mut self, dropped: &[String]) -> Result<(), Failure> {
+        self.turn_off_repos(dropped)?;
+        // Ubuntu's own tool has to start from the old repos, and dnf's fit every release.
+        if matches!(self.distro(), DistroName::Debian | DistroName::Alpine) {
+            self.renew_repos()?;
+        }
+        upgrade::prepare(self.chroot(), &self.change.resolved)
+    }
+
+    fn upgrade(&mut self, release: &str) -> Result<(), Failure> {
+        let distro = self.distro();
+        if distro == DistroName::Fedora {
+            return upgrade::install(self.chroot(), distro);
+        }
+        // First, because after a failure nothing says which packages are new.
+        self.record.has_new_release = true;
+        self.save()?;
+        if distro == DistroName::Ubuntu {
+            if !upgrade::is_installed(self.root, release) {
+                apt::run_ubuntu_upgrade(self.chroot())?;
+            }
+            self.renew_repos()?;
+            upgrade::update(self.chroot(), distro)?;
+        } else {
+            upgrade::install(self.chroot(), distro)?;
+        }
+        if upgrade::is_installed(self.root, release) {
+            return Ok(());
+        }
+        let message = format!("The upgrade ended, and the system still isn't {distro} {release}.");
+        Err(Failure::problem("upgrade_not_installed", message))
     }
 
     /// Protects the bootloader that another system has in the fallback slot. Limine's menu next to it
@@ -397,6 +484,13 @@ impl Changer<'_> {
             state.software = state.software.after_change(before, &now);
         }
         state.applied = self.change.applied.clone();
+        // Going back to before a migration makes it necessary again.
+        state.catalog_version = self
+            .goal
+            .as_ref()
+            .map_or(self.record.catalog_version, |(goal, _)| {
+                goal.catalog_version
+            });
         state.changed = Some(Timestamp::now());
         state.last_change = number;
         match self.record.undoes {
@@ -425,6 +519,26 @@ impl Changer<'_> {
         let label = Cmd::new("restorecon", ["--"].into_iter().chain(paths));
         self.tracked.run(&label).map(|_| ())
     }
+}
+
+/// Returns the release of Ubuntu that `plan` upgrades from, if Ubuntu moved its packages.
+pub(super) fn moved_ubuntu(before: &Config, plan: &Plan, look_up: LookUp) -> Option<String> {
+    let distro = before.distro.as_ref()?;
+    let mut steps = plan.steps.iter();
+    let is_upgrade = steps.any(|step| matches!(step.action, Action::PrepareUpgrade { .. }));
+    if distro.name != Some(DistroName::Ubuntu) || !is_upgrade {
+        return None;
+    }
+    let release = distro.release.as_ref()?;
+    let index = apt::old_release_index(release)?;
+    (look_up(&index) == Some(true)).then(|| release.clone())
+}
+
+/// Returns whether a config chose mirrors for the distro's own packages.
+pub(super) fn has_mirrors(config: &Config) -> bool {
+    let distro = config.distro.as_ref();
+    let mirrors = distro.and_then(|distro| distro.mirrors.as_ref());
+    mirrors.is_some_and(|mirrors| !mirrors.is_empty())
 }
 
 impl Work for Changer<'_> {
@@ -470,6 +584,12 @@ impl Work for Changer<'_> {
                 self.installer.use_running()?;
                 self.installer.perform(step)
             }
+            Action::UpdateSystem => self.update(),
+            Action::PrepareUpgrade { dropped_repos, .. } => self.prepare_upgrade(dropped_repos),
+            Action::UpgradeSystem { release, .. } => self.upgrade(release),
+            // The change only gets here after the restart.
+            Action::Restart => Ok(()),
+            Action::CancelUpgrade => fedora::cancel_upgrade(self.chroot()),
             Action::RestoreFiles { paths } => self.restore_files(paths),
             Action::RestoreSnapshot { change } => self.restore_snapshot(*change),
             Action::RemoveOldSettings => self.remove_old_settings(),

@@ -21,6 +21,8 @@ mod release;
 #[cfg(unix)]
 mod toolbox;
 #[cfg(unix)]
+mod upgrades;
+#[cfg(unix)]
 mod vm;
 #[cfg(unix)]
 mod windows_host;
@@ -44,6 +46,9 @@ const USAGE: &str = "Usage:
   cargo xtask windows <windows-iso> <tuxsculpt.exe> [name...]  Run tuxsculpt in Windows: reboot, usb
   cargo xtask manage <iso> [name...]    Install, change the desktop and apps, and undo it
   cargo xtask manage --check [name...]  Only change and undo what the last run installed
+  cargo xtask upgrades <iso> [name...]  Install older releases, migrate them, and upgrade them
+  cargo xtask upgrades --previous <tuxsculpt> <iso> [name...]  Install them with an earlier tuxsculpt
+  cargo xtask upgrades --check [name...]  Only migrate and upgrade what the last run installed
   cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
   cargo xtask privacy --check [name...] Only check what the last run installed
   cargo xtask toolbox [--release] [--t2]  Build the toolbox and the live ISO, with Podman. --t2 is for Macs with a T2 chip
@@ -104,6 +109,11 @@ fn machine_task(args: &[&str]) -> Result<String, String> {
         }
         ["manage", "--check", names @ ..] => manage::check(names),
         ["manage", iso, names @ ..] => manage::run(Path::new(iso), names),
+        ["upgrades", "--check", names @ ..] => upgrades::check(names),
+        ["upgrades", "--previous", previous, iso, names @ ..] => {
+            upgrades::run(Path::new(iso), Some(Path::new(previous)), names)
+        }
+        ["upgrades", iso, names @ ..] => upgrades::run(Path::new(iso), None, names),
         ["privacy", "--check", names @ ..] => privacy::check(names),
         ["privacy", iso, names @ ..] => privacy::run(Path::new(iso), names),
         ["toolbox", "test", names @ ..] => toolbox::test(names),

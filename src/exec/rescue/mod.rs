@@ -635,13 +635,15 @@ fn do_fixes(
             Fix::Undo => repair.undo()?,
             Fix::OpenSourceGraphics => {
                 if let Some(state) = state()? {
-                    repair.apply(&state.applied.config, &OPEN_SOURCE_GRAPHICS)?;
+                    let config = &state.applied.config;
+                    repair.apply(config, &OPEN_SOURCE_GRAPHICS, state.is_outdated())?;
                 }
             }
             Fix::FallbackKernel => {
-                let config = state()?.and_then(|state| with_fallback_kernel(&state.applied.config));
-                if let Some(config) = config {
-                    repair.apply(&config, &[])?;
+                if let Some(state) = state()?
+                    && let Some(config) = with_fallback_kernel(&state.applied.config)
+                {
+                    repair.apply(&config, &[], state.is_outdated())?;
                 }
             }
             Fix::Initramfs => repair.initramfs()?,
@@ -959,6 +961,21 @@ mod tests {
             has_t2,
         });
         runner
+    }
+
+    /// A newer live system would otherwise be refused on the system it repairs.
+    #[test]
+    fn an_outdated_system_is_migrated_with_the_changed_config() {
+        let root = tempfile::tempdir().unwrap();
+        for (is_outdated, command) in [(false, "rescue apply"), (true, "rescue migrate")] {
+            let runner = repairs_on(root.path(), DistroName::Arch, false, |repair| {
+                let config = Config::default();
+                repair
+                    .apply(&config, &OPEN_SOURCE_GRAPHICS, is_outdated)
+                    .unwrap();
+            });
+            assert!(runner.find(command).to_string().contains("graphics.policy"));
+        }
     }
 
     #[test]

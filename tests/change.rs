@@ -2,7 +2,10 @@
 
 mod common;
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 use common::{computer, config};
 use jiff::civil::{Date, date};
@@ -11,7 +14,7 @@ use tuxsculpt::{
     config::Config,
     detect::Hardware,
     diagnostic::Diagnostic,
-    plan::{Applied, Change, Mode, Plan, Recorded, change, plan, restore, undo},
+    plan::{Applied, Change, Mode, Plan, Recorded, change, plan, restore, undo, upgrade},
     resolve::resolve,
 };
 
@@ -854,4 +857,275 @@ fn other_function_keys_are_also_set_before_the_disk_is_unlocked() {
     let keys = |keys: &str| json!({ "apple": { "fn_keys": keys } });
     let plan = changed("arch", &keys("media"), &keys("function"));
     assert!(position(&plan, "configure.apple") < position(&plan, "boot.install"));
+}
+
+/// Returns the setup of a release, with something from a vendor's repo and an app of the distro.
+fn release(release: &str) -> Value {
+    json!({
+        "distro": { "release": release, "allow_unsupported": true },
+        "apps": { "catalog": ["firefox"] },
+        "package_management": { "third_party_repos": ["docker"] },
+    })
+}
+
+fn upgraded(distro: &str, from: &str, to: Option<&str>) -> Result<Option<Change>, Vec<Diagnostic>> {
+    let from = installed(distro, &release(from));
+    upgrade(
+        &from,
+        to,
+        Some(&running()),
+        &BTreeMap::new(),
+        TODAY,
+        &BTreeSet::new(),
+    )
+}
+
+#[test]
+fn an_upgrade_goes_to_the_newest_release_that_the_distro_allows() {
+    for (distro, from, to, expected) in [
+        ("debian", "11", None, Some("12")),
+        ("debian", "12", None, Some("13")),
+        ("debian", "13", None, None),
+        ("debian", "13", Some("13"), None),
+        ("ubuntu", "24.04", None, Some("26.04")),
+        ("ubuntu", "25.10", None, Some("26.04")),
+        // Only for people who ask for a release with short support.
+        ("ubuntu", "26.04", None, None),
+        ("ubuntu", "26.04", Some("26.10"), Some("26.10")),
+        ("ubuntu", "26.10", None, None),
+        ("fedora", "43", None, Some("45")),
+        ("fedora", "43", Some("44"), Some("44")),
+        ("alpine", "3.21", None, Some("3.25")),
+    ] {
+        let change = upgraded(distro, from, to).unwrap_or_else(|found| panic!("{found:#?}"));
+        let release = change.and_then(|change| change.applied.config.distro?.release);
+        assert_eq!(release.as_deref(), expected, "{distro} {from}");
+    }
+}
+
+#[test]
+fn a_release_that_cannot_be_reached_is_refused() {
+    for (distro, from, to, code, fix) in [
+        (
+            "debian",
+            "11",
+            "13",
+            "unreachable_release",
+            "Upgrade to 12 first",
+        ),
+        ("debian", "13", "12", "older_release", "reinstall"),
+        ("debian", "12", "14", "unknown_release", "\"13\""),
+        (
+            "ubuntu",
+            "24.04",
+            "26.10",
+            "unreachable_release",
+            "Upgrade to 26.04 first",
+        ),
+        ("ubuntu", "24.04", "25.10", "release_ended", "\"26.04\""),
+        ("arch", "", "13", "unknown_release", "without \"--to\""),
+    ] {
+        let setup = if from.is_empty() {
+            json!({})
+        } else {
+            release(from)
+        };
+        let from = installed(distro, &setup);
+        let found = upgrade(
+            &from,
+            Some(to),
+            Some(&running()),
+            &BTreeMap::new(),
+            TODAY,
+            &BTreeSet::new(),
+        );
+        let problem = &found.unwrap_err()[0];
+        assert_eq!(problem.code, code, "{distro} {to}");
+        let advice = problem.fix.as_ref().unwrap();
+        assert!(advice.contains(fix), "{advice}");
+    }
+}
+
+#[test]
+fn an_upgrade_points_the_repos_at_the_new_release_first() {
+    let change = upgraded("debian", "12", None).unwrap().unwrap();
+    insta::assert_snapshot!(steps(&change.plan));
+    let prepares = &change.plan.steps[position(&change.plan, "upgrade.prepare")];
+    let action = serde_json::to_value(&prepares.action).unwrap();
+    let repos = json!(["debian-non-free-firmware", "docker"]);
+    assert_eq!(action["repos"], repos);
+    // Without a snapshot, packages can't go back to an older release.
+    warning(&change.plan, "no_way_back");
+}
+
+/// Their files are still there, and point at the old release.
+#[test]
+fn an_upgrade_includes_the_repos_that_the_config_dropped() {
+    let from = installed("debian", &release("12"));
+    let there = BTreeSet::from(["docker".to_owned(), "vscode".to_owned()]);
+    let change = upgrade(
+        &from,
+        None,
+        Some(&running()),
+        &BTreeMap::new(),
+        TODAY,
+        &there,
+    );
+    let plan = change.unwrap().unwrap().plan;
+    let prepares = &plan.steps[position(&plan, "upgrade.prepare")];
+    let action = serde_json::to_value(&prepares.action).unwrap();
+    // The other one is in the config.
+    assert_eq!(action["dropped_repos"], json!(["vscode"]));
+    let message = &warning(&plan, "repo_not_in_config").message;
+    assert!(
+        message.contains("vscode") && message.contains("Debian 13"),
+        "{message}"
+    );
+}
+
+#[test]
+fn fedora_is_upgraded_during_a_restart() {
+    let change = upgraded("fedora", "44", None).unwrap().unwrap();
+    insta::assert_snapshot!(steps(&change.plan));
+}
+
+#[test]
+fn arch_only_gets_newer_packages() {
+    let from = installed("arch", &release_free());
+    let change = upgrade(
+        &from,
+        None,
+        Some(&running()),
+        &BTreeMap::new(),
+        TODAY,
+        &BTreeSet::new(),
+    );
+    let plan = change.unwrap().unwrap().plan;
+    assert_eq!(
+        ids(&plan),
+        [
+            "preflight.check",
+            "upgrade.update",
+            "settings.remove",
+            "state.write"
+        ]
+    );
+}
+
+fn release_free() -> Value {
+    json!({ "apps": { "catalog": ["firefox"] } })
+}
+
+#[test]
+fn a_kernel_from_backports_is_not_removed_for_the_one_of_the_new_release() {
+    let setup = |release: &str| json!({ "distro": { "release": release }, "kernel": { "source": "backports" } });
+    let from = installed("debian", &setup("12"));
+    let change = upgrade(
+        &from,
+        None,
+        Some(&running()),
+        &BTreeMap::new(),
+        TODAY,
+        &BTreeSet::new(),
+    );
+    let plan = change.unwrap().unwrap().plan;
+    let text = steps(&plan);
+    assert!(text.contains("trixie-backports"), "{text}");
+    assert!(!text.contains("bookworm-backports"), "{text}");
+}
+
+#[test]
+fn packages_named_after_the_release_are_replaced() {
+    let setup = json!({
+        "distro": { "release": "24.04" }, "kernel": { "variant": "hwe" },
+    });
+    let from = installed("ubuntu", &setup);
+    let change = upgrade(
+        &from,
+        None,
+        Some(&running()),
+        &BTreeMap::new(),
+        TODAY,
+        &BTreeSet::new(),
+    );
+    let plan = change.unwrap().unwrap().plan;
+    let (installs, removes) = (
+        position(&plan, "system.packages"),
+        position(&plan, "system.remove"),
+    );
+    assert!(position(&plan, "upgrade.install") < installs && installs < removes);
+    let text = steps(&plan);
+    assert!(text.contains("linux-generic-hwe-26.04"), "{text}");
+    assert!(text.contains("linux-generic-hwe-24.04"), "{text}");
+}
+
+#[test]
+fn edited_repos_are_only_replaced_with_agreement() {
+    let edited =
+        |path: &str| BTreeMap::from([(path.to_owned(), vec!["system.bootstrap".to_owned()])]);
+    let from = installed("debian", &release("12"));
+    let needs = |path: &str| {
+        let change = upgrade(
+            &from,
+            None,
+            Some(&running()),
+            &edited(path),
+            TODAY,
+            &BTreeSet::new(),
+        );
+        change.unwrap().unwrap().plan.needs.len()
+    };
+    assert_eq!(needs("/etc/apt/sources.list.d/debian.sources"), 1);
+    assert_eq!(needs("/etc/fstab"), 0);
+}
+
+#[test]
+fn a_change_says_when_its_release_ends() {
+    for (release, code) in [("43", "release_ended"), ("44", "release_ends_soon")] {
+        let from = |app: &str| {
+            json!({
+                "distro": { "release": release, "allow_unsupported": true },
+                "apps": { "catalog": [app] },
+            })
+        };
+        let plan = changed("fedora", &from("firefox"), &from("vlc"));
+        let fix = warning(&plan, code).fix.as_ref().unwrap();
+        assert!(fix.contains("tuxsculpt system-upgrade"), "{fix}");
+    }
+}
+
+#[test]
+fn an_upgrade_that_did_not_start_is_undone_with_its_old_release() {
+    for (distro, old, new) in [("debian", "12", "13"), ("fedora", "44", "45")] {
+        let (before, after) = (
+            installed(distro, &release(old)),
+            installed(distro, &release(new)),
+        );
+        let recorded = Recorded {
+            files: vec!["/etc/a".to_owned()],
+            services: Vec::new(),
+        };
+        let undone = undo(
+            &after,
+            &before,
+            Some(&running()),
+            &recorded,
+            &BTreeMap::new(),
+            TODAY,
+        );
+        let undone = undone.unwrap_or_else(|found| panic!("{found:#?}"));
+        assert_eq!(undone.applied.config, before.config);
+        // Otherwise the next restart would still upgrade the system.
+        let cancels = ids(&undone.plan).contains(&"upgrade.cancel");
+        assert_eq!(cancels, distro == "fedora");
+    }
+}
+
+/// Otherwise the next "undo" would find the same change again.
+#[test]
+fn undoing_a_change_without_differences_is_still_recorded() {
+    let system = installed("arch", &json!({}));
+    let none = (Recorded::default(), BTreeMap::new());
+    let undone = undo(&system, &system, Some(&running()), &none.0, &none.1, TODAY).unwrap();
+    assert_eq!(ids(&undone.plan), ["state.write"]);
 }

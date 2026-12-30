@@ -7,6 +7,7 @@ mod layout;
 mod packages;
 mod review;
 mod steps;
+mod upgrades;
 
 use std::collections::BTreeMap;
 
@@ -21,7 +22,9 @@ use crate::{
 };
 
 pub use self::action::{Action, Manager, PartitionChange, PasswordSource, Phase, PlannedPartition};
-pub use self::change::{Applied, Change, Recorded, change, installed_by_asahi, restore, undo};
+pub use self::change::{
+    Applied, Change, Recorded, change, installed_by_asahi, restore, undo, upgrade,
+};
 pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };
@@ -29,7 +32,7 @@ pub use self::review::{
 pub(crate) use change::{
     COMPILED_KERNEL, GIT_STEP, may_create_ssh_key, takes_snapshots, uses_timeshift,
 };
-pub(crate) use change::{changed_options, is_fixed, options};
+pub(crate) use change::{USE_UPGRADE, changed_options, is_fixed, options};
 
 /// What a plan is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -78,6 +81,19 @@ pub struct Step {
     pub destroys_data: bool,
     /// What it does, for programs.
     pub action: Action,
+}
+
+impl Step {
+    /// Returns a step that keeps existing data.
+    fn new(phase: Phase, id: &str, description: String, action: Action) -> Self {
+        Self {
+            id: id.to_owned(),
+            phase,
+            description,
+            destroys_data: false,
+            action,
+        }
+    }
 }
 
 /// Plans an install. Hardware only counts when the config's target disk is in it. For a Mac with

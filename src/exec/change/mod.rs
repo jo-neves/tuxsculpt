@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use self::{
-    changer::{Changer, unreadable},
+    changer::{Changer, has_mirrors, moved_ubuntu, unreadable},
     record::{Originals, Record, originals, unfinished},
 };
 use super::{
@@ -22,10 +22,12 @@ use super::{
     cancel::Cancel,
     command::{Runner, System},
     journal::{self, Journal},
-    needs_root, preflight, prepare,
+    needs_root,
+    preflight::{self, LookUp},
+    prepare, progress,
     session::{Awake, Session},
-    state::{STATE_FILE, Software, State},
-    target::{Installer, chroot::Chroot, init::is_enabled, inventory, snapshots},
+    state::{BACKUPS, STATE_FILE, Software, State},
+    target::{Installer, apt, chroot::Chroot, init::is_enabled, inventory, snapshots, upgrade},
     tracked::Tracked,
 };
 use crate::{
@@ -33,7 +35,7 @@ use crate::{
     config::Config,
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
-    plan::{self, Action, Change, Mode, PasswordSource, Plan, Recorded},
+    plan::{self, Action, Applied, Change, Mode, PasswordSource, Plan, Recorded},
     readiness::support,
     record::log,
     resolve::{Resolved, resolve},
@@ -57,6 +59,7 @@ pub(crate) struct Managed<'a> {
     is_new: bool,
     /// Looks for reasons not to start.
     check: Check,
+    look_up: LookUp,
 }
 
 type Check = fn(&dyn Runner, &Plan, &Resolved) -> Result<Vec<Diagnostic>, Failure>;
@@ -73,9 +76,13 @@ pub(crate) struct Changed {
     pub(crate) change: Option<u32>,
     /// Settings that nothing uses anymore, and that stayed because someone edited them.
     pub(crate) kept: Vec<String>,
+    /// The repos that an upgrade turned off, because they have nothing for the new release.
+    pub(crate) turned_off_repos: Vec<String>,
     /// The Git setup, when the change set it up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) git: Option<GitSetup>,
+    /// Whether a restart has to install something before the change can be finished.
+    pub(crate) reboot_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) log: Option<PathBuf>,
 }
@@ -91,6 +98,8 @@ pub(crate) struct Status {
     pub(crate) config: Config,
     /// The numbers of the changes that can be undone, oldest first.
     pub(crate) changes: Vec<u32>,
+    /// Whether `tuxsculpt` was updated, and the system has to follow before other changes.
+    pub(crate) needs_migration: bool,
     /// A change that didn't finish.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unfinished: Option<u32>,
@@ -194,6 +203,7 @@ pub(super) fn managed<'a>(
         state,
         is_new,
         check: preflight::check_change,
+        look_up: preflight::look_up,
     };
     // Reading the packages and services needs no root access.
     if is_new {
@@ -267,6 +277,7 @@ pub(crate) fn forget(agreed: &[&'static str]) -> Result<(), Stop> {
 
 fn forget_in(root: &Path, agreed: &[&'static str]) -> Result<(), Stop> {
     let state = root.join(STATE_FILE.trim_start_matches('/'));
+    let backups = root.join(BACKUPS);
     let changes = Record::all(root);
     if !state.exists() && !changes.exists() {
         return Err(Stop::not_ready(not_managed()));
@@ -283,6 +294,7 @@ fn forget_in(root: &Path, agreed: &[&'static str]) -> Result<(), Stop> {
     };
     // The state goes last, so that a failure can be tried again.
     ignore_missing(fs::remove_dir_all(changes))
+        .and_then(|()| ignore_missing(fs::remove_dir_all(backups)))
         .and_then(|()| ignore_missing(fs::remove_file(state)))
         .map_err(|error| {
             let message = format!("Couldn't delete what tuxsculpt remembers: {error}.");
@@ -295,7 +307,7 @@ impl Managed<'_> {
     /// Returns what plans the change to a config, for planning many times. Refuses while another
     /// change didn't finish, so nobody answers questions for nothing.
     pub(super) fn into_planner(self) -> Result<impl Fn(&Config) -> Planned + use<>, Stop> {
-        none_unfinished(self.unfinished()?)?;
+        self.is_ready()?;
         let edited = self.state.edited_files(&self.root);
         let (applied, hardware, today) = (self.state.applied, self.hardware, self.today);
         Ok(move |config: &Config| {
@@ -317,12 +329,33 @@ impl Managed<'_> {
         })
     }
 
+    /// Refuses a change while another one didn't finish, or before the migration to this version.
+    fn is_ready(&self) -> Result<(), Stop> {
+        none_unfinished(self.unfinished()?)?;
+        self.is_migrated()
+    }
+
+    fn is_migrated(&self) -> Result<(), Stop> {
+        if !self.state.is_outdated() {
+            return Ok(());
+        }
+        let message = format!(
+            "tuxsculpt was updated since version {}, and this system has to follow before it can change.",
+            self.state.version
+        );
+        let problem = Diagnostic::general("needs_migration", message).fix(
+            "Check the steps with \"tuxsculpt migrate --dry-run\". Then run \"tuxsculpt migrate --yes\".",
+        );
+        Err(Stop::new(Reason::NeedsMigration, vec![problem]))
+    }
+
     /// Plans the change to `config`.
-    pub(crate) fn plan(&self, config: &Config) -> Result<Plan, Vec<Diagnostic>> {
+    pub(crate) fn plan(&self, config: &Config) -> Result<Plan, Stop> {
+        self.is_migrated()?;
         self.change(config).map(|change| change.plan)
     }
 
-    fn change(&self, config: &Config) -> Result<Change, Vec<Diagnostic>> {
+    fn change(&self, config: &Config) -> Result<Change, Stop> {
         plan::change(
             &self.state.applied,
             config,
@@ -330,6 +363,89 @@ impl Managed<'_> {
             &self.state.edited_files(&self.root),
             self.today,
         )
+        .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
+    }
+
+    /// Plans what this version sets up in another way than the one that changed the system last.
+    /// `config` takes the place of the saved one.
+    pub(crate) fn plan_migration(&self, config: Option<&Config>) -> Result<Plan, Stop> {
+        none_unfinished(self.unfinished()?)?;
+        self.migration(config).map(|change| change.plan)
+    }
+
+    fn migration(&self, config: Option<&Config>) -> Result<Change, Stop> {
+        if let Some(config) = config {
+            return self.change(config);
+        }
+        self.change(&self.state.applied.config).map_err(|mut stop| {
+            const OTHER: &str = "To change the config first, get it from \"config\" in \"tuxsculpt status --json\", then use \"tuxsculpt migrate -c <config>\".";
+            for problem in stop.problems.iter_mut().filter(|problem| problem.is_error()) {
+                let fix = problem.fix.take().map_or_default(|fix| fix + " ");
+                problem.fix = Some(fix + OTHER);
+            }
+            stop
+        })
+    }
+
+    /// Makes the system what this version sets up for its config, and brings the records up to date.
+    pub(crate) fn migrate(&self, request: &Request) -> Result<Changed, Stop> {
+        none_unfinished(self.unfinished()?)?;
+        let change = self.migration(request.config)?;
+        let applied = change.plan.steps.is_empty().then(|| change.applied.clone());
+        let changed = self.start(self.job(change, None), request)?;
+        if let Some(applied) = applied.filter(|_| self.state.is_outdated()) {
+            self.back_up()?;
+            let mut state = self.state.clone();
+            state.applied = applied;
+            state.catalog_version = CATALOG_VERSION;
+            state
+                .save(&self.root)
+                .map_err(|error| state_not_saved(&error))?;
+        }
+        Ok(changed)
+    }
+
+    /// Plans the upgrade to `release`, or to the newest one when it's left out.
+    pub(crate) fn plan_upgrade(&self, release: Option<&str>) -> Result<Plan, Stop> {
+        none_unfinished(self.unfinished()?)?;
+        self.upgraded(release).map(|change| change.plan)
+    }
+
+    /// Upgrades to `release`, or to the newest one when it's left out. It also does what a migration
+    /// would, because the release that the system has may have ended.
+    pub(crate) fn upgrade(
+        &self,
+        release: Option<&str>,
+        request: &Request,
+    ) -> Result<Changed, Stop> {
+        none_unfinished(self.unfinished()?)?;
+        self.start(self.job(self.upgraded(release)?, None), request)
+    }
+
+    fn upgraded(&self, release: Option<&str>) -> Result<Change, Stop> {
+        let applied = &self.state.applied;
+        let edited = self.state.edited_files(&self.root);
+        let hardware = self.hardware.as_ref();
+        let repos = self.state.repos_in_use(&self.root);
+        let change = plan::upgrade(applied, release, hardware, &edited, self.today, &repos)
+            .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))?;
+        if let Some(change) = change {
+            return Ok(change);
+        }
+        // Nothing to upgrade, which is a change without steps.
+        self.is_migrated()?;
+        self.change(&applied.config)
+    }
+
+    /// Keeps a copy of a state that this version replaces.
+    fn back_up(&self) -> Result<(), Stop> {
+        if !self.state.is_outdated() {
+            return Ok(());
+        }
+        self.state.back_up(&self.root).map_err(|error| {
+            let message = format!("Couldn't keep a copy of {STATE_FILE}: {error}.");
+            Stop::not_ready(Diagnostic::general("folder_not_usable", message))
+        })
     }
 
     /// Compares the system with what was applied last.
@@ -343,6 +459,7 @@ impl Managed<'_> {
             changed: state.changed,
             config: state.applied.config.clone(),
             changes: state.changes.clone(),
+            needs_migration: state.is_outdated(),
             unfinished: self.unfinished()?.map(|(record, _)| record.number),
             drift: Drift {
                 packages: Differences::between(&expected.packages, &found.packages),
@@ -381,10 +498,9 @@ impl Managed<'_> {
             return self.start(job, request).map(Some);
         }
         none_unfinished(unfinished)?;
+        self.is_migrated()?;
         let config = request.config.cloned().unwrap_or_default();
-        let change = self
-            .change(&config)
-            .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))?;
+        let change = self.change(&config)?;
         self.start(self.job(change, None), request).map(Some)
     }
 
@@ -399,11 +515,12 @@ impl Managed<'_> {
         version: Option<&str>,
         request: &Request,
     ) -> Result<Changed, Stop> {
-        none_unfinished(self.unfinished()?)?;
+        self.is_ready()?;
         self.start(self.job(self.rebuilt(version)?, None), request)
     }
 
     fn rebuilt(&self, version: Option<&str>) -> Result<Change, Stop> {
+        self.is_migrated()?;
         let applied = &self.state.applied;
         let Some(before) = applied.without_compiled_kernel() else {
             let message = "This system's kernel wasn't compiled from source.".to_owned();
@@ -507,8 +624,12 @@ impl Managed<'_> {
             edited.retain(|path, _| !written.contains_key(path));
         }
         let (goal, hardware) = (&target.before.applied, self.hardware.as_ref());
-        let can_restore = first == last && is_backed_up;
-        let change = if can_restore && self.has_snapshot(&target, half_done.is_some())? {
+        let has_snapshot =
+            first == last && is_backed_up && self.has_snapshot(&target, half_done.is_some())?;
+        if !has_snapshot {
+            self.has_packages_of(goal, half_done.as_ref())?;
+        }
+        let change = if has_snapshot {
             plan::restore(after, goal, first, hardware, &recorded, &edited, self.today)
         } else {
             plan::undo(after, goal, hardware, &recorded, &edited, self.today)
@@ -516,6 +637,28 @@ impl Managed<'_> {
         let change = change.map_err(|problems| Stop::new(Reason::NotReady, problems))?;
         let record = Record::new(last + 1, Some(first), self.state.clone(), &change);
         Ok(self.job_for(change, record))
+    }
+
+    /// Refuses to go back to `goal` when the packages are from another release of the distro. Nothing
+    /// installs older ones. `half_done` is the change that didn't finish.
+    fn has_packages_of(&self, goal: &Applied, half_done: Option<&Record>) -> Result<(), Stop> {
+        let release = |applied: &Applied| applied.config.distro.clone()?.release;
+        let is_new = half_done.is_some_and(|record| {
+            let next = release(&record.after);
+            next != release(&record.before.applied)
+                && (record.has_new_release
+                    || next.is_some_and(|next| upgrade::is_installed(&self.root, &next)))
+        });
+        if !is_new && release(&self.state.applied) == release(goal) {
+            return Ok(());
+        }
+        let message = "This system has the packages of another release since then, and there's no snapshot to go back to.";
+        let problem = Diagnostic::general("needs_snapshot", message.to_owned());
+        Err(Stop::not_ready(problem.fix(if is_new {
+            "Continue the upgrade with \"tuxsculpt apply --resume\"."
+        } else {
+            "Undo only the changes after the upgrade, or reinstall the system."
+        })))
     }
 
     fn record(&self, number: u32) -> Result<Record, Stop> {
@@ -579,10 +722,54 @@ impl Managed<'_> {
         if !self.is_new {
             return Ok(());
         }
-        self.state.clone().save(&self.root).map_err(|error| {
-            let message = format!("Couldn't write {STATE_FILE}: {error}.");
-            Stop::not_ready(Diagnostic::general("folder_not_usable", message))
+        let saved = self.state.clone().save(&self.root);
+        saved.map_err(|error| state_not_saved(&error))
+    }
+
+    /// Returns the part of a plan that comes before a restart. `None` when it needs none, or when the
+    /// restart installed the upgrade already.
+    fn until_restart(&self, change: &Change) -> Option<Plan> {
+        let plan = &change.plan;
+        let mut steps = plan.steps.iter();
+        let restart = steps.position(|step| step.action == Action::Restart)?;
+        let release = &change.resolved.target.release;
+        (!upgrade::is_installed(&self.root, release)).then(|| Plan {
+            steps: plan.steps[..restart].to_vec(),
+            ..plan.clone()
         })
+    }
+
+    /// Looks for reasons not to start what's left of a change. What's done needs nothing anymore: an
+    /// upgrade that's installed took the space it needed.
+    fn is_possible(&self, change: &Change, record: &Record, journal: &Journal) -> Result<(), Stop> {
+        let steps = change.plan.steps.iter();
+        let left = Plan {
+            steps: steps
+                .filter(|step| !journal.is_done(&step.id))
+                .cloned()
+                .collect(),
+            ..change.plan.clone()
+        };
+        let problems = (self.check)(&self.look(), &left, &change.resolved);
+        let mut problems = problems.map_err(|failure| match failure {
+            Failure::Cancelled => Stop::new(Reason::Cancelled, vec![cancelled(record)]),
+            Failure::Problem(problem) => Stop::not_ready(*problem),
+        })?;
+        let before = &record.before.applied.config;
+        let updates = left
+            .steps
+            .iter()
+            .any(|step| step.action == Action::UpdateSystem);
+        if updates
+            && has_mirrors(before)
+            && let Some(release) = moved_ubuntu(before, &left, self.look_up)
+        {
+            problems.extend(apt::mirrors_problem(&self.root, &release));
+        }
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(Stop::new(Reason::NotReady, problems))
     }
 
     /// Checks that the change can be made and that the user agreed to it, and makes it.
@@ -595,7 +782,10 @@ impl Managed<'_> {
         } = job;
         let plan = &change.plan;
         let unsupported = support::unsupported(&change.complete, &change.resolved, journal.date);
-        if !unsupported.is_empty() {
+        // Going back without installing anything also works when the old release has ended.
+        let only_goes_back =
+            restores_snapshot(plan) || (record.undoes.is_some() && !preflight::uses_network(plan));
+        if !unsupported.is_empty() && !only_goes_back {
             return Err(Stop::new(Reason::NotReady, unsupported));
         }
         agreed_to(plan, request, !plan.steps.is_empty())?;
@@ -605,19 +795,18 @@ impl Managed<'_> {
                 plan_id: plan.plan_id.clone(),
                 change: None,
                 kept: Vec::new(),
+                turned_off_repos: Vec::new(),
                 git: None,
+                reboot_required: false,
                 log: None,
             });
         }
-        let look = self.look();
-        let problems = (self.check)(&look, plan, &change.resolved);
-        let problems = problems.map_err(|failure| match failure {
-            Failure::Cancelled => Stop::new(Reason::Cancelled, vec![cancelled(&record)]),
-            Failure::Problem(problem) => Stop::not_ready(*problem),
-        })?;
-        if !problems.is_empty() {
-            return Err(Stop::new(Reason::NotReady, problems));
+        let until_restart = self.until_restart(&change);
+        if until_restart.is_some() {
+            // The restart may have been tried already, and dnf forgets an upgrade that failed.
+            journal.forget(|step| step.starts_with("upgrade."));
         }
+        self.is_possible(&change, &record, &journal)?;
 
         let folder = Record::folder(&self.root, record.number);
         let log = folder.join(log::FILE_NAME);
@@ -625,6 +814,7 @@ impl Managed<'_> {
         let stop = |failure: Failure| stopped(failure, &record, &log);
         self.save_first_state()?;
         if !is_resumed {
+            self.back_up()?;
             record.create(&self.root).map_err(|error| {
                 let message = format!("Couldn't create the folder {}: {error}.", folder.display());
                 Stop::not_ready(Diagnostic::general("folder_not_usable", message))
@@ -633,19 +823,7 @@ impl Managed<'_> {
         journal
             .add_folder(&folder)
             .map_err(|error| stop(journal::not_saved(&error)))?;
-        if let Err(error) = log::add_folder(&folder) {
-            eprintln!(
-                "Couldn't create the log {}: {error}. The change continues without it.",
-                log.display()
-            );
-        }
-        tracing::info!(
-            version = env!("CARGO_PKG_VERSION"),
-            plan_id = plan.plan_id,
-            change = record.number,
-            is_resumed,
-            "Started"
-        );
+        start_log(&folder, plan, record.number, is_resumed);
         let goal = undoes.map(|first| {
             let target = self.record(first)?;
             Ok((target.before, self.originals(first, record.number - 1)?))
@@ -669,6 +847,7 @@ impl Managed<'_> {
                 root: &self.root,
                 record: record.clone(),
                 goal,
+                look_up: self.look_up,
             },
             tracked: &tracked,
             journal,
@@ -676,18 +855,50 @@ impl Managed<'_> {
             format: request.format,
             installed_folder: None,
         };
-        let done = session.run(plan);
+        let done = session.run(until_restart.as_ref().unwrap_or(plan));
         log::remove_folder(&folder);
         let done = done.map_err(stop)?;
+        if until_restart.is_some() {
+            progress::needs_restart(request.format);
+        }
         Ok(Changed {
             did_change: true,
             plan_id: plan.plan_id.clone(),
             change: Some(done.record.number),
             kept: done.record.kept,
+            turned_off_repos: done.record.turned_off_repos,
             git: done.installer.into_git_setup(),
+            reboot_required: until_restart.is_some(),
             log: Some(log),
         })
     }
+}
+
+/// Writes the log of change `number` to `folder` too, from now on.
+fn start_log(folder: &Path, plan: &Plan, number: u32, is_resumed: bool) {
+    if let Err(error) = log::add_folder(folder) {
+        eprintln!(
+            "Couldn't create the log {}: {error}. The change continues without it.",
+            folder.join(log::FILE_NAME).display()
+        );
+    }
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        plan_id = plan.plan_id,
+        change = number,
+        is_resumed,
+        "Started"
+    );
+}
+
+fn restores_snapshot(plan: &Plan) -> bool {
+    let mut actions = plan.steps.iter().map(|step| &step.action);
+    actions.any(|action| matches!(action, Action::RestoreSnapshot { .. }))
+}
+
+fn state_not_saved(error: &io::Error) -> Stop {
+    let message = format!("Couldn't write {STATE_FILE}: {error}.");
+    Stop::not_ready(Diagnostic::general("folder_not_usable", message))
 }
 
 fn nothing_to_resume() -> Diagnostic {

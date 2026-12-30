@@ -12,7 +12,7 @@ use super::{
     action::{Action, Manager, PasswordSource, Phase},
     plan_id,
     review::{self, CodeKind, Need, NeedKind, RunsCode},
-    steps,
+    steps, upgrades,
 };
 use crate::{
     catalog::{CATALOG_VERSION, FIXED_AFTER_INSTALL, RISKY_TO_CHANGE, is_below},
@@ -22,7 +22,7 @@ use crate::{
         security::{Account, AmnesicHome, SESSION_USER},
         software::GitSshKey,
         storage::DualBoot,
-        system::SnapshotTool,
+        system::{DistroName, SnapshotTool},
     },
     detect::Hardware,
     diagnostic::{Diagnostic, Severity},
@@ -31,12 +31,18 @@ use crate::{
     validate::validate,
 };
 
+/// What to do about a release that stops getting updates.
+pub(crate) const USE_UPGRADE: &str = "Upgrade it with \"tuxsculpt system-upgrade\".";
+
+/// Only an upgrade changes it.
+const RELEASE: &str = "distro.release";
+
 /// More options that a change can't touch. They follow from the fixed ones, or need other work than
 /// `tuxsculpt` can do on a running system.
 const ALSO_FIXED: [&str; 5] = [
     "boot.firmware",
     "boot.secure_boot",
-    "distro.release",
+    RELEASE,
     "dual_boot.linux_size",
     "dual_boot.system",
 ];
@@ -57,7 +63,10 @@ const READS: [(&str, &[&str]); 12] = [
         ],
     ),
     ("configure.shell", &["themes", NEW_USERS]),
-    ("configure.themes", &["desktop", NEW_USERS, THEMED_APP]),
+    (
+        "configure.themes",
+        &["desktop", RELEASE, NEW_USERS, THEMED_APP],
+    ),
     ("configure.boot", &["kernel"]),
     (HANDOVER, &[NEW_USERS]),
     (
@@ -81,6 +90,7 @@ const READS: [(&str, &[&str]); 12] = [
             "hardware.microcode",
             "locale.console_keymap",
             "locale.keyboard_layouts",
+            RELEASE,
             NVIDIA,
         ],
     ),
@@ -103,6 +113,9 @@ const NEW_SSH_KEY: [&str; 3] = [
     "apps.git.ssh_key_passphrase",
     "apps.git.user",
 ];
+
+/// Where apt and apk have their repos, which name the release. dnf fills it in by itself.
+const REPO_FILES: [&str; 2] = ["/etc/apt/", "/etc/apk/repositories"];
 
 /// The step that writes the files of Ansible and Nix.
 const HANDOVER: &str = "configure.config_management";
@@ -254,6 +267,64 @@ pub fn change(
     edited: &BTreeMap<String, Vec<String>>,
     today: Date,
 ) -> Result<Change, Vec<Diagnostic>> {
+    change_to(from, config, hardware, edited, today, Goal::Config)
+}
+
+/// What a change leads to.
+#[derive(Clone, Copy)]
+enum Goal<'a> {
+    /// What a config asks for.
+    Config,
+    /// The steps that made the system what it was. A newer catalog could plan others.
+    Recorded(&'a [Step]),
+    /// Another release of the distro, or only newer packages without one. With the repos that the
+    /// system has files of.
+    Upgrade(Option<&'a str>, &'a BTreeSet<String>),
+}
+
+/// Plans the upgrade to `release`, or to the newest one when it's left out. `None` when the system
+/// has it already. `edited` is as in [`change`], and `repos` has the IDs of the repos from outside the
+/// distro that the system still uses.
+///
+/// # Errors
+///
+/// Fails like [`change`], and when the distro doesn't support the upgrade.
+pub fn upgrade(
+    from: &Applied,
+    release: Option<&str>,
+    hardware: Option<&Hardware>,
+    edited: &BTreeMap<String, Vec<String>>,
+    today: Date,
+    repos: &BTreeSet<String>,
+) -> Result<Option<Change>, Vec<Diagnostic>> {
+    let mut config = from.config.clone();
+    let Some(distro) = &mut config.distro else {
+        return Ok(None);
+    };
+    let Some(name) = distro.name else {
+        return Ok(None);
+    };
+    let current = distro.release.as_deref().unwrap_or_default();
+    let target =
+        upgrades::target(name, current, release, today).map_err(|problem| vec![problem])?;
+    if target.is_none() && name != DistroName::Arch {
+        return Ok(None);
+    }
+    if target.is_some() {
+        distro.release.clone_from(&target);
+    }
+    let goal = Goal::Upgrade(target.as_deref(), repos);
+    change_to(from, &config, hardware, edited, today, goal).map(Some)
+}
+
+fn change_to(
+    from: &Applied,
+    config: &Config,
+    hardware: Option<&Hardware>,
+    edited: &BTreeMap<String, Vec<String>>,
+    today: Date,
+    goal: Goal,
+) -> Result<Change, Vec<Diagnostic>> {
     let config = with_fixed(&from.config, config);
     // It may be on or off since the install, which decided what the system starts with.
     let hardware = hardware.map(|hardware| Hardware {
@@ -267,19 +338,35 @@ pub fn change(
     };
     let (old, new) = (leaves(&from.config), leaves(&resolved.config));
     let mut changed = differences(&old, &new);
+    // An upgrade is only undone without a snapshot while the packages are still the old ones, so what
+    // depends on the release is still the same.
+    let has_new_release = !matches!(goal, Goal::Config) && changed.remove(RELEASE);
     let fixed = fixed_problems(&changed, &old);
     if !fixed.is_empty() {
         return Err(fixed);
     }
+    if has_new_release && matches!(goal, Goal::Upgrade(..)) {
+        changed.insert(RELEASE.to_owned());
+    }
     // The disk is in use and has data, which only matters to an install.
     let mut found: Vec<_> = found
         .into_iter()
-        .filter(|problem| !problem.path.as_deref().is_some_and(is_fixed))
+        .filter_map(|problem| about_change(problem, goal))
         .collect();
-    let mut all = steps::steps(&resolved, false);
+    let mut all = match goal {
+        Goal::Config | Goal::Upgrade(..) => steps::steps(&resolved, false),
+        Goal::Recorded(steps) => steps.to_vec(),
+    };
     found.extend(loader_problem(&resolved, &from.steps, &all));
     changed.extend(derived_differences(from, &resolved.config, &all));
-    let work = Work::new(from, &resolved, &changed, &all);
+    let mut work = Work::new(from, &resolved, &changed, &all);
+    if let Goal::Upgrade(release, repos) = goal {
+        work.upgrade = upgrades::steps(resolved.target.distro, release, &all, repos);
+        found.extend(upgrades::about_dropped_repos(&work.upgrade));
+        if !takes_snapshots(&from.config) {
+            found.push(no_way_back());
+        }
+    }
     found.extend(disk_problem(&resolved, hardware, &work));
     if found.iter().any(Diagnostic::is_error) {
         return Err(found);
@@ -328,6 +415,24 @@ pub fn change(
     })
 }
 
+/// Returns what validating a config found, when it matters to a change. The disk and other fixed parts
+/// only matter to an install.
+fn about_change(problem: Diagnostic, goal: Goal) -> Option<Diagnostic> {
+    if !problem.path.as_deref().is_some_and(is_fixed) {
+        return Some(problem);
+    }
+    let is_about_end = matches!(problem.code, "release_ended" | "release_ends_soon");
+    let is_wanted = is_about_end && !matches!(goal, Goal::Recorded(_));
+    is_wanted.then(|| {
+        // The system has it already, so it's no reason to refuse the change here.
+        Diagnostic {
+            severity: Severity::Warning,
+            ..problem
+        }
+        .fix(USE_UPGRADE)
+    })
+}
+
 /// What the config of a change doesn't say, and going back needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recorded {
@@ -351,7 +456,8 @@ pub fn undo(
     edited: &BTreeMap<String, Vec<String>>,
     today: Date,
 ) -> Result<Change, Vec<Diagnostic>> {
-    let mut change = change(after, &before.config, hardware, edited, today)?;
+    let goal = Goal::Recorded(&before.steps);
+    let mut change = change_to(after, &before.config, hardware, edited, today, goal)?;
     let plan = &mut change.plan;
     plan.steps.retain(|step| {
         !matches!(
@@ -373,7 +479,7 @@ pub fn undo(
     });
     let mut restores = Vec::new();
     if !services.is_empty() {
-        restores.push(new_step(
+        restores.push(Step::new(
             Phase::Services,
             "services.restore",
             format!(
@@ -386,14 +492,15 @@ pub fn undo(
     }
     if !recorded.files.is_empty() {
         let paths = recorded.files.clone();
-        restores.push(new_step(
+        restores.push(Step::new(
             Phase::PostInstall,
             "files.restore",
             format!("Put back {}", count(paths.len(), "file")),
             Action::RestoreFiles { paths },
         ));
     }
-    if plan.steps.is_empty() && !restores.is_empty() {
+    if plan.steps.is_empty() {
+        // Also when nothing differs, so that the change counts as undone.
         plan.steps.push(record_step());
     }
     // Before the boot menu is written, because the files can be a part of it.
@@ -403,6 +510,16 @@ pub fn undo(
     let position = plan.steps.iter().position(is_after);
     let position = position.unwrap_or(plan.steps.len());
     plan.steps.splice(position..position, restores);
+    let release = |applied: &Applied| applied.config.distro.clone()?.release;
+    let is_offline = change.resolved.target.distro == DistroName::Fedora;
+    if is_offline && release(after) != release(before) {
+        let position = plan
+            .steps
+            .iter()
+            .position(|step| step.phase > Phase::BackUp);
+        let position = position.unwrap_or(plan.steps.len());
+        plan.steps.insert(position, upgrades::cancel());
+    }
     let has_packages = |step: &Step| {
         matches!(
             step.action,
@@ -441,9 +558,12 @@ pub fn restore(
 ) -> Result<Change, Vec<Diagnostic>> {
     let mut change = undo(after, before, hardware, recorded, edited, today)?;
     let plan = &mut change.plan;
+    let is_cancel = |step: &Step| step.action == Action::CancelUpgrade;
+    let cancel = plan.steps.iter().position(is_cancel);
     let mut steps = vec![check_step()];
     steps.extend(snapshot_steps());
-    steps.push(new_step(
+    steps.extend(cancel.map(|position| plan.steps.remove(position)));
+    steps.push(Step::new(
         Phase::PostInstall,
         "snapshot.restore",
         format!("Go back to the snapshot from before change {number}"),
@@ -465,6 +585,12 @@ fn limit(code: &'static str, message: &str) -> Diagnostic {
     }
 }
 
+/// Says that packages can't go back without a snapshot.
+fn no_way_back() -> Diagnostic {
+    let message = "This system takes no snapshots, so an upgrade can't be undone once its packages are installed.";
+    limit("no_way_back", message).fix("Back up your files first.")
+}
+
 /// Returns whether a config turned a service off.
 fn from_off(applied: &Applied, service: &str) -> bool {
     services(&applied.steps, false).contains(&service)
@@ -473,6 +599,8 @@ fn from_off(applied: &Applied, service: &str) -> bool {
 /// The steps of a change, in groups that decide their order.
 #[derive(Default)]
 struct Work {
+    /// The upgrade to another release, before everything else.
+    upgrade: Vec<Step>,
     /// Services that nothing asks for anymore.
     stopped: Vec<String>,
     /// Removed first, because new packages may conflict with them.
@@ -510,7 +638,11 @@ impl Work {
                     (phase <= Phase::Bootloader) == is_base
                 });
                 let gone = had.difference(&wanted);
-                gone.map(|name| (*name).to_owned()).collect()
+                // The same package can come from the backports of another release.
+                let is_wanted = |name: &str| wanted.iter().any(|other| same_package(name, other));
+                gone.filter(|name| !is_wanted(name))
+                    .map(|name| (*name).to_owned())
+                    .collect()
             };
             let first = gone(false);
             if !first.is_empty() {
@@ -544,7 +676,8 @@ impl Work {
     }
 
     fn is_empty(&self) -> bool {
-        self.stopped.is_empty()
+        self.upgrade.is_empty()
+            && self.stopped.is_empty()
             && self.removed_first.is_empty()
             && self.removed_last.is_empty()
             && self.steps.is_empty()
@@ -565,9 +698,10 @@ impl Work {
         if takes_snapshot {
             steps.extend(snapshot_steps());
         }
+        steps.extend(self.upgrade);
         if !self.stopped.is_empty() {
             let names = self.stopped.join(", ");
-            steps.push(new_step(
+            steps.push(Step::new(
                 Phase::Services,
                 "services.stop",
                 format!("Turn off {}: {names}", count(self.stopped.len(), "service")),
@@ -596,7 +730,7 @@ impl Work {
             description: "Write the boot menu again".to_owned(),
             ..step
         }));
-        steps.push(new_step(
+        steps.push(Step::new(
             Phase::State,
             "settings.remove",
             "Remove settings that nothing uses anymore".to_owned(),
@@ -605,6 +739,11 @@ impl Work {
         steps.push(record_step());
         steps
     }
+}
+
+/// Returns whether 2 names are the same package. apt's names can end in the release it comes from.
+fn same_package(one: &str, other: &str) -> bool {
+    one.split('/').next() == other.split('/').next()
 }
 
 fn compiles_kernel(steps: &[Step]) -> bool {
@@ -623,18 +762,8 @@ fn kernel_itself(settings: &Value) -> Value {
     settings
 }
 
-fn new_step(phase: Phase, id: &str, description: String, action: Action) -> Step {
-    Step {
-        id: id.to_owned(),
-        phase,
-        description,
-        destroys_data: false,
-        action,
-    }
-}
-
 fn check_step() -> Step {
-    new_step(
+    Step::new(
         Phase::Preflight,
         "preflight.check",
         "Check the computer".to_owned(),
@@ -646,13 +775,13 @@ fn check_step() -> Step {
 /// versions, so an older copy of what starts the system wouldn't fit them.
 fn snapshot_steps() -> [Step; 2] {
     [
-        new_step(
+        Step::new(
             Phase::BackUp,
             "change.snapshot",
             "Take a snapshot".to_owned(),
             Action::TakeSnapshot,
         ),
-        new_step(
+        Step::new(
             Phase::BackUp,
             "change.back_up",
             "Copy the files that start the system".to_owned(),
@@ -662,7 +791,7 @@ fn snapshot_steps() -> [Step; 2] {
 }
 
 fn record_step() -> Step {
-    new_step(
+    Step::new(
         Phase::State,
         "state.write",
         "Record what was changed".to_owned(),
@@ -673,7 +802,7 @@ fn record_step() -> Step {
 fn removal(phase: Phase, id: &str, manager: Manager, packages: Vec<String>) -> Step {
     let description = format!("Remove {}", count(packages.len(), "package"));
     let action = Action::RemovePackages { manager, packages };
-    new_step(phase, id, description, action)
+    Step::new(phase, id, description, action)
 }
 
 /// Returns the part of an install's step that the change still has to do.
@@ -1354,6 +1483,7 @@ fn replaces_edited(steps: &[Step], edited: &BTreeMap<String, Vec<String>>) -> Op
     let is_replaced = |path: &String, writers: &[String]| {
         steps.iter().any(|step| match &step.action {
             Action::RestoreFiles { paths } => paths.contains(path),
+            Action::PrepareUpgrade { .. } => REPO_FILES.iter().any(|start| path.starts_with(start)),
             _ => writers.contains(&step.id),
         })
     };

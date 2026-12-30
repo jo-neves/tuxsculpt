@@ -1,5 +1,7 @@
 //! Debian and Ubuntu.
 
+use std::{fs, path::Path};
+
 use super::{
     chroot::Chroot,
     init::{self, Runit, enable_systemd_only},
@@ -12,6 +14,7 @@ use crate::{
         system::{DistroName, Init, Locale},
         text::HttpsUrl,
     },
+    diagnostic::Diagnostic,
     exec::{
         Failure, TARGET,
         command::{Cmd, run_with_retries},
@@ -137,6 +140,11 @@ const UBUNTU: Archive = Archive {
     components: "main restricted universe multiverse",
 };
 
+/// Where Ubuntu moves the packages of a release some time after its end.
+const OLD_RELEASES: &str = "https://old-releases.ubuntu.com/ubuntu";
+/// Ubuntu's own repos.
+const UBUNTU_SOURCES: &str = "/etc/apt/sources.list.d/ubuntu.sources";
+
 /// Installs the smallest bootable system, and the files that the next steps need.
 pub(super) fn bootstrap(
     chroot: Chroot,
@@ -159,12 +167,7 @@ pub(super) fn bootstrap(
         .chain([codename, TARGET, mirror]);
     run_with_retries(chroot.runner, &Cmd::new("debootstrap", args))?;
 
-    let name = distro.to_string().to_lowercase();
-    chroot.write(
-        &format!("/etc/apt/sources.list.d/{name}.sources"),
-        "0644",
-        sources(resolved, codename, archive.components),
-    )?;
+    write_sources(chroot, resolved)?;
     // Written by debootstrap, and would list the same packages twice.
     chroot.run("rm", ["--force", "--", "/etc/apt/sources.list"])?;
     // Copied by debootstrap from the live system, whose name this computer would keep. The
@@ -303,8 +306,10 @@ pub(in crate::exec) fn default_mirror(distro: DistroName) -> &'static str {
 
 /// Returns the name that the repos use for the release.
 fn codename(resolved: &Resolved) -> Result<&'static str, Failure> {
-    let distro = resolved.target.distro;
-    let release = &resolved.target.release;
+    codename_of(resolved.target.distro, &resolved.target.release)
+}
+
+fn codename_of(distro: DistroName, release: &str) -> Result<&'static str, Failure> {
     Catalog::get()
         .releases(distro)
         .and_then(|releases| releases.codenames.get(release))
@@ -341,19 +346,69 @@ fn uris(resolved: &Resolved) -> String {
 /// Returns the repos of a release with `components`, in apt's format.
 fn sources(resolved: &Resolved, codename: &str, components: &str) -> String {
     let archive = archive(resolved.target.distro);
-    let mirror = uris(resolved);
+    let servers = [&uris(resolved), archive.security];
+    stanzas(archive.keyring, servers, codename, components)
+}
+
+/// Returns a release's repos on the servers for packages and for security updates, in apt's format.
+fn stanzas(
+    keyring: &str,
+    [mirror, security_mirror]: [&str; 2],
+    codename: &str,
+    components: &str,
+) -> String {
     let stanza = |uris: &str, suites: &str| {
         format!(
-            "Types: deb\nURIs: {uris}\nSuites: {suites}\nComponents: {components}\nSigned-By: {}\n",
-            archive.keyring
+            "Types: deb\nURIs: {uris}\nSuites: {suites}\nComponents: {components}\nSigned-By: {keyring}\n"
         )
     };
     let updates = format!("{codename} {codename}-updates");
     let security = format!("{codename}-security");
     format!(
         "# Written by tuxsculpt.\n{}\n{}",
-        stanza(&mirror, &updates),
-        stanza(archive.security, &security)
+        stanza(mirror, &updates),
+        stanza(security_mirror, &security)
+    )
+}
+
+/// Returns the address that's there once Ubuntu moved `release`. `None` for an unknown one.
+pub(in crate::exec) fn old_release_index(release: &str) -> Option<String> {
+    let codename = codename_of(DistroName::Ubuntu, release).ok()?;
+    Some(format!("{OLD_RELEASES}/dists/{codename}/InRelease"))
+}
+
+/// Points Ubuntu's own repos at where it moved `release`.
+pub(in crate::exec) fn use_old_releases(chroot: Chroot, release: &str) -> Result<(), Failure> {
+    let codename = codename_of(DistroName::Ubuntu, release)?;
+    let servers = [OLD_RELEASES; 2];
+    let sources = stanzas(UBUNTU.keyring, servers, codename, UBUNTU.components);
+    chroot.write(UBUNTU_SOURCES, "0644", sources)
+}
+
+/// Refuses to update Ubuntu's moved `release` from the mirrors that someone chose, unless the repos of
+/// the system in `root` were already changed. Nothing says whether those mirrors still have it.
+pub(in crate::exec) fn mirrors_problem(root: &Path, release: &str) -> Option<Diagnostic> {
+    let sources = fs::read_to_string(root.join(UBUNTU_SOURCES.trim_start_matches('/')));
+    if sources.is_ok_and(|sources| sources.contains(OLD_RELEASES)) {
+        return None;
+    }
+    let message = format!(
+        "Ubuntu moved the packages of {release} to its server for old releases, and the mirrors in the config may not have them anymore."
+    );
+    let fix = format!(
+        "In {UBUNTU_SOURCES}, replace each address after \"URIs:\" with {OLD_RELEASES}. Then try again with \"--overwrite-edited-files\". The new release uses your mirrors again."
+    );
+    Some(Diagnostic::general("release_moved", message).fix(fix))
+}
+
+/// Writes the distro's own repos.
+pub(super) fn write_sources(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let distro = resolved.target.distro;
+    let name = distro.to_string().to_lowercase();
+    chroot.write(
+        &format!("/etc/apt/sources.list.d/{name}.sources"),
+        "0644",
+        sources(resolved, codename(resolved)?, archive(distro).components),
     )
 }
 
@@ -452,27 +507,107 @@ pub(super) fn install_packages(chroot: Chroot, packages: &[String]) -> Result<()
     removed.map(|_| ())
 }
 
-/// Downloads, then installs `packages` and the updates, while services can't start.
-fn install_without_services(chroot: Chroot, packages: &[String]) -> Result<(), Failure> {
-    let apt = |options: &[&'static str], names: &[String]| {
-        let start = ["DEBIAN_FRONTEND=noninteractive", "apt-get"];
-        let names = names.iter().map(String::as_str);
-        Chroot::command(
-            "env",
-            start
-                .into_iter()
-                .chain(options.iter().copied())
-                .chain(names),
-        )
-    };
-    // Left unfinished by an interrupted install.
+fn apt(options: &[&'static str], names: &[String]) -> Cmd {
+    let start = ["DEBIAN_FRONTEND=noninteractive", "apt-get"];
+    let names = names.iter().map(String::as_str);
+    Chroot::command(
+        "env",
+        start
+            .into_iter()
+            .chain(options.iter().copied())
+            .chain(names),
+    )
+}
+
+/// Sets up the packages that an interrupted run left unfinished.
+fn finish_packages(chroot: Chroot) -> Result<(), Failure> {
     let configure = ["DEBIAN_FRONTEND=noninteractive", "dpkg"]
         .into_iter()
         .chain(KEEP_SETTINGS)
         .chain(["--configure", "--pending"]);
+    let configure = Chroot::command("env", configure).must_finish();
+    chroot.runner.run(&configure).map(|_| ())
+}
+
+/// Without recommended packages, as in an install. They can turn on services, like a mail server.
+const FULL_UPGRADE: [&str; 3] = ["full-upgrade", "--yes", "--no-install-recommends"];
+
+/// Installs the updates of every package, also when they need new packages.
+pub(super) fn update(chroot: Chroot) -> Result<(), Failure> {
+    finish_packages(chroot)?;
+    download_upgrade(chroot)?;
+    upgrade_all(chroot)
+}
+
+fn upgrade_all(chroot: Chroot) -> Result<(), Failure> {
+    let upgrade = [&FULL_UPGRADE[..], &APT_KEEP_SETTINGS].concat();
+    // Stopping it would leave packages that aren't set up.
+    let upgrade = apt(&upgrade, &[]).must_finish();
+    chroot.runner.run(&upgrade).map(|_| ())
+}
+
+/// Downloads what upgrading every package takes.
+pub(super) fn download_upgrade(chroot: Chroot) -> Result<(), Failure> {
+    run_with_retries(chroot.runner, &apt(&["update"], &[]))?;
+    let download = apt(&[&FULL_UPGRADE[..], &["--download-only"]].concat(), &[]);
+    run_with_retries(chroot.runner, &download).map(|_| ())
+}
+
+/// Upgrades to the release in the repos, in the 2 parts that Debian recommends.
+pub(super) fn upgrade(chroot: Chroot) -> Result<(), Failure> {
+    finish_packages(chroot)?;
+    let first = [
+        "upgrade",
+        "--yes",
+        "--no-install-recommends",
+        "--without-new-pkgs",
+    ];
+    let first = apt(&[&first[..], &APT_KEEP_SETTINGS].concat(), &[]);
+    chroot.runner.run(&first.must_finish())?;
+    upgrade_all(chroot)
+}
+
+/// Installs Ubuntu's own upgrade tool, tells it which releases it can go to, and checks that it finds
+/// one.
+pub(super) fn prepare_ubuntu_upgrade(chroot: Chroot, release: &str) -> Result<(), Failure> {
+    let options = ["install", "--yes", "--no-install-recommends", "--"];
+    let install = apt(&options, &["ubuntu-release-upgrader-core".to_owned()]);
+    run_with_retries(chroot.runner, &install.must_finish())?;
+    // The ones with long support come out in April of every second year.
+    let year = release.strip_suffix(".04");
+    let year = year.and_then(|year| year.parse::<u32>().ok());
+    let prompt = if year.is_some_and(|year| year.is_multiple_of(2)) {
+        "lts"
+    } else {
+        "normal"
+    };
+    let settings = format!("# Written by tuxsculpt.\n[DEFAULT]\nPrompt={prompt}\n");
+    chroot.write("/etc/update-manager/release-upgrades", "0644", settings)?;
+    // Ubuntu offers a release with long support months after it comes out. Until then, the upgrade
+    // would fail when it can't be undone anymore.
+    let check = Chroot::command("do-release-upgrade", ["--check-dist-upgrade-only"]);
+    run_with_retries(chroot.runner, &check).map(|_| ())
+}
+
+/// Upgrades Ubuntu with its own tool, which also handles what's special about each release.
+pub(in crate::exec) fn run_ubuntu_upgrade(chroot: Chroot) -> Result<(), Failure> {
+    finish_packages(chroot)?;
+    let command = [
+        "DEBIAN_FRONTEND=noninteractive",
+        "do-release-upgrade",
+        "--frontend=DistUpgradeViewNonInteractive",
+        // Otherwise it turns off the repos of apps that manage them by themselves.
+        "--allow-third-party",
+    ];
     chroot
         .runner
-        .run(&Chroot::command("env", configure).must_finish())?;
+        .run(&Chroot::command("env", command).must_finish())
+        .map(|_| ())
+}
+
+/// Downloads, then installs `packages` and the updates, while services can't start.
+fn install_without_services(chroot: Chroot, packages: &[String]) -> Result<(), Failure> {
+    finish_packages(chroot)?;
     run_with_retries(chroot.runner, &apt(&["update"], &[]))?;
     let download = [
         "install",

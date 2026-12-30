@@ -266,7 +266,7 @@ fn install(root: &Path, iso: &Path, shared: &Path, system: &System) -> Result<()
 }
 
 /// Gives `sudo` the password, which it forgets after a few minutes.
-fn unlock_sudo(vm: &mut Vm) -> Result<(), String> {
+pub(crate) fn unlock_sudo(vm: &mut Vm) -> Result<(), String> {
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))
         .map(|_| ())
 }

@@ -1,0 +1,98 @@
+name: Upgrades
+
+# Installs systems with the last release, then migrates and upgrades them with this version. It takes
+# long, so a pull request only runs it with the label "e2e-migrate".
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    branches: [master]
+  push:
+    branches: [master]
+
+concurrency:
+  # PRs share a group per PR. Each merge to master gets its own, so it's never cancelled.
+  group: upgrades-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  releases:
+    name: Find the releases
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'e2e-migrate')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tags: ${{ steps.list.outputs.tags }}
+    steps:
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # The newest one of each minor version. Before the first release, an empty name stands for
+        # this version, which then only pretends to be older.
+        run: |
+          tags=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName \
+            --jq '[.[].tagName] | group_by(split(".")[0:2]) | map(max_by(split(".")[2] | tonumber))
+                  | if . == [] then [""] else . end')
+          echo "tags=$(jq --compact-output . <<< "$tags")" >> "$GITHUB_OUTPUT"
+
+  upgrade:
+    name: ${{ matrix.system }} from ${{ matrix.tag || 'this version' }}
+    needs: releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.releases.outputs.tags) }}
+        system: [upgrade-debian, upgrade-ubuntu, upgrade-fedora, upgrade-alpine]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 qemu-utils ovmf
+          sudo chmod 666 /dev/kvm
+          # Ubuntu has other names for the firmware than Fedora.
+          sudo ln -s OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd
+          sudo ln -s OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd
+      - name: Download the Arch live system
+        run: |
+          mirror=https://geo.mirror.pkgbuild.com/iso/latest
+          curl --fail --silent --show-error --location --retry 3 --remote-name-all \
+            "$mirror/archlinux-x86_64.iso" "$mirror/sha256sums.txt"
+          grep ' archlinux-x86_64.iso$' sha256sums.txt | sha256sum --check
+      - name: Download the earlier tuxsculpt
+        if: matrix.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          gh release download "$TAG" --pattern tuxsculpt-x86_64-unknown-linux-musl.tar.gz
+          mkdir previous
+          tar -xzf tuxsculpt-x86_64-unknown-linux-musl.tar.gz -C previous --strip-components 1
+      - name: Migrate and upgrade
+        env:
+          TAG: ${{ matrix.tag }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          if [ -n "$TAG" ]; then
+            cargo xtask upgrades --previous previous/tuxsculpt archlinux-x86_64.iso "$SYSTEM"
+          else
+            cargo xtask upgrades archlinux-x86_64.iso "$SYSTEM"
+          fi
+      - name: Keep the consoles' logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.system }}-${{ matrix.tag || 'this' }}
+          path: target/e2e/*.log

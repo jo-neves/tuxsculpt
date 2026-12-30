@@ -12,6 +12,9 @@ use crate::{detect::Host, diagnostic::Diagnostic, plan::Mode};
 /// The user stopped it.
 #[cfg(target_os = "linux")]
 pub(super) const CANCELLED: u8 = 8;
+/// tuxsculpt was updated, and the system has to follow first.
+#[cfg(target_os = "linux")]
+const NEEDS_MIGRATION: u8 = 6;
 /// Another tuxsculpt is running.
 #[cfg(target_os = "linux")]
 const LOCKED: u8 = 9;
@@ -208,7 +211,7 @@ pub(super) fn unsupported_host(json: bool) -> Reply {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{agree_and_apply, exit_code, from_wizard, nothing_changed, stopped};
+pub(super) use linux::{agree, agree_and_apply, exit_code, from_wizard, nothing_changed, stopped};
 #[cfg(target_os = "linux")]
 use linux::{check, run};
 
@@ -226,7 +229,8 @@ mod linux {
     use serde_json::json;
 
     use super::{
-        ApplyArgs, CANCELLED, LOCKED, LogFormat, ModeArg, PreflightArgs, Reply, Via, not_saved,
+        ApplyArgs, CANCELLED, LOCKED, LogFormat, ModeArg, NEEDS_MIGRATION, PreflightArgs, Reply,
+        Via, not_saved,
     };
     use crate::{
         cli::{
@@ -410,14 +414,9 @@ mod linux {
         mut secrets: Secrets,
         agreed: Vec<&'static str>,
     ) -> Option<Reply> {
-        let agreed = match consent(plan, agreed, Some(&mut secrets), ask, ask_secret) {
-            Ok(Some(agreed)) => agreed,
-            Ok(None) => return None,
-            Err(error) => {
-                let message = format!("Couldn't read your answer: {error}.");
-                let problem = Diagnostic::general("terminal", message).fix(other_way);
-                return Some(Reply::failure(false, &[problem], FAILED));
-            }
+        let agreed = match agree(plan, other_way, &mut secrets, agreed) {
+            Ok(agreed) => agreed?,
+            Err(reply) => return Some(reply),
         };
         let result = exec::apply(&Request {
             config,
@@ -433,6 +432,21 @@ mod linux {
         Some(match result {
             Ok(outcome) => Reply::result(false, &outcome, text::outcome),
             Err(stop) => stopped(&stop, false),
+        })
+    }
+
+    /// Asks for what the plan needs, as [`consent`] does. Fails with what to print when the questions
+    /// can't be answered.
+    pub(in crate::cli) fn agree(
+        plan: &Plan,
+        other_way: String,
+        secrets: &mut Secrets,
+        agreed: Vec<&'static str>,
+    ) -> Result<Option<Vec<&'static str>>, Reply> {
+        consent(plan, agreed, Some(secrets), ask, ask_secret).map_err(|error| {
+            let message = format!("Couldn't read your answer: {error}.");
+            let problem = Diagnostic::general("terminal", message).fix(other_way);
+            Reply::failure(false, &[problem], FAILED)
         })
     }
 
@@ -480,6 +494,7 @@ mod linux {
             Reason::NotReady => NOT_READY,
             Reason::Failed => FAILED,
             Reason::NeedsConfirmation => NEEDS_CONFIRMATION,
+            Reason::NeedsMigration => NEEDS_MIGRATION,
             Reason::Cancelled => CANCELLED,
             Reason::Locked => LOCKED,
         }

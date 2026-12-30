@@ -165,19 +165,59 @@ pub(super) fn install_packages(chroot: Chroot, packages: &[String]) -> Result<()
         .map(|_| ())
 }
 
+/// Installs the updates of every package.
+pub(super) fn update(chroot: Chroot) -> Result<(), Failure> {
+    let update = Chroot::command("dnf", ["upgrade", "--refresh", "--assumeyes"]);
+    run_with_retries(chroot.runner, &update.must_finish()).map(|_| ())
+}
+
+/// Downloads every package of `release`.
+pub(super) fn download_upgrade(chroot: Chroot, release: &str) -> Result<(), Failure> {
+    let release = format!("--releasever={release}");
+    let args = ["system-upgrade", "download", "--assumeyes", &release];
+    run_with_retries(chroot.runner, &Chroot::command("dnf", args)).map(|_| ())
+}
+
+/// Makes the next restart install what was downloaded. dnf would restart right away.
+pub(super) fn upgrade_at_restart(chroot: Chroot) -> Result<(), Failure> {
+    let command = [
+        "DNF_SYSTEM_UPGRADE_NO_REBOOT=1",
+        "dnf",
+        "offline",
+        "reboot",
+        "--assumeyes",
+    ];
+    chroot.run("env", command).map(|_| ())
+}
+
+/// Removes what was downloaded, so that the next restart is a normal one.
+pub(in crate::exec) fn cancel_upgrade(chroot: Chroot) -> Result<(), Failure> {
+    chroot
+        .run("dnf", ["offline", "clean", "--assumeyes"])
+        .map(|_| ())
+}
+
+/// The parts of RPM Fusion.
+const RPM_FUSION: [&str; 2] = ["free", "nonfree"];
+
+/// Returns the addresses of the packages that add RPM Fusion to `release`.
+pub(in crate::exec) fn rpm_fusion_packages(release: &str) -> [String; 2] {
+    RPM_FUSION.map(|kind| {
+        format!(
+            "https://mirrors.rpmfusion.org/{kind}/fedora/rpmfusion-{kind}-release-{release}.noarch.rpm"
+        )
+    })
+}
+
 /// Adds RPM Fusion, which has the NVIDIA driver. Fedora ships RPM Fusion's signing keys, so the
 /// release packages are checked against them instead of being trusted for coming from the web.
 pub(super) fn add_rpm_fusion(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     install_packages(chroot, &["distribution-gpg-keys".to_owned()])?;
-    let mut packages = Vec::new();
-    for kind in ["free", "nonfree"] {
+    for kind in RPM_FUSION {
         let key = format!("{KEYS_FOLDER}/RPM-GPG-KEY-rpmfusion-{kind}-fedora-2020");
         chroot.run("rpm", ["--import", "--", &key])?;
-        let release = &resolved.target.release;
-        packages.push(format!(
-            "https://mirrors.rpmfusion.org/{kind}/fedora/rpmfusion-{kind}-release-{release}.noarch.rpm"
-        ));
     }
+    let packages = rpm_fusion_packages(&resolved.target.release);
     let options = [
         "install",
         "--assumeyes",

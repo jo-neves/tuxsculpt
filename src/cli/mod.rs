@@ -32,7 +32,9 @@ use self::{
     host::{DualBootArgs, MakeUsbArgs},
     inputs::SystemInputs,
     install::{ApplyArgs, ModeArg, PreflightArgs},
-    manage::{ForgetArgs, KernelCommand, ManageArgs, UndoArgs},
+    manage::{
+        ForgetArgs, KernelCommand, ManageArgs, MigrateArgs, StatusArgs, UndoArgs, UpgradeArgs,
+    },
     rescue::RescueArgs,
     wizard::WizardArgs,
 };
@@ -48,6 +50,7 @@ use crate::{
         log,
         report::{self, Parts, Records},
     },
+    update,
 };
 
 #[cfg(target_os = "linux")]
@@ -110,7 +113,13 @@ enum Command {
     /// own questions, and leaves the config on the new system.
     AppleSiliconPrepare(PrepareArgs),
     /// Compare this system with what tuxsculpt applied last. Changes nothing.
-    Status,
+    Status(StatusArgs),
+    /// Bring this system up to date after an update of tuxsculpt itself.
+    Migrate(MigrateArgs),
+    /// Upgrade this system to a newer release of its distro, or update every package on Arch.
+    SystemUpgrade(UpgradeArgs),
+    /// Replace tuxsculpt with its newest release.
+    SelfUpdate,
     /// Work with a kernel that tuxsculpt compiled from source.
     #[command(subcommand)]
     Kernel(KernelCommand),
@@ -371,7 +380,10 @@ fn execute(cli: Cli) -> Reply {
         #[cfg(target_os = "linux")]
         Command::Continue(args) => continuing::run(&args, json),
         Command::AppleSiliconPrepare(args) => asahi::prepare(&args, json),
-        Command::Status => manage::status(json),
+        Command::Status(args) => manage::status(&args, json),
+        Command::SystemUpgrade(args) => manage::upgrade(&args, json),
+        Command::SelfUpdate => self_update(json),
+        Command::Migrate(args) => manage::migrate(&args, json),
         Command::Kernel(KernelCommand::Rebuild(args)) => manage::rebuild_kernel(&args, json),
         Command::Undo(args) => manage::undo(&args, json),
         Command::Forget(args) => manage::forget(&args, json),
@@ -525,6 +537,20 @@ fn save_report(args: &ReportArgs, json: bool) -> Reply {
             )
             .fix("Choose another place with \"--output <file>\". The file must not exist yet.");
             Reply::failure(json, &[problem], FAILED)
+        }
+    }
+}
+
+fn self_update(json: bool) -> Reply {
+    match update::update() {
+        Ok(updated) => Reply::result(json, &updated, |updated| {
+            text::updated(updated, is_managed())
+        }),
+        Err(problem) => {
+            // Only the last step changes anything, so everything else can just be tried again.
+            let has_failed = problem.code == "program_not_replaced";
+            let code = if has_failed { FAILED } else { NOT_READY };
+            Reply::failure(json, &[problem], code)
         }
     }
 }
@@ -745,9 +771,10 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn what_a_rescue_runs_on_the_other_system_is_a_command() {
-        use crate::exec::rescue::repair::{APPLY, OPEN_SOURCE_GRAPHICS, UNDO};
+        use crate::exec::rescue::repair::{APPLY, MIGRATE, OPEN_SOURCE_GRAPHICS, UNDO};
         let changed = [&APPLY[..], &OPEN_SOURCE_GRAPHICS].concat();
-        for args in [&UNDO[..], &APPLY, &changed] {
+        let migrated = [&MIGRATE[..], &OPEN_SOURCE_GRAPHICS].concat();
+        for args in [&UNDO[..], &APPLY, &MIGRATE, &changed, &migrated] {
             let parsed = Cli::try_parse_from(["tuxsculpt"].iter().chain(args));
             assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
         }

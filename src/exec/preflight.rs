@@ -7,15 +7,17 @@ use super::{
     command::{self, Runner},
     succeeded,
     target::storage::{Storage, VOLUME_PREFIX, partial_image},
-    target::{alpine, apt, chroot::Chroot, kernel, system::PACMAN_LOCK},
+    target::{alpine, apt, chroot::Chroot, fedora, kernel, system::PACMAN_LOCK},
     tools::{self, HostManager},
 };
 use crate::{
+    catalog::Catalog,
     config::system::DistroName,
     diagnostic::Diagnostic,
     plan::{Action, Plan},
     readiness::secure_boot,
     resolve::Resolved,
+    web,
 };
 
 /// Below this, a laptop could turn off during the install.
@@ -78,18 +80,154 @@ pub(super) fn check_change(
         problems.extend(kernel_files(resolved, Some(Path::new("/"))));
         problems.extend(build_space(resolved, free_bytes(Path::new("/var/lib"))));
     }
+    if prepares_upgrade(plan).is_some() {
+        problems.extend(upgrade_space(free_bytes(Path::new("/var"))));
+        let release = format!("{} {}", resolved.target.distro, resolved.target.release);
+        problems.extend(repos_not_ready(
+            &repo_indexes(prepares_upgrade(plan).unwrap_or_default(), resolved),
+            &release,
+            true,
+        ));
+    }
     problems.extend(busy(runner, plan, resolved)?);
     Ok(problems)
 }
 
+/// Returns the repos that a plan needs for another release of the distro. `None` when it stays on
+/// this one.
+fn prepares_upgrade(plan: &Plan) -> Option<&[String]> {
+    plan.steps.iter().find_map(|step| match &step.action {
+        Action::PrepareUpgrade { repos, .. } => Some(repos.as_slice()),
+        _ => None,
+    })
+}
+
+/// Checks that there's room to download and unpack the packages of another release.
+fn upgrade_space(free: Option<u64>) -> Option<Diagnostic> {
+    const GB: u64 = 1_000_000_000;
+    /// About what a desktop downloads.
+    const NEEDED: u64 = 5;
+    let free = free? / GB;
+    if free >= NEEDED {
+        return None;
+    }
+    let message = format!("The upgrade needs {NEEDED} GB of free space, and there's {free} GB.");
+    Some(
+        Diagnostic::general("not_enough_free_space", message)
+            .fix("Delete files you don't need, then try again."),
+    )
+}
+
+/// What a repo has when it's there for a release. Any of the addresses is enough.
+struct RepoIndex {
+    name: &'static str,
+    addresses: Vec<String>,
+}
+
+/// Returns what each of the repos `ids` from outside the distro must have before an upgrade.
+fn repo_indexes(ids: &[String], resolved: &Resolved) -> Vec<RepoIndex> {
+    let target = &resolved.target;
+    let fill_in = |url: &str| {
+        url.trim_end_matches('/')
+            .replace("$releasever", &target.release)
+            .replace("$basearch", std::env::consts::ARCH)
+    };
+    let mut found = Vec::new();
+    for id in ids {
+        let Some(repo) = Catalog::get().repo(id) else {
+            continue;
+        };
+        if id == "rpmfusion" {
+            let addresses = fedora::rpm_fusion_packages(&target.release);
+            found.extend(addresses.into_iter().map(|address| RepoIndex {
+                name: &repo.name,
+                addresses: vec![address],
+            }));
+        }
+        found.extend(repo.sources(target).iter().map(|source| {
+            let url = fill_in(&source.url);
+            let addresses = match source.suite.as_deref() {
+                Some(suite) => {
+                    // A suite that ends with "/" is a folder.
+                    let folder = match suite.strip_suffix('/') {
+                        Some(folder) => format!("{url}/{folder}"),
+                        None => format!("{url}/dists/{suite}"),
+                    };
+                    let files = ["InRelease", "Release"];
+                    files.map(|file| format!("{folder}/{file}")).to_vec()
+                }
+                None => vec![format!("{url}/repodata/repomd.xml")],
+            };
+            RepoIndex {
+                name: &repo.name,
+                addresses,
+            }
+        }));
+    }
+    found
+}
+
+/// Returns whether a file is at an HTTPS address. `None` when the server doesn't say.
+pub(super) type LookUp = fn(&str) -> Option<bool>;
+
+/// Asks the server of a file for it, as a [`LookUp`].
+pub(super) fn look_up(address: &str) -> Option<bool> {
+    ask(&web::agent(Some(NETWORK_TIMEOUT), true), address)
+}
+
+fn ask(agent: &ureq::Agent, address: &str) -> Option<bool> {
+    match agent.head(address).call() {
+        Ok(_) => Some(true),
+        Err(ureq::Error::StatusCode(403 | 404 | 410)) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Returns whether the repo `id` can be used with the release in `resolved`. A server that doesn't
+/// answer is no reason against it.
+pub(super) fn has_release(id: &str, resolved: &Resolved, look_up: LookUp) -> bool {
+    // Parts of the distro itself.
+    if id.starts_with("debian-") {
+        return true;
+    }
+    let indexes = repo_indexes(&[id.to_owned()], resolved);
+    let is_there = |index: &RepoIndex| {
+        let mut addresses = index.addresses.iter();
+        addresses.any(|address| look_up(address) != Some(false))
+    };
+    // Without any, the catalog doesn't have the repo for this release.
+    !indexes.is_empty() && indexes.iter().all(is_there)
+}
+
+/// Finds repos that have nothing for the new `release` yet. Vendors often follow weeks later. A
+/// server that doesn't answer isn't a reason, because the upgrade checks the download again.
+fn repos_not_ready(indexes: &[RepoIndex], release: &str, https_only: bool) -> Vec<Diagnostic> {
+    let agent = web::agent(Some(NETWORK_TIMEOUT), https_only);
+    let is_missing = |address: &String| ask(&agent, address) == Some(false);
+    let missing = indexes
+        .iter()
+        .filter(|index| index.addresses.iter().all(is_missing));
+    missing
+        .map(|index| {
+            let message = format!("The {} repo has nothing for {release} yet.", index.name);
+            Diagnostic::general("repo_not_ready", message).fix(
+                "Try again in a few weeks. Or remove what comes from it with \"tuxsculpt apply\", then upgrade.",
+            )
+        })
+        .collect()
+}
+
 /// Returns whether a step downloads something.
-fn uses_network(plan: &Plan) -> bool {
+pub(super) fn uses_network(plan: &Plan) -> bool {
     plan.steps.iter().any(|step| {
         matches!(
             step.action,
             Action::AddRepo { .. }
                 | Action::BuildKernel { .. }
                 | Action::InstallPackages { .. }
+                | Action::UpdateSystem
+                | Action::PrepareUpgrade { .. }
+                | Action::UpgradeSystem { .. }
                 | Action::InstallRelease { .. }
                 | Action::InstallTool { .. }
                 | Action::InstallWithMise { .. }
@@ -111,6 +249,7 @@ fn busy(
             step.action,
             Action::BuildKernel { .. }
                 | Action::InstallPackages { .. }
+                | Action::UpdateSystem
                 | Action::RemovePackages { .. }
         )
     });
@@ -409,6 +548,103 @@ mod tests {
         exec::testing::{config, plan_for, resolved, windows_computer},
         resolve::resolve,
     };
+
+    fn next_release(distro: &str, release: &str, repo: &str) -> (Plan, Resolved) {
+        let setup = json!({
+            "distro": { "name": distro, "release": release },
+            "package_management": { "third_party_repos": [repo] },
+        });
+        let mut plan = plan_for(&setup);
+        let mut steps = plan.steps.drain(..);
+        let mut step = steps.next().unwrap();
+        drop(steps);
+        let resolved = resolved(&setup);
+        step.action = Action::PrepareUpgrade {
+            distro: resolved.target.distro,
+            release: release.to_owned(),
+            repos: vec![repo.to_owned()],
+            dropped_repos: Vec::new(),
+        };
+        plan.steps.push(step);
+        (plan, resolved)
+    }
+
+    #[test]
+    fn each_repo_has_an_index_of_its_new_release() {
+        for (distro, release, repo, expected) in [
+            (
+                "debian",
+                "13",
+                "docker",
+                "https://download.docker.com/linux/debian/dists/trixie/InRelease",
+            ),
+            (
+                "fedora",
+                "45",
+                "docker",
+                "https://download.docker.com/linux/fedora/45/x86_64/stable/repodata/repomd.xml",
+            ),
+            (
+                "fedora",
+                "45",
+                "rpmfusion",
+                "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm",
+            ),
+        ] {
+            let (plan, resolved) = next_release(distro, release, repo);
+            let found = repo_indexes(prepares_upgrade(&plan).unwrap(), &resolved);
+            let addresses: Vec<_> = found.iter().flat_map(|index| &index.addresses).collect();
+            assert!(
+                addresses.iter().any(|address| *address == expected),
+                "{addresses:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repo_without_the_new_release_stops_the_upgrade() {
+        let server = crate::release::testing::Release::new("1.0.0", &[("there", b"")]);
+        let index = |names: &[&str]| RepoIndex {
+            name: "Example",
+            addresses: names
+                .iter()
+                .map(|name| format!("{}/{name}", server.address))
+                .collect(),
+        };
+        let found = |index| repos_not_ready(&[index], "Debian 13", false);
+        assert_eq!(found(index(&["there"])), []);
+        // Either of them is enough.
+        assert_eq!(found(index(&["gone", "there"])), []);
+        assert_eq!(found(index(&["gone", "lost"]))[0].code, "repo_not_ready");
+        // A server that can't be reached says nothing about the release.
+        let unreachable = RepoIndex {
+            name: "Example",
+            addresses: vec!["http://127.0.0.1:1/x".to_owned()],
+        };
+        assert_eq!(found(unreachable), []);
+    }
+
+    #[test]
+    fn a_dropped_repo_is_only_used_with_a_release_that_it_has() {
+        let (_, resolved) = next_release("debian", "13", "docker");
+        let has = |id, look_up| has_release(id, &resolved, look_up);
+        assert!(has("docker", |address| Some(
+            !address.ends_with("InRelease")
+        )));
+        assert!(has("docker", |_| None));
+        assert!(!has("docker", |_| Some(false)));
+        // One that the catalog doesn't have, and a part of Debian itself.
+        assert!(!has("gone", |_| None));
+        assert!(has("debian-backports", |_| Some(false)));
+    }
+
+    #[test]
+    fn an_upgrade_needs_room_for_its_packages() {
+        assert_eq!(upgrade_space(Some(9_000_000_000)), None);
+        assert_eq!(upgrade_space(None), None);
+        let problem = upgrade_space(Some(1_000_000_000)).unwrap();
+        assert_eq!(problem.code, "not_enough_free_space");
+    }
 
     fn battery_at(capacity: &str, status: &str, scope: &str) -> Option<Diagnostic> {
         let root = tempfile::tempdir().unwrap();

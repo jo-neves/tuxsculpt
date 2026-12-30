@@ -21,13 +21,14 @@ mod palette;
 mod printing;
 pub(super) mod privacy;
 pub(super) mod releases;
-mod repos;
+pub(super) mod repos;
 mod shell;
 pub(super) mod snapshots;
 pub(super) mod storage;
 pub(super) mod system;
 pub(super) mod theme;
 mod ufw;
+pub(super) mod upgrade;
 mod user_tools;
 pub(super) mod users;
 
@@ -301,6 +302,20 @@ impl<'a> Installer<'a> {
                 None => packages::add_repo(chroot, id),
             },
         }
+    }
+
+    /// Adds a repo again, for another release of the distro.
+    pub(in crate::exec) fn renew_repo(&self, id: &str) -> Result<(), Failure> {
+        self.add_repo(id)?;
+        if self.resolved.target.distro.uses_apt() {
+            repos::leave_to_packages(self.chroot, self.resolved)?;
+        }
+        Ok(())
+    }
+
+    /// Turns off a repo without removing it.
+    pub(in crate::exec) fn turn_off_repo(&self, id: &str) -> Result<(), Failure> {
+        repos::turn_off(self.chroot, self.resolved.target.distro, id)
     }
 
     /// Builds the initramfs, then installs the bootloader.

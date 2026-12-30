@@ -18,6 +18,50 @@ use crate::{
 /// Where key files are checked on this computer, before anything of theirs reaches the new system.
 const KEYS_FOLDER: &str = "/run/tuxsculpt/keys";
 
+/// Where apt and dnf read their repos from, and how the files are called.
+const APT_FILES: (&str, &str) = ("/etc/apt/sources.list.d/tuxsculpt-", ".sources");
+const DNF_FILES: (&str, &str) = ("/etc/yum.repos.d/tuxsculpt-", ".repo");
+
+/// Returns the file with the settings of the repo `id`.
+fn settings_file(distro: DistroName, id: &str) -> String {
+    let (start, end) = if distro.uses_apt() {
+        APT_FILES
+    } else {
+        DNF_FILES
+    };
+    format!("{start}{id}{end}")
+}
+
+/// Returns the ID of the repo whose settings are in the file at `path`.
+pub(in crate::exec) fn id_in(path: &str) -> Option<&str> {
+    let mut files = [APT_FILES, DNF_FILES].into_iter();
+    files.find_map(|(start, end)| path.strip_prefix(start)?.strip_suffix(end))
+}
+
+/// Returns whether apt or dnf uses a repo with the settings in `text`.
+pub(in crate::exec) fn is_on(text: &str) -> bool {
+    let has = |wanted: &str| text.lines().any(|line| line.trim() == wanted);
+    has("enabled=1") || (has("Types: deb") && !has("Enabled: no"))
+}
+
+/// Returns the settings in `text` with every repo turned off.
+fn turned_off(text: &str) -> String {
+    let lines = text.lines().filter(|line| !line.starts_with("Enabled:"));
+    let lines = lines.map(|line| match line {
+        "enabled=1" => "enabled=0\n".to_owned(),
+        _ if line.starts_with("Types:") => format!("Enabled: no\n{line}\n"),
+        _ => format!("{line}\n"),
+    });
+    lines.collect()
+}
+
+/// Turns off the repo `id`, and keeps its settings.
+pub(super) fn turn_off(chroot: Chroot, distro: DistroName, id: &str) -> Result<(), Failure> {
+    let path = settings_file(distro, id);
+    let settings = chroot.run("cat", ["--", &path])?;
+    chroot.write(&path, "0644", turned_off(&settings))
+}
+
 /// Adds the repo `id` with its sources for the target distro, and the keys that sign it.
 pub(super) fn add(
     chroot: Chroot,
@@ -47,14 +91,14 @@ pub(super) fn add(
             chroot.write(&path, "0644", apt_preferences(origin))?;
         }
         let settings = apt_sources(&sources, signed_by);
-        let path = format!("/etc/apt/sources.list.d/tuxsculpt-{id}.sources");
+        let path = settings_file(resolved.target.distro, id);
         return chroot.write(&path, "0644", settings);
     }
     // dnf would ask before it trusted a new key.
     if let Some(file) = signed_by {
         chroot.run("rpm", ["--import", "--", file])?;
     }
-    let path = format!("/etc/yum.repos.d/tuxsculpt-{id}.repo");
+    let path = settings_file(resolved.target.distro, id);
     chroot.write(&path, "0644", dnf_repos(id, repo, &sources, signed_by))
 }
 

@@ -12,6 +12,8 @@ pub mod diagnostic;
 #[cfg(target_os = "linux")]
 mod exec;
 mod host;
+#[cfg(target_os = "linux")]
+mod migrate;
 pub mod plan;
 mod powershell;
 mod programs;
@@ -20,6 +22,7 @@ mod record;
 mod release;
 pub mod resolve;
 mod text;
+mod update;
 pub mod validate;
 mod web;
 mod wizard;

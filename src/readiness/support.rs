@@ -13,7 +13,7 @@ use crate::{
         system::{Bootloader, DistroName, Firmware, Init, SecureBoot, SnapshotTool},
     },
     diagnostic::Diagnostic,
-    plan::{Action, Manager, Plan},
+    plan::{Action, Manager, Mode, Plan, USE_UPGRADE},
     resolve::Resolved,
 };
 
@@ -188,7 +188,7 @@ pub(crate) fn unsupported(plan: &Plan, resolved: &Resolved, today: Date) -> Vec<
         .map(|path| not_yet(path, &format!("\"{path}\" can't be installed yet.")))
         .collect();
     problems.extend(unsupported_values(resolved));
-    problems.extend(ended_release(resolved, today));
+    problems.extend(ended_release(resolved, plan.mode, today));
     problems.extend(unsafe_text(resolved));
     problems.extend(
         plan.steps
@@ -257,7 +257,7 @@ fn unsupported_fields(
 /// Refuses a release that stopped getting updates. Its packages have moved off the servers that
 /// the install downloads from, so it would fail after the disk was erased. `allow_unsupported`
 /// doesn't change that.
-fn ended_release(resolved: &Resolved, today: Date) -> Option<Diagnostic> {
+fn ended_release(resolved: &Resolved, mode: Mode, today: Date) -> Option<Diagnostic> {
     let distro = resolved.target.distro;
     let release = &resolved.target.release;
     let releases = Catalog::get().releases(distro)?;
@@ -268,7 +268,10 @@ fn ended_release(resolved: &Resolved, today: Date) -> Option<Diagnostic> {
     let message = format!(
         "{distro} {release} stopped getting updates on {end}, and its packages are no longer where tuxsculpt downloads them."
     );
-    let fix = "Use a release that still gets updates. Nothing was changed.";
+    let fix = match mode {
+        Mode::Install => "Use a release that still gets updates. Nothing was changed.",
+        Mode::Manage => USE_UPGRADE,
+    };
     Some(Diagnostic::error("not_supported_yet", "distro.release", message).fix(fix))
 }
 
@@ -718,6 +721,11 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::CopyFile { .. }
         | Action::RunScript { .. }
         | Action::ApplyDotfiles { .. }
+        | Action::UpdateSystem
+        | Action::PrepareUpgrade { .. }
+        | Action::UpgradeSystem { .. }
+        | Action::Restart
+        | Action::CancelUpgrade
         | Action::BuildKernel { .. }
         | Action::InstallTool { .. }
         | Action::InstallWithMise { .. }
