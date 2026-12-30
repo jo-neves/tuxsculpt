@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::{
     command::Files,
+    journal::Layout,
     needs_root, private_file,
     target::{repos, theme},
     tracked::{copy, digest},
@@ -44,6 +45,9 @@ pub(super) struct State {
     pub(super) changed: Option<Timestamp>,
     #[serde(flatten)]
     pub(super) applied: Applied,
+    /// The partitions it's on. Empty when an older `tuxsculpt` wrote the file.
+    #[serde(default)]
+    pub(super) layout: Layout,
     pub(super) files: Files,
     pub(super) software: Software,
     /// The changes that can be undone, oldest first.
@@ -85,7 +89,13 @@ impl Software {
 
 impl State {
     /// Describes a system that was just installed.
-    pub(super) fn new(plan: &Plan, resolved: &Resolved, files: Files, software: Software) -> Self {
+    pub(super) fn new(
+        plan: &Plan,
+        resolved: &Resolved,
+        layout: Layout,
+        files: Files,
+        software: Software,
+    ) -> Self {
         Self {
             format: FORMAT,
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -94,6 +104,7 @@ impl State {
             installed: Timestamp::now(),
             changed: None,
             applied: Applied::new(plan, &resolved.config),
+            layout,
             files,
             software,
             changes: Vec::new(),
@@ -111,6 +122,7 @@ impl State {
             installed: Timestamp::now(),
             changed: None,
             applied,
+            layout: Layout::default(),
             files: Files::new(),
             software: Software::default(),
             changes: Vec::new(),
@@ -239,6 +251,7 @@ mod tests {
         State::new(
             &plan_for(&changes),
             &resolved(&changes),
+            Layout::default(),
             files,
             Software::default(),
         )

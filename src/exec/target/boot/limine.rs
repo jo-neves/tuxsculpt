@@ -50,8 +50,8 @@ pub(super) fn install(
 fn install_for_bios(chroot: Chroot, startup: &Startup) -> Result<(), Failure> {
     let stage = format!("{FILES}/limine-bios.sys");
     chroot.run("cp", ["--", &stage, startup.kernels])?;
-    let number = startup.bios_partition.map(|number| number.to_string());
-    let args = ["bios-install", startup.disk];
+    let number = startup.disk.bios_partition.map(|number| number.to_string());
+    let args = ["bios-install", startup.disk.path];
     let install = Chroot::command("limine", args.into_iter().chain(number.as_deref()));
     chroot.runner.run(&install.must_finish()).map(|_| ())
 }
@@ -233,7 +233,7 @@ mod tests {
 
     use super::*;
     use crate::exec::{
-        target::storage::Windows,
+        target::storage::{StartDisk, Windows},
         testing::{Recorder, resolved},
     };
 
@@ -245,17 +245,22 @@ mod tests {
     /// Arch on its own disk, where the EFI partition has the kernels too.
     fn alone<'a>() -> Startup<'a> {
         Startup {
-            disk: "/dev/sda",
+            disk: StartDisk {
+                path: "/dev/sda",
+                esp_number: Some(1),
+                esp_id: Some("aaaa-1"),
+                bios_partition: None,
+            },
+            copies: &[],
+            all_esp_ids: &[],
+            arrays: &[],
             root_id: "1111-2222",
             luks_id: None,
             subvolume: None,
             has_firmware_access: true,
             esp: "/boot",
-            esp_number: Some(1),
-            esp_id: Some("aaaa-1"),
             kernels: "/boot",
             kernels_id: None,
-            bios_partition: None,
             windows: None,
         }
     }
@@ -312,10 +317,14 @@ mod tests {
     fn old_computers_get_it_on_the_disk_itself() {
         let runner = kernels();
         let startup = Startup {
+            disk: StartDisk {
+                esp_number: None,
+                esp_id: None,
+                bios_partition: Some(1),
+                ..alone().disk
+            },
             esp: "",
-            esp_number: None,
             kernels_id: Some("aaaa-2"),
-            bios_partition: Some(1),
             ..alone()
         };
         install(Chroot { runner: &runner }, &arch("bios"), &startup).unwrap();
@@ -336,7 +345,10 @@ mod tests {
         // MBR disks have room for it before the first partition.
         let runner = kernels();
         let startup = Startup {
-            bios_partition: None,
+            disk: StartDisk {
+                bios_partition: None,
+                ..startup.disk
+            },
             ..startup
         };
         install(Chroot { runner: &runner }, &arch("bios"), &startup).unwrap();

@@ -8,11 +8,14 @@ pub(crate) mod windows;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
-use crate::config::system::Firmware;
+use crate::config::{storage::Filesystem, system::Firmware};
 
 /// The folder of the names that disks get in Windows and macOS. `tuxsculpt` turns them into Linux's
 /// own names when it continues there.
 pub const PORTABLE_NAMES: &str = "/dev/tuxsculpt/";
+
+/// What the filesystem of an encrypted partition is called.
+pub(crate) const LUKS_FILESYSTEM: &str = "crypto_LUKS";
 
 /// The operating system that `tuxsculpt` runs on, when it isn't Linux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +102,30 @@ pub struct Hardware {
     pub host: Option<Host>,
     /// Disks, without loop devices and compressed memory.
     pub disks: Vec<Disk>,
+    /// The folders in `disk.keep` of the config, where the installed system has them. Left out when
+    /// nothing looked for them.
+    #[serde(default)]
+    pub folders: Option<Vec<KeptFolder>>,
+}
+
+/// A folder of an installed system that a new one keeps.
+#[skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptFolder {
+    /// Where it is on both systems, such as `/home`.
+    pub path: String,
+    /// The partition it's on.
+    pub device: String,
+    /// The btrfs subvolume it is, when it isn't the whole partition.
+    pub subvolume: Option<String>,
+    /// Filesystem.
+    pub filesystem: Filesystem,
+    /// The partition is encrypted.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// The installed system is on the same partition.
+    #[serde(default)]
+    pub with_system: bool,
 }
 
 impl Hardware {

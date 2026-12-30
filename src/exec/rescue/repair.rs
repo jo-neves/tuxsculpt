@@ -8,6 +8,7 @@ use crate::{
     exec::{
         Failure,
         command::{Runner, run_with_retries},
+        journal::Layout,
         rescue::fstab::Entry,
         succeeded,
         target::{Installer, boot, chroot::Chroot, graphics::boot_kernels},
@@ -63,7 +64,8 @@ pub(super) struct Repair<'a> {
     pub(super) runner: &'a dyn Runner,
     pub(super) root: &'a Path,
     pub(super) distro: DistroName,
-    pub(super) disk: &'a str,
+    /// Every disk that the system starts from.
+    pub(super) disks: Vec<&'a str>,
     pub(super) fstab: &'a [Entry],
     /// Whether this computer has a T2 chip, which can crash when Linux changes what the firmware
     /// remembers.
@@ -158,7 +160,9 @@ impl Repair<'_> {
         }
         match esp {
             None => {
-                chroot.run("grub-install", ["--target=i386-pc", "--", self.disk])?;
+                for disk in &self.disks {
+                    chroot.run("grub-install", ["--target=i386-pc", "--", disk])?;
+                }
             }
             Some(esp) => {
                 let folder = format!("--efi-directory={esp}");
@@ -186,7 +190,9 @@ impl Repair<'_> {
         if is_uefi {
             restore_fedora_files(chroot)?;
         } else {
-            chroot.run("grub2-install", ["--target=i386-pc", "--", self.disk])?;
+            for disk in &self.disks {
+                chroot.run("grub2-install", ["--target=i386-pc", "--", disk])?;
+            }
         }
         chroot
             .run("grub2-mkconfig", ["--output=/boot/grub2/grub.cfg"])
@@ -195,8 +201,12 @@ impl Repair<'_> {
 
     /// Installs the bootloader the way the install did, with the settings that `tuxsculpt` knows.
     /// In a dual-boot, the other system's bootloader stays in the fallback slot.
-    pub(super) fn known_bootloader(&self, installer: &mut Installer) -> Result<(), Failure> {
-        installer.use_running()?;
+    pub(super) fn known_bootloader(
+        &self,
+        installer: &mut Installer,
+        layout: &Layout,
+    ) -> Result<(), Failure> {
+        installer.use_running(layout)?;
         installer.keep_fallback()?;
         let result = self.reinstall_known(installer);
         // Also after a failure, because the slot may have been taken already.

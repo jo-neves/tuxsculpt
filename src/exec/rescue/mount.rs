@@ -1,9 +1,10 @@
 //! Makes an installed system's files available, and lets go of them again.
 
-use super::{devices::Device, fstab::Entry};
+use super::fstab::Entry;
 use crate::exec::{
     Failure,
     command::{Cmd, Runner},
+    devices::Device,
     succeeded,
 };
 

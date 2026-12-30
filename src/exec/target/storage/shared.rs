@@ -113,7 +113,7 @@ impl Shared {
 }
 
 /// Returns the sizes of `partitions` in bytes. One that gets the rest has none.
-fn sizes(partitions: &[&PlannedPartition]) -> Vec<Option<u64>> {
+pub(super) fn sizes(partitions: &[&PlannedPartition]) -> Vec<Option<u64>> {
     let bytes = |text: &String| Size::try_from(text.clone()).ok().map(|size| size.bytes());
     partitions
         .iter()
@@ -121,7 +121,7 @@ fn sizes(partitions: &[&PlannedPartition]) -> Vec<Option<u64>> {
         .collect()
 }
 
-fn disk_changed() -> Failure {
+pub(super) fn disk_changed() -> Failure {
     let problem = Diagnostic::general(
         "disk_changed",
         "The disk's partitions changed since the install was planned.".to_owned(),
@@ -201,12 +201,10 @@ impl Storage<'_> {
             .ok_or_else(disk_changed)?;
         let mut script = String::new();
         for (partition, Place { start, size }) in additions.into_iter().zip(places) {
-            let description = self.description(partition);
+            let description = super::description(partition, table.is_mbr(), false);
             let _ = writeln!(script, "start={start}, size={size}, {description}");
         }
-        let options = ["--append", "--wipe", "never", "--wipe-partitions", "always"];
-        let write = Cmd::new("sfdisk", options.into_iter().chain(["--", disk]));
-        self.runner.run(&write.input(script).must_finish())?;
+        self.append(disk, script)?;
         self.run("udevadm", ["settle"])
     }
 
@@ -323,17 +321,7 @@ impl Storage<'_> {
         }
         let is_mbr = self.table == crate::config::storage::PartitionTable::Mbr;
         if table.is_mbr() != is_mbr {
-            let (found, name) = if is_mbr {
-                ("a GPT", "gpt")
-            } else {
-                ("an MBR", "mbr")
-            };
-            let message =
-                format!("The disk has {found} partition table, which the plan doesn't expect.");
-            let problem = Diagnostic::error("other_partition_table", "disk.table", message);
-            return Ok(vec![
-                problem.fix(format!("Set \"disk.table\" to \"{name}\".")),
-            ]);
+            return Ok(vec![other_table(is_mbr)]);
         }
         let additions = self.additions();
         if shared.added(&table).len() == additions.len() {
@@ -341,14 +329,7 @@ impl Storage<'_> {
             return Ok(Vec::new());
         }
         if !table.has_slots(additions.len()) {
-            let message = format!(
-                "The disk's partition table holds up to 4 partitions, and there's no room for {} more.",
-                additions.len()
-            );
-            let problem = Diagnostic::general("no_partition_slots", message);
-            return Ok(vec![problem.fix(
-                "Delete a partition that you don't need, or use another disk.",
-            )]);
+            return Ok(vec![no_slots(additions.len())]);
         }
         let shrink = shared.shrink();
         let table = match shrink {
@@ -392,6 +373,27 @@ impl Storage<'_> {
     }
 }
 
+/// The config expects an MBR table, or else a GPT, and the disk has the other one.
+pub(super) fn other_table(expects_mbr: bool) -> Diagnostic {
+    let (found, name) = if expects_mbr {
+        ("a GPT", "gpt")
+    } else {
+        ("an MBR", "mbr")
+    };
+    let message = format!("The disk has {found} partition table, which the plan doesn't expect.");
+    Diagnostic::error("other_partition_table", "disk.table", message)
+        .fix(format!("Set \"disk.table\" to \"{name}\"."))
+}
+
+/// An MBR table has no room for `count` more partitions.
+pub(super) fn no_slots(count: usize) -> Diagnostic {
+    let message = format!(
+        "The disk's partition table holds up to 4 partitions, and there's no room for {count} more."
+    );
+    Diagnostic::general("no_partition_slots", message)
+        .fix("Delete a partition that you don't need, or use another disk.")
+}
+
 /// Linux and the other system can only start from the same menu when both use UEFI or both use BIOS.
 fn other_firmware() -> Diagnostic {
     Diagnostic::error(
@@ -403,9 +405,9 @@ fn other_firmware() -> Diagnostic {
 }
 
 /// The least space that a system fits in.
-const SMALLEST_ROOT: u64 = 8 * 1024 * MEBIBYTE;
+pub(super) const SMALLEST_ROOT: u64 = 8 * 1024 * MEBIBYTE;
 
-fn with_smallest_root(sizes: &[Option<u64>]) -> Vec<Option<u64>> {
+pub(super) fn with_smallest_root(sizes: &[Option<u64>]) -> Vec<Option<u64>> {
     let sizes = sizes.iter();
     sizes.map(|size| size.or(Some(SMALLEST_ROOT))).collect()
 }
@@ -591,7 +593,7 @@ mod tests {
         assert!(!runner.lines().concat().contains("--append"));
         assert_eq!(storage.layout.partitions["root"], "aaaa-3");
         assert_eq!(storage.layout.partitions["esp"], "aaaa-1");
-        assert_eq!(storage.find("esp").unwrap().number, Some(1));
+        assert_eq!(storage.start_disks().unwrap().0.esp_number, Some(1));
     }
 
     #[test]

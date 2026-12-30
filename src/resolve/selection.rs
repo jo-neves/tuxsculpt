@@ -12,7 +12,7 @@ use crate::{
         Config,
         hardware::AudioServer,
         software::{CredentialHelper, DevEnv, DevEnvManager, PackageManager, VersionManager},
-        system::{DistroName, Firmware, InputFramework},
+        system::{DistroName, Firmware, Init, InputFramework},
     },
     detect::Hardware,
 };
@@ -78,6 +78,7 @@ pub(super) fn select(
     } else {
         selector.apple(config);
     }
+    selector.unlocking(config, distro);
     selector.input_engines(config);
     selector.git_tools(config);
     selector.version_managers(config);
@@ -113,6 +114,22 @@ impl Selector {
     fn add_known(&mut self, key: &str, field: &str) {
         if Catalog::get().entry(key).is_some() {
             self.add(key, field);
+        }
+    }
+
+    /// Adds what unlocks swap and data partitions, which `cryptsetup` only recommends on Debian and
+    /// Ubuntu. Without systemd, its own scripts do that.
+    fn unlocking(&mut self, config: &Config, distro: DistroName) {
+        const ENCRYPTED: [&str; 2] = ["encryption.luks", "privacy.amnesic.swap.random-key"];
+        if !distro.uses_apt() || config.init != Some(Init::Systemd) {
+            return;
+        }
+        let encrypted = self
+            .found
+            .iter()
+            .find(|found| ENCRYPTED.contains(&found.key.as_str()));
+        if let Some(field) = encrypted.map(|found| found.field.clone()) {
+            self.add("encryption.at_start", &field);
         }
     }
 

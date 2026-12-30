@@ -76,7 +76,7 @@ fn write_shell_paths(
     };
     match shell_of(resolved, account) {
         Some(LoginShell::Fish) => chroot.write(FISH_PATHS, "0644", FISH_SCRIPT),
-        Some(LoginShell::Nushell) => home.write(NUSHELL_PATHS, NUSHELL_SCRIPT),
+        Some(LoginShell::Nushell) => home.replace(NUSHELL_PATHS, NUSHELL_SCRIPT),
         Some(LoginShell::Zsh) if resolved.target.distro.uses_apt() => {
             home.start_file(ZSH_PROFILE, ZSH_SCRIPT)
         }
@@ -124,7 +124,7 @@ pub(super) fn install_with_mise(
     write_paths(chroot, resolved)?;
     for user in users {
         let home = Home { chroot, user };
-        home.write(MISE_TOOLS, mise_tools(tools))?;
+        home.replace(MISE_TOOLS, mise_tools(tools))?;
         let folder = home.path();
         for args in [["install", "--yes"], ["prune", "--yes"]] {
             // Some languages are large, and their servers slow.

@@ -4,6 +4,7 @@ pub(crate) mod arrival;
 mod cancel;
 mod change;
 mod command;
+mod devices;
 mod journal;
 mod lock;
 mod preflight;
@@ -47,7 +48,7 @@ pub(crate) use self::{
     target::git::GitSetup,
 };
 use crate::{
-    config::Config,
+    config::{Config, storage::Disk},
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
     plan::{Action, Mode, Plan, plan},
@@ -365,8 +366,11 @@ fn install(request: &Request, lock: Option<&Lock>) -> Result<Installed, Stop> {
         return Err(Stop::not_ready(needs_root(INSTALL_NEEDS_ROOT)));
     }
     let hardware = request.hardware.cloned();
-    let hardware = hardware.or_else(|| linux::detect().ok());
+    let mut hardware = hardware.or_else(|| linux::detect().ok());
     let config = request.config.cloned().unwrap_or_default();
+    if let Some(hardware) = hardware.as_mut().filter(|_| lock.is_some()) {
+        rescue::kept::find(&this_computer(), &config, hardware, request.secrets)?;
+    }
     let job = Job::new(&config, hardware, Zoned::now().date())?;
     job.check(request)?;
     if lock.is_none() {
@@ -375,9 +379,32 @@ fn install(request: &Request, lock: Option<&Lock>) -> Result<Installed, Stop> {
     run(job, request)
 }
 
+/// Finds the folders that `config` keeps on this computer, and adds them to `hardware`. Without root
+/// access, it leaves them out, which validation reports.
+pub(crate) fn find_kept(
+    config: &Config,
+    hardware: &mut Hardware,
+    secrets: &Secrets,
+) -> Result<(), Stop> {
+    let keeps = config
+        .disk
+        .as_ref()
+        .is_some_and(|disk| !disk.kept().is_empty());
+    if !keeps || !preflight::is_root() {
+        return Ok(());
+    }
+    let _lock = prepare()?;
+    rescue::kept::find(&this_computer(), config, hardware, secrets)
+}
+
 /// Checks this computer, without changing anything unless `install_tools` is set.
 pub(crate) fn check_computer(config: &Config, install_tools: bool) -> Result<(), Stop> {
-    let job = Job::new(config, linux::detect().ok(), Zoned::now().date())?;
+    let mut hardware = linux::detect().ok();
+    let secrets = Secrets::from_environment();
+    if let Some(hardware) = &mut hardware {
+        find_kept(config, hardware, &secrets)?;
+    }
+    let job = Job::new(config, hardware, Zoned::now().date())?;
     let unsupported = support::unsupported(&job.plan, &job.resolved, job.journal.date);
     if !unsupported.is_empty() {
         return Err(Stop::new(Reason::NotReady, unsupported));
@@ -385,11 +412,16 @@ pub(crate) fn check_computer(config: &Config, install_tools: bool) -> Result<(),
     let system = System {
         cancel: Cancel::default(),
     };
-    check_ready(&system, &job, install_tools)
+    check_ready(&system, &job, &secrets, install_tools)
 }
 
-fn check_ready(runner: &dyn Runner, job: &Job, install_tools: bool) -> Result<(), Stop> {
-    match preflight::check(runner, &job.plan, &job.resolved, install_tools) {
+fn check_ready(
+    runner: &dyn Runner,
+    job: &Job,
+    secrets: &Secrets,
+    install_tools: bool,
+) -> Result<(), Stop> {
+    match preflight::check(runner, &job.plan, &job.resolved, secrets, install_tools) {
         Ok(problems) if problems.is_empty() => Ok(()),
         Ok(problems) => Err(Stop::new(Reason::NotReady, problems)),
         Err(Failure::Cancelled) => Err(Stop::new(
@@ -501,7 +533,11 @@ fn recover(request: &Request) -> Result<Option<Journal>, Stop> {
     let Some(config) = request.config else {
         return Ok(None);
     };
-    let job = job_to_recover(config, linux::detect().ok(), Zoned::now().date())?;
+    let hardware = linux::detect().ok();
+    if config.disk.as_ref().is_some_and(Disk::edits_partitions) {
+        return recover_between_others(request, config, hardware.as_ref());
+    }
+    let job = job_to_recover(config, hardware, Zoned::now().date())?;
     if job.resolved.is_image() {
         return Ok(None);
     }
@@ -511,17 +547,48 @@ fn recover(request: &Request) -> Result<Option<Journal>, Stop> {
     let mut installer = Installer::new(&system, &job.resolved, &job.plan, request.secrets);
     let found = read_installed(&mut installer, &installed_folder());
     if matches!(found, Ok(Some(_))) {
-        // The log continues in memory, so it needs what was logged before the restart.
-        let copied = records::read_file(&installed_folder().join(log::FILE_NAME))
-            .and_then(|text| fs::write(Path::new(FOLDER).join(log::FILE_NAME), text));
-        if let Err(error) = copied {
-            tracing::warn!(%error, "Couldn't copy the earlier log");
-        }
+        copy_log(&installed_folder());
     }
     let released = installer.release();
     let journal = found.map_err(|failure| locked(failure, &job.plan, request))?;
     released.map_err(|failure| Stop::not_ready(failure.into_diagnostic()))?;
     Ok(journal)
+}
+
+/// Copies the log in `folder` to this computer. It continues in memory, so it needs what was logged
+/// before the restart.
+fn copy_log(folder: &Path) {
+    let copied = records::read_file(&folder.join(log::FILE_NAME))
+        .and_then(|text| fs::write(Path::new(FOLDER).join(log::FILE_NAME), text));
+    if let Err(error) = copied {
+        tracing::warn!(%error, "Couldn't copy the earlier log");
+    }
+}
+
+/// Reads the journal on a disk where other partitions stayed. The same plan can't be made to find it,
+/// because the partitions have changed since.
+fn recover_between_others(
+    request: &Request,
+    config: &Config,
+    hardware: Option<&Hardware>,
+) -> Result<Option<Journal>, Stop> {
+    let system = this_computer();
+    let folder = Path::new(rescue::LOOK);
+    rescue::interrupted::find(
+        &system,
+        folder,
+        config,
+        hardware,
+        request.secrets,
+        &copy_log,
+    )
+    .map_err(|failure| {
+        let problem = failure.into_diagnostic();
+        if problem.code == MISSING_SECRET {
+            return Stop::new(Reason::NeedsConfirmation, vec![problem]);
+        }
+        Stop::not_ready(problem.fix("Check the passphrase, then try again with \"--resume\"."))
+    })
 }
 
 /// Mounts the new system and reads its journal in `folder`. Returns `None` when the install didn't
@@ -561,7 +628,7 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
         cancel: cancel.clone(),
     };
     // Before the old log is replaced, because it's still needed when this install doesn't start.
-    check_ready(&system, &job, request.install_tools)?;
+    check_ready(&system, &job, request.secrets, request.install_tools)?;
     if !request.resume {
         records::remove_old(folder);
     }
@@ -598,7 +665,9 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
         .add_folder(folder)
         .map_err(|error| stop(journal::not_saved(&error)))?;
     let _awake = session::Awake::start("Installing a system");
-    let tracked = Tracked::new_system(&system, journal.files.clone());
+    let disk = resolved.config.disk.as_ref();
+    let kept = disk.map_or(&[][..], Disk::kept);
+    let tracked = Tracked::new_system(&system, journal.files.clone(), kept);
     let session = Session {
         work: Installer::new(&tracked, &resolved, &plan, request.secrets),
         tracked: &tracked,

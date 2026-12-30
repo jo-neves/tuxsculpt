@@ -1,8 +1,9 @@
 //! Repairs installed systems that don't start, from another system such as the live ISO.
 
 mod check;
-mod devices;
 mod fstab;
+pub(super) mod interrupted;
+pub(super) mod kept;
 pub(super) mod mount;
 pub(crate) mod repair;
 
@@ -19,7 +20,6 @@ use serde_json::json;
 
 use self::{
     check::Facts,
-    devices::Device,
     fstab::Entry,
     mount::{Access, Mounts},
     repair::{OPEN_SOURCE_GRAPHICS, Repair},
@@ -28,6 +28,7 @@ use super::{
     CONFIRM, FOLDER, Failure, MISSING_SECRET, Reason, Stop, TARGET,
     cancel::Cancel,
     command::{Cmd, Runner, System, hide_secrets},
+    devices::{self, Device},
     needs_root, no_signals, preflight, prepare, records,
     state::State,
     target::{EFI_VARIABLES, Installer, chroot::Chroot, fedora, graphics::NVIDIA_FILES},
@@ -43,7 +44,7 @@ use crate::{
 };
 
 /// Where a system is mounted while it's only looked at.
-const LOOK: &str = "/run/tuxsculpt/rescue";
+pub(super) const LOOK: &str = "/run/tuxsculpt/rescue";
 /// The code of a BIOS bootloader at the start of the disk. The partition table comes after it.
 const BOOT_CODE_BYTES: usize = 440;
 /// Where the root folder is on btrfs: the filesystem itself, and the usual names of its subvolume.
@@ -117,6 +118,7 @@ struct Installation {
     volume: Option<String>,
     distro: Option<DistroName>,
     fstab: Vec<Entry>,
+    crypttab: String,
     found: FoundSystem,
 }
 
@@ -494,11 +496,10 @@ impl Look<'_> {
             problems,
             fixes,
         };
+        let crypttab = read("etc/crypttab").unwrap_or_default();
         Ok(Some(Installation {
-            volume: device.is_locked().then(|| {
-                let crypttab = read("etc/crypttab").unwrap_or_default();
-                volume_name(&crypttab, device)
-            }),
+            volume: device.is_locked().then(|| volume_name(&crypttab, device)),
+            crypttab,
             device: device.clone(),
             subvolume,
             distro,
@@ -622,7 +623,7 @@ fn do_fixes(
         runner,
         root,
         distro,
-        disk: &installation.device.disk,
+        disks: installation.device.disks(),
         fstab: &installation.fstab,
         has_t2: linux::detect().is_ok_and(|hardware| hardware.apple_t2),
     };
@@ -647,10 +648,14 @@ fn do_fixes(
                 }
             }
             Fix::Initramfs => repair.initramfs()?,
-            Fix::Bootloader => match state().ok().flatten().as_ref().and_then(known) {
-                Some((plan, resolved)) => {
+            Fix::Bootloader => match state()
+                .ok()
+                .flatten()
+                .and_then(|state| Some((known(&state)?, state.layout)))
+            {
+                Some(((plan, resolved), layout)) => {
                     let mut installer = Installer::new(runner, &resolved, &plan, secrets);
-                    repair.known_bootloader(&mut installer)?;
+                    repair.known_bootloader(&mut installer, &layout)?;
                 }
                 None => repair.bootloader()?,
             },
@@ -667,11 +672,19 @@ fn label(chroot: Chroot, fstab: &[Entry]) -> Result<(), Failure> {
     if !has_labels {
         return Ok(());
     }
-    let fat = fstab
+    // What isn't connected may have no folder.
+    let is_there = |entry: &&Entry| {
+        let folder = entry.path.strip_prefix('/');
+        folder.is_some_and(|folder| Path::new(TARGET).join(folder).exists())
+    };
+    let (labeled, unlabeled): (Vec<_>, Vec<_>) = fstab
         .iter()
-        .filter(|entry| entry.filesystem == "vfat" && entry.path != "/boot/efi");
-    let fat = fat.map(|entry| entry.path.as_str()).next();
-    fedora::label_files(chroot, fat)
+        .filter(is_there)
+        .partition(|entry| matches!(entry.filesystem.as_str(), "ext4" | "xfs" | "btrfs" | "f2fs"));
+    let paths = |entries: Vec<&Entry>| -> Vec<String> {
+        entries.iter().map(|entry| entry.path.clone()).collect()
+    };
+    fedora::label_files(chroot, &paths(labeled), &paths(unlabeled))
 }
 
 /// Returns the config of a system with a compiled kernel, with only the fallback kernel that's
@@ -956,7 +969,7 @@ mod tests {
             runner: &runner,
             root,
             distro,
-            disk: "/dev/sda",
+            disks: vec!["/dev/sda"],
             fstab: &fstab,
             has_t2,
         });
@@ -1237,12 +1250,13 @@ mod tests {
                 runner: &runner,
                 root: root.path(),
                 distro: DistroName::Arch,
-                disk: "/dev/sda",
+                disks: vec!["/dev/sda"],
                 fstab: &[],
                 has_t2: false,
             };
             let mut installer = Installer::new(&runner, &resolved, &plan, &secrets);
-            let result = repair.known_bootloader(&mut installer);
+            let result =
+                repair.known_bootloader(&mut installer, &crate::exec::journal::Layout::default());
             assert_eq!(result.is_err(), fails, "{result:?}");
             runner.find("mkinitcpio --allpresets");
             let last = runner.lines().pop().unwrap();

@@ -18,6 +18,7 @@ use crate::{
         storage::{
             Disk, DiskScheme, Filesystem, ImageFormat, PartitionTable, SwapKind, UnlockMethod,
         },
+        text::AbsolutePath,
     },
     resolve::Resolved,
     text::count,
@@ -181,7 +182,9 @@ impl Builder<'_> {
             );
             self.mark_destructive();
         }
-        let erase_disk = matches!(disk.scheme, Some(DiskScheme::Auto) | None) && !is_image;
+        let erase_disk = matches!(disk.scheme, Some(DiskScheme::Auto) | None)
+            && !disk.edits_partitions()
+            && !is_image;
         let place = if is_image {
             "the disk image".to_owned()
         } else {
@@ -193,7 +196,7 @@ impl Builder<'_> {
             .count();
         let description = if erase_disk && erases_data {
             format!("Erase {place} and create {}", count(changes, "partition"))
-        } else if disk.scheme == Some(DiskScheme::Manual) {
+        } else if disk.edits_partitions() {
             format!("Change {} on {place}", count(changes, "partition"))
         } else {
             format!("Create {} on {place}", count(changes, "partition"))
@@ -213,7 +216,7 @@ impl Builder<'_> {
             self.mark_destructive();
         }
         self.volumes(disk, &partitions, disks);
-        self.filesystems(&partitions, erases_data);
+        self.filesystems(disk, &partitions, erases_data);
     }
 
     /// Adds RAID over `disks`, encryption and LVM.
@@ -251,7 +254,12 @@ impl Builder<'_> {
                 unlock,
                 settings: self.settings("encryption"),
             };
-            let description = format!("Encrypt {}", count(protected.len(), "partition"));
+            let unlocked = partitions.iter().filter(|partition| partition.is_locked());
+            let description = if protected.is_empty() {
+                format!("Unlock {}", count(unlocked.count(), "encrypted partition"))
+            } else {
+                format!("Encrypt {}", count(protected.len(), "partition"))
+            };
             self.add(Phase::Encrypt, "disk.encrypt", &description, action);
         } else if self.forgets_swap() {
             // Its key is made up on each start, so nothing unlocks it.
@@ -282,24 +290,34 @@ impl Builder<'_> {
         amnesic.is_some_and(|amnesic| amnesic.swap == Some(AmnesicSwap::RandomKey))
     }
 
-    fn filesystems(&mut self, partitions: &[PlannedPartition], erases_data: bool) {
+    fn filesystems(&mut self, disk: &Disk, partitions: &[PlannedPartition], erases_data: bool) {
         let formatted: Vec<_> = partitions
             .iter()
             .filter(|partition| {
                 matches!(
                     partition.change,
-                    PartitionChange::Create | PartitionChange::Format
+                    PartitionChange::Create | PartitionChange::Format | PartitionChange::Clear
                 ) && (partition.filesystem.is_some() || partition.name == "swap")
             })
             .cloned()
             .collect();
         let formats_existing = formatted
             .iter()
-            .any(|partition| partition.change == PartitionChange::Format);
-        let description = format!("Format {}", count(formatted.len(), "partition"));
+            .any(|partition| partition.change != PartitionChange::Create);
+        let mut description = format!("Format {}", count(formatted.len(), "partition"));
+        let keeps = formatted
+            .iter()
+            .any(|partition| !partition.keeps.is_empty());
+        if keeps {
+            let folders: Vec<_> = disk.kept().iter().map(AbsolutePath::as_str).collect();
+            description = format!("Erase the old system except {}", folders.join(" and "));
+        }
+        let subvolumes = layout::subvolumes(self.resolved, disk);
         let action = Action::Format {
             partitions: formatted,
-            subvolumes: self.settings("disk.subvolumes"),
+            // They only hold text, which always converts.
+            subvolumes: serde_json::to_value((!subvolumes.is_empty()).then_some(subvolumes))
+                .expect("subvolumes convert to JSON"),
         };
         self.add(Phase::Format, "disk.format", &description, action);
         if formats_existing && erases_data {

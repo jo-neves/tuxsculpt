@@ -40,6 +40,20 @@ pub struct Disk {
     pub partitions: Option<Vec<Partition>>,
 }
 
+impl Disk {
+    /// Returns the folders to keep when reinstalling.
+    #[must_use]
+    pub fn kept(&self) -> &[AbsolutePath] {
+        self.keep.as_deref().unwrap_or_default()
+    }
+
+    /// Returns whether partitions are changed 1 by 1, instead of replacing the partition table.
+    #[must_use]
+    pub fn edits_partitions(&self) -> bool {
+        self.scheme == Some(DiskScheme::Manual) || !self.kept().is_empty()
+    }
+}
+
 /// A disk image to build.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -90,7 +104,9 @@ pub enum PartitionTable {
 }
 
 /// A filesystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Filesystem {
     /// ext4.
@@ -108,6 +124,21 @@ pub enum Filesystem {
 }
 
 impl Filesystem {
+    /// Returns the filesystem with this kernel driver.
+    #[must_use]
+    pub fn from_driver(name: &str) -> Option<Self> {
+        [
+            Self::Ext4,
+            Self::Btrfs,
+            Self::Xfs,
+            Self::F2fs,
+            Self::Zfs,
+            Self::Vfat,
+        ]
+        .into_iter()
+        .find(|filesystem| filesystem.driver() == name)
+    }
+
     /// Returns the name of its kernel driver, which mounts use too.
     #[must_use]
     pub const fn driver(self) -> &'static str {

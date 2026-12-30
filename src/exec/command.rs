@@ -158,6 +158,11 @@ pub(super) trait Runner {
 
     /// Returns the files of the system that the commands wrote, if they were tracked.
     fn files(&self) -> Files;
+
+    /// Returns whether a file is from the system before this one, and has to stay as it is.
+    fn is_kept(&self, _path: &str) -> bool {
+        false
+    }
 }
 
 /// Runs a command that uses the network, again when it fails. Waits longer after each attempt, for
@@ -211,13 +216,7 @@ impl Runner for System {
         if finished.status.success() {
             return Ok(finished.stdout);
         }
-        // Most programs explain the failure last, but not all of them use standard error.
-        let output = [finished.stderr, finished.stdout].join("\n");
-        let reason = output
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
+        let reason = reason(&finished.stderr, &finished.stdout)
             .map_or_else(|| finished.status.to_string(), secret::hide);
         Err(Failure::problem(
             "command_failed",
@@ -238,6 +237,19 @@ impl Runner for System {
         Files::new()
     }
 }
+
+/// Returns the line that says why a program failed.
+fn reason<'o>(errors: &'o str, output: &'o str) -> Option<&'o str> {
+    // Most programs explain the failure last, but not all of them use standard error.
+    let lines = errors.lines().chain(output.lines()).map(str::trim);
+    let last = lines.rev().find(|line| !line.is_empty())?;
+    let mut errors = errors.lines().rev().map(str::trim);
+    let above = errors.find(|line| last == PACMAN_SUMMARY && line.starts_with("error: "));
+    Some(above.unwrap_or(last))
+}
+
+/// What `pacman` always prints last when it fails. The reason is above it.
+const PACMAN_SUMMARY: &str = "Errors occurred, no packages were upgraded.";
 
 struct Finished {
     status: ExitStatus,
@@ -440,6 +452,19 @@ mod tests {
         let message = message(system().run(&command));
         assert!(message.starts_with("ls failed: "), "{message}");
         assert!(message.contains("No such file"), "{message}");
+    }
+
+    #[test]
+    fn a_failure_of_pacman_has_more_than_its_summary() {
+        let errors = "error: Partition / too full\nerror: failed to commit transaction (not enough free disk space)\n";
+        let output = ":: Retrieving packages...\nErrors occurred, no packages were upgraded.\n";
+        assert_eq!(
+            reason(errors, output),
+            Some("error: failed to commit transaction (not enough free disk space)")
+        );
+        assert_eq!(reason("", output), Some(PACMAN_SUMMARY));
+        assert_eq!(reason("one\ntwo\n\n", ""), Some("two"));
+        assert_eq!(reason("", ""), None);
     }
 
     #[test]

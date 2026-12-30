@@ -133,11 +133,18 @@ pub(super) fn run_with(args: WizardArgs, json: bool, given: Secrets) -> Reply {
         },
         None => json!({}),
     };
-    let (found, note) = match hardware(args.hardware.as_deref()) {
+    let (mut found, note) = match hardware(args.hardware.as_deref()) {
         Ok(found) => found,
         Err(problem) => return Reply::failure(json, &[problem], INVALID),
     };
     let is_this_computer = args.hardware.is_none();
+    // The questions don't set folders to keep, so it's enough to look for them once.
+    let config = serde_json::from_value(document.clone());
+    if let (Ok(config), Some(found), true) = (config, &mut found, is_this_computer)
+        && let Err(unplanned) = super::find_kept(&config, found)
+    {
+        return Reply::failure(json, &unplanned.problems, unplanned.code);
+    }
     let mut draft = Draft::new(document, found, Zoned::now().date());
     let opened = args.from.map(PathBuf::from).filter(|path| path.is_file());
     let save_to = opened

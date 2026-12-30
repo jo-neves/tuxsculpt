@@ -9,7 +9,7 @@ use crate::{
         desktop::DesktopEnvironment,
         hardware::{HybridGraphics, NetworkManager},
         security::{AccessControl, Firewall},
-        storage::{DiskScheme, Filesystem, SwapKind, UnlockMethod},
+        storage::{Filesystem, SwapKind, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, SecureBoot, SnapshotTool},
     },
     diagnostic::Diagnostic,
@@ -29,7 +29,7 @@ const RELEASES: [&str; 8] = [
     "gaming.proton_ge",
 ];
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 85] = [
+const SUPPORTED: [&str; 88] = [
     "apple.broadcom_wifi",
     "apple.experimental",
     "apple.facetime_camera",
@@ -55,6 +55,9 @@ const SUPPORTED: [&str; 85] = [
     "disk.filesystem",
     "disk.subvolumes",
     "disk.swap",
+    "disk.keep",
+    "disk.partitions",
+    "disk.raid",
     "dual_boot",
     "encryption.luks",
     "encryption.unlock",
@@ -289,7 +292,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .graphics
         .as_ref()
         .and_then(|graphics| graphics.hybrid);
-    let scheme = config.disk.as_ref().and_then(|disk| disk.scheme);
     let console_keymap = config
         .locale
         .as_ref()
@@ -308,9 +310,9 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "Alpine can't check this type of password hash, so nobody could sign in with it. Create one with \"openssl passwd -6\".",
         ),
         (
-            scheme != Some(DiskScheme::Manual),
-            "disk.scheme",
-            "Only the \"auto\" and \"dual-boot\" layouts can be installed so far.",
+            !uses_volumes(resolved),
+            "disk.partitions",
+            "Only partitions can be kept, formatted or deleted so far, not volumes of LVM, RAID or an unlocked disk.",
         ),
         (
             resolved.filesystem != Filesystem::Zfs,
@@ -368,6 +370,25 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
+}
+
+/// Returns whether the config's own layout has an existing volume, which isn't a partition by itself.
+fn uses_volumes(resolved: &Resolved) -> bool {
+    let disk = resolved.config.disk.as_ref();
+    let partitions = disk.and_then(|disk| disk.partitions.as_ref());
+    let mut devices = partitions
+        .into_iter()
+        .flatten()
+        .filter_map(|partition| partition.device.as_ref());
+    let disks = resolved.hardware.as_ref().map(|hardware| &hardware.disks);
+    let is_volume = |device: &str| {
+        let mut known = disks
+            .into_iter()
+            .flatten()
+            .flat_map(|disk| &disk.partitions);
+        known.any(|known| known.is_at(device) && !known.inside.is_empty())
+    };
+    devices.any(|device| is_volume(device.as_str()))
 }
 
 /// Returns whether the apps that always use Tor have menu entries or commands to change.
@@ -729,6 +750,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::BuildKernel { .. }
         | Action::InstallTool { .. }
         | Action::InstallWithMise { .. }
+        | Action::Raid { .. }
         | Action::TakeSnapshot
         | Action::BackUpBoot
         | Action::RestoreSnapshot { .. }
@@ -736,7 +758,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::RemoveOldSettings
         | Action::WriteState
         | Action::Unmount => true,
-        Action::Raid { .. } | Action::CreateVolumes { .. } => false,
+        Action::CreateVolumes { .. } => false,
         Action::InstallRelease { url, .. } => is_known_release(url),
     }
 }

@@ -46,6 +46,7 @@ xfsprogs
 f2fs-tools
 ntfs-3g
 cryptsetup-bin
+mdadm
 dmsetup
 efibootmgr
 pciutils

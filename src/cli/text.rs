@@ -438,6 +438,46 @@ pub(super) fn plan(plan: &Plan) -> String {
     text
 }
 
+/// Asks whether a disk may lose its data. `None` when it doesn't.
+pub(super) fn erase_question(disk: &AffectedDisk) -> Option<String> {
+    let erased = disk.partitions.iter();
+    let erased: Vec<_> = erased
+        .filter(|partition| partition.fate == PartitionFate::Erase)
+        .collect();
+    let name = disk.model.as_ref().unwrap_or(&disk.path);
+    let title = format!("Erase {name}, {}?", size(disk.size_bytes));
+    if erased.is_empty() {
+        let filesystem = disk.filesystem.as_ref()?;
+        return Some(format!(
+            "{title} This deletes the {filesystem} filesystem on it. This can't be undone."
+        ));
+    }
+    let labels = erased
+        .iter()
+        .filter_map(|partition| partition.label.as_ref());
+    let labels: Vec<_> = labels.map(|label| format!("\"{label}\"")).collect();
+    let including = if labels.is_empty() {
+        String::new()
+    } else {
+        format!(", including {}", labels.join(" and "))
+    };
+    let keeps: Vec<_> = erased
+        .iter()
+        .flat_map(|partition| &partition.keeps)
+        .cloned()
+        .collect();
+    let except = if keeps.is_empty() {
+        String::new()
+    } else {
+        let verb = if keeps.len() == 1 { "stays" } else { "stay" };
+        format!(" {} {verb}.", keeps.join(" and "))
+    };
+    Some(format!(
+        "{title} This deletes {}{including}.{except} This can't be undone.",
+        count(erased.len(), "partition")
+    ))
+}
+
 /// Writes a disk the plan changes, and what happens to each partition.
 pub(super) fn affected_disk(text: &mut String, disk: &AffectedDisk) {
     let details = [
@@ -471,9 +511,15 @@ pub(super) fn affected_disk(text: &mut String, disk: &AffectedDisk) {
             used,
         ];
         let details: Vec<_> = details.into_iter().flatten().collect();
+        let folders = partition.keeps.join(" and ");
+        let except = match partition.fate {
+            _ if folders.is_empty() => String::new(),
+            PartitionFate::Erase => format!(", except {folders}"),
+            PartitionFate::Keep | PartitionFate::Shrink => format!(", with {folders}"),
+        };
         let _ = writeln!(
             text,
-            "    {fate} {} ({})",
+            "    {fate} {} ({}){except}",
             partition.path,
             details.join(", ")
         );
@@ -730,8 +776,43 @@ mod tests {
     use crate::{
         config::system::Firmware,
         detect::{Cpu, Gpu, GpuVendor},
-        plan::NeedKind,
+        plan::{AffectedPartition, NeedKind},
     };
+
+    #[test]
+    fn the_question_before_erasing_names_what_is_lost() {
+        let disk = |partitions: &[(PartitionFate, Option<&str>, &[&str])]| AffectedDisk {
+            path: "/dev/sda".to_owned(),
+            model: Some("Samsung 990 Pro".to_owned()),
+            serial: None,
+            size_bytes: 1_000_000_000_000,
+            filesystem: None,
+            partitions: partitions
+                .iter()
+                .map(|(fate, label, keeps)| AffectedPartition {
+                    path: "/dev/sda1".to_owned(),
+                    size_bytes: 1,
+                    used_bytes: None,
+                    filesystem: None,
+                    label: label.map(str::to_owned),
+                    fate: *fate,
+                    keeps: keeps.iter().map(|folder| (*folder).to_owned()).collect(),
+                })
+                .collect(),
+        };
+        let (erase, keep) = (PartitionFate::Erase, PartitionFate::Keep);
+        assert_eq!(
+            erase_question(&disk(&[(erase, None, &[]), (erase, Some("Windows"), &[]), (keep, None, &[])])),
+            Some("Erase Samsung 990 Pro, 1 TB? This deletes 2 partitions, including \"Windows\". This can't be undone.".to_owned())
+        );
+        assert_eq!(
+            erase_question(&disk(&[(erase, None, &["/home"])])),
+            Some("Erase Samsung 990 Pro, 1 TB? This deletes 1 partition. /home stays. This can't be undone.".to_owned())
+        );
+        let several = erase_question(&disk(&[(erase, None, &["/home", "/srv"])])).unwrap();
+        assert!(several.contains(" /home and /srv stay."), "{several}");
+        assert_eq!(erase_question(&disk(&[(keep, None, &[])])), None);
+    }
 
     #[test]
     fn problems_name_the_file_and_the_field() {
@@ -900,6 +981,7 @@ mod tests {
             apple_t2: false,
             broadcom_wifi: false,
             facetime_camera: false,
+            folders: None,
             host: None,
             gpus: vec![Gpu {
                 vendor: GpuVendor::Amd,

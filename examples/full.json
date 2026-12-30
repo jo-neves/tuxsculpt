@@ -18,7 +18,7 @@
     "lvm": false,
     "raid": {
       "level": "raid1",
-      "backend": "native",
+      "backend": "mdadm",
       "disks": [
         "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000",
         "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000001"

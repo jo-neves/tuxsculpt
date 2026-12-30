@@ -101,6 +101,7 @@ fn from_windows(found: Found) -> Hardware {
         apple_t2: pci::has_apple_t2(&pci),
         broadcom_wifi: pci::has_closed_wifi(&pci),
         facetime_camera: pci::has_facetime_camera(&pci),
+        folders: None,
         gpus: pci::gpus(&pci),
         host: Some(Host::Windows),
         disks: found.disks.into_iter().map(FoundDisk::into_disk).collect(),

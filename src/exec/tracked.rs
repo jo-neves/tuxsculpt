@@ -15,7 +15,7 @@ use super::{
     Failure, TARGET,
     command::{Cmd, Files, Runner, Written},
 };
-use crate::text::hex;
+use crate::{config::text::AbsolutePath, text::hex};
 
 /// Runs commands for the system that's being installed, or for the one that's running.
 pub(super) struct Tracked<'a> {
@@ -26,17 +26,25 @@ pub(super) struct Tracked<'a> {
     backup: Option<PathBuf>,
     step: RefCell<String>,
     files: RefCell<Files>,
+    /// The folders that are kept from the system before this one.
+    kept: &'a [AbsolutePath],
 }
 
 impl<'a> Tracked<'a> {
-    /// Tracks the system that's mounted at [`TARGET`]. `files` were already written.
-    pub(super) fn new_system(runner: &'a dyn Runner, files: Files) -> Self {
+    /// Tracks the system that's mounted at [`TARGET`]. `files` were already written, and `kept` are
+    /// the folders from the system before it.
+    pub(super) fn new_system(
+        runner: &'a dyn Runner,
+        files: Files,
+        kept: &'a [AbsolutePath],
+    ) -> Self {
         Self {
             runner,
             root: PathBuf::from(TARGET),
             backup: None,
             step: RefCell::default(),
             files: RefCell::new(files),
+            kept,
         }
     }
 
@@ -54,6 +62,7 @@ impl<'a> Tracked<'a> {
             backup: Some(backup),
             step: RefCell::default(),
             files: RefCell::new(files),
+            kept: &[],
         }
     }
 
@@ -134,6 +143,24 @@ impl Runner for Tracked<'_> {
     fn files(&self) -> Files {
         self.files.borrow().clone()
     }
+
+    fn is_kept(&self, path: &str) -> bool {
+        let is_inside = |folder: &AbsolutePath| Path::new(path).starts_with(folder.as_str());
+        if !self.kept.iter().any(is_inside) || self.files.borrow().contains_key(path) {
+            return false;
+        }
+        let file = self.path(path);
+        if !exists(&file) {
+            return false;
+        }
+        // A new user's folder starts with copies of the distro's own files, which are nobody's work.
+        let inside = path
+            .strip_prefix("/home/")
+            .and_then(|path| path.split_once('/'));
+        let original =
+            inside.and_then(|(_, path)| digest(&self.path(&format!("/etc/skel/{path}"))));
+        original.is_none() || original != digest(&file)
+    }
 }
 
 /// Returns the digest of a file. `None` when it isn't a file that can be read.
@@ -205,9 +232,34 @@ mod tests {
     #[test]
     fn a_new_system_is_changed_inside_a_chroot() {
         let runner = Recorder::default();
-        let tracked = Tracked::new_system(&runner, Files::new());
+        let tracked = Tracked::new_system(&runner, Files::new(), &[]);
         Chroot { runner: &tracked }.run("true", []).unwrap();
         assert_eq!(runner.lines(), [format!("arch-chroot {TARGET} true")]);
+    }
+
+    #[test]
+    fn only_what_the_user_had_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("etc/skel/.bashrc", "distro"),
+            ("home/ana/.bashrc", "distro"),
+            ("home/ana/.zshrc", "mine"),
+            ("home/ana/.vimrc", "written"),
+            ("srv/notes", "mine"),
+        ] {
+            let path = folder.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let runner = Recorder::default();
+        let kept = [AbsolutePath::try_from("/home".to_owned()).unwrap()];
+        let written = Files::from([("/home/ana/.vimrc".to_owned(), Written::default())]);
+        let mut tracked = Tracked::new_system(&runner, written, &kept);
+        folder.path().clone_into(&mut tracked.root);
+        let files = [".bashrc", ".zshrc", ".vimrc", ".profile"];
+        let is_kept = files.map(|file| tracked.is_kept(&format!("/home/ana/{file}")));
+        assert_eq!(is_kept, [false, true, false, false]);
+        assert!(!tracked.is_kept("/srv/notes"));
     }
 
     #[test]

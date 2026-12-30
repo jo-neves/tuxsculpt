@@ -260,6 +260,7 @@ impl Draft {
 
     /// Sets a field, or unsets it with `None`.
     pub(crate) fn set(&mut self, path: &str, value: Option<Value>) {
+        let disk = self.value("disk.target").cloned();
         self.copy_inherited_list(path);
         match value {
             Some(value) => insert(&mut self.document, path, value),
@@ -267,6 +268,13 @@ impl Draft {
         }
         self.changed = true;
         self.refresh();
+        if disk.as_ref() != self.value("disk.target")
+            && let Some(hardware) = &mut self.hardware
+            && hardware.folders.take().is_some()
+        {
+            // They were found on the other disk.
+            self.refresh();
+        }
     }
 
     /// Saves the config. Secrets are only named, so the file holds none.
@@ -508,6 +516,23 @@ mod tests {
         draft.set("users.accounts.0.name", Some(json!("root")));
         assert!(draft.has_error_in(["users.accounts.0.name"].into_iter()));
         assert!(!draft.has_error_in(["users.accounts.0.admin"].into_iter()));
+    }
+
+    #[test]
+    fn folders_that_were_found_on_another_disk_are_forgotten() {
+        let hardware = json!({
+            "cpu": { "architecture": "x86_64", "threads": 4 },
+            "firmware": "uefi", "tpm2": false, "apple_t2": false, "gpus": [], "folders": [],
+            "disks": [{ "path": "/dev/sda", "ids": [], "size_bytes": 1, "removable": false, "partitions": [] }],
+        });
+        let hardware = serde_json::from_value(hardware).unwrap();
+        let target = json!({ "disk": { "target": "/dev/sda" } });
+        let mut draft = Draft::new(target, Some(hardware), Date::constant(2026, 12, 21));
+        let has_folders = |draft: &Draft| draft.hardware.as_ref().unwrap().folders.is_some();
+        draft.set("disk.filesystem", Some(json!("btrfs")));
+        assert!(has_folders(&draft));
+        draft.set("disk.target", Some(json!("/dev/disk/by-id/other")));
+        assert!(!has_folders(&draft));
     }
 
     #[test]

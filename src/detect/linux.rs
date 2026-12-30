@@ -90,6 +90,7 @@ pub fn read(root: &Path, lsblk: &str) -> Result<Hardware, String> {
         apple_t2: pci::has_apple_t2(&pci),
         broadcom_wifi: pci::has_closed_wifi(&pci),
         facetime_camera: pci::has_facetime_camera(&pci),
+        folders: None,
         gpus: pci::gpus(&pci),
         host: None,
         disks: lsblk

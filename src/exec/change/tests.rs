@@ -9,6 +9,7 @@ use crate::{
         Format,
         command::Cmd,
         command::Files,
+        journal::Layout,
         testing::{TODAY, apple_silicon, config, plan_for, resolved},
     },
     readiness::Secrets,
@@ -34,7 +35,13 @@ impl Computer {
             fs::create_dir_all(root.path().join(folder)).unwrap();
         }
         let (plan, resolved) = (plan_for(setup), resolved(setup));
-        let mut state = State::new(&plan, &resolved, Files::new(), Software::default());
+        let mut state = State::new(
+            &plan,
+            &resolved,
+            Layout::default(),
+            Files::new(),
+            Software::default(),
+        );
         let packages = state.applied.packages(&[plan::Manager::Native]);
         let packages: BTreeSet<_> = packages.into_iter().map(str::to_owned).collect();
         let services = state.applied.services().into_iter().map(str::to_owned);

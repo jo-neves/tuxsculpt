@@ -1,6 +1,6 @@
 //! Alpine.
 
-use super::{chroot::Chroot, init::Openrc, system};
+use super::{chroot::Chroot, init::Openrc, storage::DataVolume, system};
 use crate::{
     config::{
         hardware::Network,
@@ -79,13 +79,13 @@ const SERVICES: [(&str, &[&str]); 4] = [
 ];
 const BOOT: &str = "boot";
 
-/// Installs the smallest bootable system, and the files that the next steps need. `swap_id` is the
-/// partition of swap that gets a new random key on each start.
+/// Installs the smallest bootable system, and the files that the next steps need. `volumes` are
+/// the settings of what's unlocked after the root, from [`volumes`].
 pub(super) fn bootstrap(
     chroot: Chroot,
     resolved: &Resolved,
     fstab: &str,
-    swap_id: Option<&str>,
+    volumes: &str,
 ) -> Result<(), Failure> {
     let repos = repos(resolved);
     let folder = Cmd::new("mkdir", ["--parents", "--", KEYS_FOLDER]);
@@ -112,7 +112,8 @@ pub(super) fn bootstrap(
     let args = options
         .into_iter()
         .chain(BASE_PACKAGES)
-        .chain(swap_id.map(|_| "cryptsetup"))
+        .chain((!volumes.is_empty()).then_some("cryptsetup"))
+        .chain(resolved.has("disk.raid").then_some("mdadm"))
         .chain(keymap.map(|_| "kbd-bkeymaps"));
     run_with_retries(chroot.runner, &Cmd::new("apk", args))?;
 
@@ -124,8 +125,12 @@ pub(super) fn bootstrap(
     for (runlevel, services) in SERVICES {
         Openrc::enable_in(chroot, runlevel, services)?;
     }
-    if let Some(id) = swap_id {
-        encrypt_swap(chroot, id)?;
+    if resolved.has("disk.raid") {
+        // It starts the arrays that the initramfs leaves alone.
+        Openrc::enable_in(chroot, BOOT, &["mdadm-raid"])?;
+    }
+    if !volumes.is_empty() {
+        unlock(chroot, volumes)?;
     }
     if let Some(keymap) = keymap {
         set_keymap(chroot, keymap)?;
@@ -211,17 +216,33 @@ fn initramfs_features(resolved: &Resolved) -> String {
     } else {
         ""
     };
+    let combine = if resolved.has("disk.raid") {
+        " raid"
+    } else {
+        ""
+    };
     format!(
-        "features=\"ata base keymap kms mmc nvme scsi usb virtio {}{unlock}\"\n",
+        "features=\"ata base keymap kms mmc nvme scsi usb virtio {}{combine}{unlock}\"\n",
         resolved.filesystem.driver()
     )
 }
 
-fn encrypt_swap(chroot: Chroot, id: &str) -> Result<(), Failure> {
-    let settings = format!(
-        "# Written by tuxsculpt.\nswap=swap\nsource='PARTUUID={id}'\n\
-         options='-c aes-xts-plain64 -s 512 -d /dev/urandom'\n"
-    );
+/// Returns the settings that unlock swap, with a new random key on each start, and partitions with data.
+pub(super) fn volumes(swap: Option<&str>, data: &[DataVolume]) -> String {
+    let swap = swap.map(|source| {
+        format!(
+            "swap=swap\nsource='{source}'\noptions='-c aes-xts-plain64 -s 512 -d /dev/urandom'\n"
+        )
+    });
+    let data = data.iter().map(|DataVolume { name, source, key }| {
+        format!("target={name}\nsource='{source}'\nkey='{key}'\n")
+    });
+    let volumes: Vec<_> = swap.into_iter().chain(data).collect();
+    volumes.join("\n")
+}
+
+fn unlock(chroot: Chroot, volumes: &str) -> Result<(), Failure> {
+    let settings = format!("# Written by tuxsculpt.\n{volumes}");
     chroot.write("/etc/conf.d/dmcrypt", "0644", settings)?;
     Openrc::enable_in(chroot, BOOT, &["dmcrypt"])
 }
@@ -344,14 +365,20 @@ mod tests {
     use super::*;
     use crate::exec::testing::{Recorder, resolved};
 
-    /// Returns what installing the base system with `changes` runs. `swap_id` is the partition of
-    /// encrypted swap.
-    fn booted(changes: &Value, swap_id: Option<&str>) -> Recorder {
+    /// Returns what installing the base system with `changes` runs. `swap` is where encrypted
+    /// swap is.
+    fn booted(changes: &Value, swap: Option<&str>) -> Recorder {
         let runner = Recorder::default();
         let mut config = json!({ "distro": { "name": "alpine" } });
         json_patch::merge(&mut config, changes);
         let chroot = Chroot { runner: &runner };
-        bootstrap(chroot, &resolved(&config), "fstab line\n", swap_id).unwrap();
+        bootstrap(
+            chroot,
+            &resolved(&config),
+            "fstab line\n",
+            &volumes(swap, &[]),
+        )
+        .unwrap();
         runner
     }
 
@@ -491,7 +518,7 @@ mod tests {
         let config = resolved(&json!({
             "distro": { "name": "alpine" }, "locale": { "console_keymap": "nope" },
         }));
-        let result = bootstrap(Chroot { runner: &runner }, &config, "", None);
+        let result = bootstrap(Chroot { runner: &runner }, &config, "", "");
         let Err(Failure::Problem(problem)) = result else {
             panic!("{result:?}");
         };
@@ -501,12 +528,25 @@ mod tests {
 
     #[test]
     fn encrypted_swap_gets_a_new_key_on_each_start() {
-        let runner = booted(&json!({}), Some("aaaa-3"));
+        let runner = booted(&json!({}), Some("PARTUUID=aaaa-3"));
         let settings = runner.find("/etc/conf.d/dmcrypt");
         assert!(settings.has_input("swap=swap\nsource='PARTUUID=aaaa-3'\n"));
         assert!(settings.has_input("-d /dev/urandom"));
         runner.find("mkinitfs cryptsetup");
         assert!(services(&runner, "boot").contains(&"dmcrypt".to_owned()));
+    }
+
+    #[test]
+    fn encrypted_data_is_unlocked_with_its_key() {
+        let home = DataVolume {
+            name: "home".to_owned(),
+            source: "UUID=3333-4444".to_owned(),
+            key: "/etc/cryptsetup-keys.d/home.key".to_owned(),
+        };
+        assert_eq!(
+            volumes(None, &[home]),
+            "target=home\nsource='UUID=3333-4444'\nkey='/etc/cryptsetup-keys.d/home.key'\n"
+        );
     }
 
     #[test]

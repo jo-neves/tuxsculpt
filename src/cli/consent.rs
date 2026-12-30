@@ -66,6 +66,9 @@ pub(super) fn consent(
                 }
                 let word = if flag == DATA_RISK {
                     show_disks(plan);
+                    for question in plan.disks.iter().filter_map(text::erase_question) {
+                        println!("\n{question}");
+                    }
                     "erase"
                 } else {
                     "yes"

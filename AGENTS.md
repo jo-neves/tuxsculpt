@@ -2,7 +2,7 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It can be started from Windows and Intel Macs too. It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It can keep folders such as `/home` when it reinstalls (`disk.keep`), change partitions one by one (`disk.scheme` set to `manual`), and combine disks (`disk.raid`). It can be started from Windows and Intel Macs too. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
@@ -92,7 +92,7 @@ tuxsculpt plan -c my.json --json
 | Field | What to do with it |
 |---|---|
 | `plan_id` | Keep it. It changes if the config, the catalog, the disks or the steps do. |
-| `erases_data`, `disks` | Show the user which disks and partitions change. `fate` is `erase`, `keep` or `shrink`. |
+| `erases_data`, `disks` | Show the user which disks and partitions change. `fate` is `erase`, `keep` or `shrink`. `keeps` lists the folders on it that stay. When its `fate` is `erase`, everything else on it is lost. |
 | `steps` | What happens, in order. `destroys_data` marks the steps that change existing data. |
 | `runs_code` | The same list as in `validate`. |
 | `needs` | What to provide before installing. See below. |
@@ -129,6 +129,26 @@ tuxsculpt apply -c my.json --plan-id <id> --yes --json
 - Ctrl+C or SIGTERM stops after the current step. A second one stops the step too, unless that would leave it half done, like while packages are being installed.
 
 For a disk image, set `disk.target` to `image`. The result has its path in `image`.
+
+**Keeping folders** (`disk.keep`, such as `["/home"]`) only works on the computer to reinstall, as root, from a Linux live system. `validate` and `plan` need root too, because they look for the folders on the disk. For an encrypted disk, set the secret in `encryption.passphrase` before `plan`. **Ask the user to back up first,** and show them the disks in the plan: every other partition on the disk is deleted.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `kept_folders_unknown` | 2 | Nothing looked for the folders. Run it as root on that computer, without `--hardware`. |
+| `folder_not_kept` | 2 | The folder isn't there, or can't stay. `message` says why. |
+| `keep_needs_auto_layout` | 2 | `disk.keep` doesn't work with `manual`, `dual-boot`, RAID or images. |
+| `needs_encryption`, `other_filesystem` | 2 | The new system has to use what the kept folder has. |
+| `kept_not_encrypted` | 2 or 0 | The kept folder isn't encrypted, and the new system is. As a warning, only the folder stays unencrypted. |
+| `dotfiles_replace_files` | 0 | A warning. The dotfiles replace files in the kept `/home`. **Tell the user.** |
+| `missing_secret` | 5 | The disk is encrypted, and its passphrase is missing. |
+| `extended_partition_changes` | 3 | On an MBR disk, a partition to keep is inside an extended partition that would change. Also with `manual`. |
+
+**RAID** (`disk.raid`):
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `raid_needs_grub`, `native_raid_not_encrypted`, `swap_file_on_native_raid` | 2 | These options don't work together. |
+| `raid0_has_no_copy`, `native_raid_needs_every_disk` | 0 | Warnings about losing files, or not starting, when a disk fails. **Tell the user.** |
 
 **Git:** with `apps.git`, the result has `git`, also after a change:
 

@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fmt, fs, path::Path};
 
 #[cfg(target_os = "linux")]
-use crate::config::text::SecretRef;
+use crate::config::{Config, text::SecretRef};
 use crate::{diagnostic::Diagnostic, record::secret};
 
 /// Secrets by name. They never appear when this is printed.
@@ -69,6 +69,12 @@ impl Secrets {
         self.by_name(name).is_some()
     }
 
+    /// Returns the passphrase of the encrypted disk in `config`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disk_passphrase(&self, config: &Config) -> Option<&str> {
+        self.get(config.encryption.as_ref()?.passphrase.as_ref()?)
+    }
+
     /// Returns a secret's value. An empty one counts as missing.
     #[cfg(target_os = "linux")]
     pub(crate) fn get(&self, secret: &SecretRef) -> Option<&str> {
@@ -97,6 +103,24 @@ mod tests {
         assert_eq!(secrets.by_name("empty"), None);
         assert_eq!(secret::hide("it's value-of-disk"), "it's <secret>");
         assert!(!format!("{secrets:?}").contains("value-of-disk"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_disk_has_the_passphrase_that_the_config_names() {
+        let mut secrets = Secrets::default();
+        secrets.add("disk", "correct horse".to_owned());
+        let passphrase = |config| {
+            let config = serde_json::from_value(config).unwrap();
+            secrets.disk_passphrase(&config).map(str::to_owned)
+        };
+        let encryption = |name| serde_json::json!({ "encryption": { "luks": true, "passphrase": { "secret": name } } });
+        assert_eq!(
+            passphrase(encryption("disk")).as_deref(),
+            Some("correct horse")
+        );
+        assert_eq!(passphrase(encryption("other")), None);
+        assert_eq!(passphrase(serde_json::json!({})), None);
     }
 
     #[test]

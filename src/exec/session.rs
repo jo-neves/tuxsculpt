@@ -279,7 +279,7 @@ mod tests {
             .unwrap()
             .unwrap_or_else(|| Journal::new(&plan.plan_id, today, &resolved.config, None));
         journal.add_folder(folder).unwrap();
-        let tracked = Tracked::new_system(runner, Files::new());
+        let tracked = Tracked::new_system(runner, Files::new(), &[]);
         let session = Session {
             work: Installer::new(&tracked, &resolved, &plan, &secrets),
             tracked: &tracked,

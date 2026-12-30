@@ -90,6 +90,8 @@ const BTRFS: [Tool; 2] = [
     tool("mkfs.btrfs", ["btrfs-progs"; 4]),
     tool("btrfs", ["btrfs-progs"; 4]),
 ];
+/// It combines disks.
+const RAID: Tool = tool("mdadm", ["mdadm"; 4]);
 const XFS: Tool = tool("mkfs.xfs", ["xfsprogs"; 4]);
 const F2FS: Tool = tool("mkfs.f2fs", ["f2fs-tools"; 4]);
 /// They make a Windows partition smaller, and check that it's safe to.
@@ -122,6 +124,16 @@ fn fedora_keys(release: &str) -> Tool {
     }
 }
 
+/// Returns the programs for a filesystem that not every install needs.
+fn filesystem_tools(filesystem: Filesystem) -> Vec<Tool> {
+    match filesystem {
+        Filesystem::Btrfs => BTRFS.to_vec(),
+        Filesystem::Xfs => vec![XFS],
+        Filesystem::F2fs => vec![F2FS],
+        Filesystem::Ext4 | Filesystem::Vfat | Filesystem::Zfs => Vec::new(),
+    }
+}
+
 /// Returns every program that installing this config with `plan` runs on this computer.
 pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
     let mut tools: Vec<_> = ALWAYS.to_vec();
@@ -131,12 +143,6 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
         DistroName::Fedora => tools.extend([DNF, fedora_keys(&resolved.target.release)]),
         DistroName::Alpine => tools.push(APK),
         DistroName::Arch => tools.push(PACSTRAP),
-    }
-    match resolved.filesystem {
-        Filesystem::Btrfs => tools.extend(BTRFS),
-        Filesystem::Xfs => tools.push(XFS),
-        Filesystem::F2fs => tools.push(F2FS),
-        Filesystem::Ext4 | Filesystem::Vfat | Filesystem::Zfs => {}
     }
     if resolved
         .config
@@ -152,6 +158,14 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
     for step in &plan.steps {
         match step.action {
             Action::Shrink { .. } => tools.extend(NTFS),
+            Action::Raid { .. } => tools.push(RAID),
+            Action::Format { ref partitions, .. } => {
+                let used: BTreeSet<_> = partitions
+                    .iter()
+                    .filter_map(|partition| partition.filesystem)
+                    .collect();
+                tools.extend(used.into_iter().flat_map(filesystem_tools));
+            }
             Action::BuildKernel { .. } | Action::InstallRelease { .. } => tools.push(CURL),
             _ => {}
         }
@@ -383,6 +397,22 @@ mod tests {
         for program in ["cryptsetup", "qemu-img", "losetup", "mkfs.btrfs"] {
             assert!(more.iter().any(|name| name == program), "{program}");
         }
+    }
+
+    #[test]
+    fn several_disks_and_filesystems_need_their_own_tools() {
+        let raid = json!({ "disk": {
+            "raid": { "level": "raid1", "disks": ["/dev/disk/by-id/x", "/dev/disk/by-id/y"] },
+        } });
+        assert!(names(&needed(&raid)).contains(&"mdadm".to_owned()));
+        let manual = json!({ "disk": { "scheme": "manual", "partitions": [
+            { "action": "create", "mount": "/boot/efi", "filesystem": "vfat", "size": "1G" },
+            { "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" },
+            { "action": "create", "mount": "/home", "filesystem": "xfs" },
+        ] } });
+        let manual = names(&needed(&manual));
+        assert!(manual.contains(&"mkfs.xfs".to_owned()), "{manual:?}");
+        assert!(!manual.contains(&"mdadm".to_owned()));
     }
 
     #[test]

@@ -1,18 +1,23 @@
 //! Disks: partitions, encryption, filesystems and mounting.
 
+mod edited;
+mod raid;
 mod shared;
 mod table;
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::fmt::Write as _;
 
-use self::shared::Shared;
+pub(in crate::exec) use self::raid::ArrayId;
 pub(in crate::exec) use self::shared::{KEPT, Windows};
 use self::table::Table;
+use self::{edited::Edited, raid::Array, shared::Shared};
 use crate::{
     config::storage::{Filesystem, ImageFormat, PartitionTable, Subvolume},
+    diagnostic::Diagnostic,
     exec::{
         Failure, TARGET,
         command::{Cmd, Runner},
+        devices,
         journal::{Journal, Layout},
         succeeded,
     },
@@ -27,13 +32,41 @@ const BIOS_BOOT: &str = "21686148-6449-6E6F-744E-656564454649";
 /// GPT partition type for a boot partition next to the EFI partition, which bootloaders look for.
 const EXTENDED_BOOT: &str = "BC13C2FF-59E6-4262-A352-B275FD6F7172";
 const SWAP: &str = "swap";
+/// The name of the EFI partition.
+const ESP: &str = "esp";
+/// Where the new system has the keys of its other encrypted partitions. systemd looks there too.
+const KEYS: &str = "/etc/cryptsetup-keys.d";
+/// The name of the partition with the root folder.
+const ROOT: &str = "root";
+
+/// A disk that the computer can start from.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::exec) struct StartDisk<'a> {
+    pub(in crate::exec) path: &'a str,
+    /// The EFI partition's number on the disk.
+    pub(in crate::exec) esp_number: Option<u32>,
+    /// The EFI partition's ID.
+    pub(in crate::exec) esp_id: Option<&'a str>,
+    /// The number of the partition that holds a bootloader for BIOS computers, on GPT disks.
+    pub(in crate::exec) bios_partition: Option<u32>,
+}
+
+/// Where a partition of the plan is. Combined disks have 1 with the same name on each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placed {
+    /// Its name in the plan.
+    name: String,
+    disk: String,
+    /// Such as 1 for `/dev/sda1`.
+    number: Option<u32>,
+    /// Its ID in `/dev/disk/by-partuuid`.
+    id: String,
+}
 
 /// A partition of the plan that's on the disk.
 pub(in crate::exec) struct Found<'a> {
     /// `/dev/disk/by-partuuid` lists it by this.
     pub(in crate::exec) id: &'a str,
-    /// Such as 1 for `/dev/sda1`.
-    pub(in crate::exec) number: Option<u32>,
     /// Where it's mounted on the new system.
     pub(in crate::exec) mount: Option<&'a str>,
 }
@@ -52,10 +85,13 @@ pub(in crate::exec) struct Storage<'a> {
     /// What the names of open LUKS volumes start with.
     volume_prefix: &'static str,
     layout: Layout,
-    /// The number of each partition on the disk, by its name in the plan.
-    numbers: BTreeMap<String, u32>,
+    placed: Vec<Placed>,
     /// The disk of a dual-boot, whose partitions are kept.
     shared: Option<Shared>,
+    /// Disks whose partitions are changed 1 by 1.
+    edited: Option<Edited>,
+    /// Disks that are combined, which all have the same partitions.
+    array: Option<Array>,
     /// What has to be undone before leaving, in the order it was done.
     in_use: Vec<InUse>,
 }
@@ -79,6 +115,7 @@ pub(in crate::exec) fn partial_image(path: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum InUse {
     Loop(String),
+    Array(String),
     Volume(String),
     Mount,
 }
@@ -118,15 +155,15 @@ impl<'a> Storage<'a> {
             disk: target,
             partitions: Vec::new(),
             table: PartitionTable::Gpt,
-            subvolumes: disk
-                .and_then(|disk| disk.subvolumes.clone())
-                .unwrap_or_default(),
+            subvolumes: Vec::new(),
             encrypted: Vec::new(),
             passphrase: passphrase.map(str::to_owned),
             volume_prefix: VOLUME_PREFIX,
             layout: Layout::default(),
-            numbers: BTreeMap::new(),
+            placed: Vec::new(),
             shared: Shared::new(resolved),
+            edited: Edited::new(resolved),
+            array: None,
             in_use: Vec::new(),
         };
         for step in &plan.steps {
@@ -137,7 +174,23 @@ impl<'a> Storage<'a> {
                     storage.partitions.clone_from(partitions);
                     storage.table = *table;
                 }
+                Action::Format { subvolumes, .. } => {
+                    // The plan wrote it, and has nothing there when there are none.
+                    storage.subvolumes =
+                        serde_json::from_value(subvolumes.clone()).unwrap_or_default();
+                }
                 Action::Encrypt { partitions, .. } => storage.encrypted.clone_from(partitions),
+                Action::Raid {
+                    level,
+                    backend,
+                    disks,
+                } => {
+                    storage.array = Some(Array {
+                        level: *level,
+                        backend: *backend,
+                        disks: disks.clone(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -154,11 +207,38 @@ impl<'a> Storage<'a> {
         journal.has_layout(&self.layout)
     }
 
-    /// Uses the partitions that the running system started from. It unlocked them by their own
-    /// names.
-    pub(in crate::exec) fn use_running(&mut self) -> Result<(), Failure> {
+    /// Uses the partitions that the running system started from, which are the ones in `installed`.
+    /// It unlocked them by their own names.
+    pub(in crate::exec) fn use_running(&mut self, installed: &Layout) -> Result<(), Failure> {
         self.volume_prefix = "";
-        self.find_partitions()
+        if installed.partitions.is_empty() {
+            // An older tuxsculpt didn't write them down, and only knew layouts that can be read again.
+            return self.find_partitions();
+        }
+        let devices = devices::list(self.runner)?;
+        let mut placed = Vec::new();
+        for planned in &self.partitions {
+            let ids: Vec<_> = installed.copies(&planned.name).collect();
+            let found = ids.iter().filter_map(|id| {
+                let mut devices = devices.iter();
+                let device = devices.find(|device| device.partuuid.as_deref() == Some(id))?;
+                Some(Placed {
+                    name: planned.name.clone(),
+                    disk: device.disk.clone(),
+                    number: table::number(&device.path),
+                    id: (*id).to_owned(),
+                })
+            });
+            let found: Vec<_> = found.collect();
+            // A combined disk can be missing.
+            if found.is_empty() && !ids.is_empty() {
+                return Err(unexpected_partitions());
+            }
+            placed.extend(found);
+        }
+        self.placed = placed;
+        self.layout = installed.clone();
+        Ok(())
     }
 
     /// Uses the partitions that are already on the disk.
@@ -171,6 +251,9 @@ impl<'a> Storage<'a> {
     pub(in crate::exec) fn find_existing(&mut self) -> Result<bool, Failure> {
         let found = self.find_partitions();
         if !succeeded(found)? {
+            return Ok(false);
+        }
+        if !succeeded(self.assemble())? {
             return Ok(false);
         }
         for name in self.volumes() {
@@ -244,66 +327,75 @@ impl<'a> Storage<'a> {
             self.add_partitions()?;
             return self.read_layout();
         }
-        let write = [
-            "--wipe",
-            "always",
-            "--wipe-partitions",
-            "always",
-            "--",
-            self.device()?,
-        ];
-        let write = Cmd::new("sfdisk", write).input(self.script()).must_finish();
-        self.runner.run(&write)?;
+        if self.edited.is_some() {
+            self.edit_partitions()?;
+            return self.read_layout();
+        }
+        let script = script(self.table, &self.partitions, |name| self.is_combined(name));
+        for disk in self.disks()? {
+            self.write_table(disk, script.clone())?;
+        }
         self.run("udevadm", ["settle"])?;
         self.read_layout()
     }
 
-    fn script(&self) -> String {
-        let is_mbr = self.table == PartitionTable::Mbr;
-        let mut script = if is_mbr {
-            "label: dos\n"
-        } else {
-            "label: gpt\n"
-        }
-        .to_owned();
-        // Old BIOS computers may only start from a disk that has a partition marked for it.
-        let start = ["boot", "root"].into_iter().find(|name| {
-            self.partitions
-                .iter()
-                .any(|partition| partition.name == *name)
-        });
-        for partition in &self.partitions {
-            if let Some(size) = &partition.size {
-                let _ = write!(script, "size={size}, ");
-            }
-            script.push_str(&self.description(partition));
-            if is_mbr && Some(partition.name.as_str()) == start {
-                script.push_str(", bootable");
-            }
-            script.push('\n');
-        }
-        script
+    /// Replaces the partition table of `disk`.
+    fn write_table(&self, disk: &str, script: String) -> Result<(), Failure> {
+        let options = ["--wipe", "always", "--wipe-partitions", "always", "--"];
+        let write = Cmd::new("sfdisk", options.into_iter().chain([disk]));
+        self.runner
+            .run(&write.input(script).must_finish())
+            .map(|_| ())
     }
 
-    /// Returns a partition's type and name, as `sfdisk` reads them. MBR tables have no names.
-    fn description(&self, partition: &PlannedPartition) -> String {
-        let is_mbr = self.table == PartitionTable::Mbr;
-        let kind = match partition.name.as_str() {
-            "esp" => "uefi",
-            "bios" => BIOS_BOOT,
-            SWAP => "swap",
-            "boot" if !is_mbr && partition.filesystem == Some(Filesystem::Vfat) => EXTENDED_BOOT,
-            _ => "linux",
-        };
-        if is_mbr {
-            return format!("type={kind}");
-        }
-        format!("type={kind}, name=\"{}\"", label(&partition.name))
+    /// Adds partitions to the table of `disk`, and leaves the others as they are.
+    fn append(&self, disk: &str, script: String) -> Result<(), Failure> {
+        let options = ["--append", "--wipe", "never", "--wipe-partitions", "always"];
+        let write = Cmd::new("sfdisk", options.into_iter().chain(["--", disk]));
+        self.runner
+            .run(&write.input(script).must_finish())
+            .map(|_| ())
     }
 
     /// Reads which partitions are on the disk.
     fn read_layout(&mut self) -> Result<(), Failure> {
-        let table = Table::read(self.runner, self.device()?)?;
+        let mut layout = Layout::default();
+        if self.edited.is_some() {
+            self.placed = self.find_edited()?;
+            for placed in &self.placed {
+                layout.add(&placed.name, 0, &placed.id);
+            }
+        } else {
+            let mut found = Vec::new();
+            for (copy, disk) in self.disks()?.into_iter().enumerate() {
+                let placed = self.find_on(disk)?;
+                for placed in &placed {
+                    layout.add(&placed.name, copy, &placed.id);
+                }
+                found.extend(placed);
+            }
+            self.placed = found;
+        }
+        self.layout = layout;
+        Ok(())
+    }
+
+    /// Returns the disks that get the same partitions.
+    fn disks(&self) -> Result<Vec<&str>, Failure> {
+        match &self.array {
+            Some(array) => Ok(array.disks.iter().map(String::as_str).collect()),
+            None => Ok(vec![self.device()?]),
+        }
+    }
+
+    /// Returns what's known about the partitions, to find them again later.
+    pub(in crate::exec) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// Finds the plan's partitions on `disk`, which has all of them.
+    fn find_on(&self, disk: &str) -> Result<Vec<Placed>, Failure> {
+        let table = Table::read(self.runner, disk)?;
         let entries = match &self.shared {
             Some(shared) => self.match_shared(shared, &table),
             // They're in the same order as in the plan.
@@ -312,43 +404,71 @@ impl<'a> Storage<'a> {
             }
             None => None,
         };
-        let entries = entries.ok_or_else(|| {
-            Failure::problem(
-                "unexpected_partitions",
-                "The disk doesn't have the partitions that tuxsculpt created.".to_owned(),
-            )
-        })?;
-        let mut layout = Layout::default();
-        let mut numbers = BTreeMap::new();
-        for (planned, entry) in self.partitions.iter().zip(entries) {
-            layout
-                .partitions
-                .insert(planned.name.clone(), table.id(entry));
-            if let Some(number) = entry.number() {
-                numbers.insert(planned.name.clone(), number);
-            }
-        }
-        (self.layout, self.numbers) = (layout, numbers);
-        Ok(())
+        let entries = entries.ok_or_else(unexpected_partitions)?;
+        let placed = self.partitions.iter().zip(entries);
+        let placed = placed.map(|(planned, entry)| Placed {
+            name: planned.name.clone(),
+            disk: disk.to_owned(),
+            number: entry.number(),
+            id: table.id(entry),
+        });
+        Ok(placed.collect())
     }
 
     /// Finds a partition of the plan on the disk. `None` before it was created.
     pub(in crate::exec) fn find(&self, name: &str) -> Option<Found<'_>> {
-        let id = self.layout.partitions.get(name)?;
+        let placed = self.placed.iter().find(|placed| placed.name == name)?;
         let planned = self
             .partitions
             .iter()
             .find(|partition| partition.name == name);
         Some(Found {
-            id,
-            number: self.numbers.get(name).copied(),
+            id: &placed.id,
             mount: planned.and_then(|partition| partition.mount.as_deref()),
         })
     }
 
+    /// Returns the disk that the computer starts from, and the others that can do the same.
+    pub(in crate::exec) fn start_disks(
+        &self,
+    ) -> Result<(StartDisk<'_>, Vec<StartDisk<'_>>), Failure> {
+        let on = |path| {
+            let find = |name| {
+                let mut placed = self.placed.iter();
+                placed.find(|placed| placed.name == name && placed.disk == path)
+            };
+            let esp = find(ESP);
+            StartDisk {
+                path,
+                esp_number: esp.and_then(|esp| esp.number),
+                esp_id: esp.map(|esp| esp.id.as_str()),
+                bios_partition: find("bios").and_then(|bios| bios.number),
+            }
+        };
+        // With partitions on several disks, only 1 has what the computer starts from.
+        let starts = ["bios", ESP].into_iter().map(|name| self.copies(name));
+        let mut starts = starts.max_by_key(Vec::len).unwrap_or_default();
+        if starts.is_empty() && self.array.is_some() {
+            // MBR disks have room for a bootloader outside the partitions.
+            starts = self.copies(ROOT);
+        }
+        let mut disks = starts.into_iter().map(|placed| on(placed.disk.as_str()));
+        match disks.next() {
+            Some(first) => Ok((first, disks.collect())),
+            None => Ok((on(self.device()?), Vec::new())),
+        }
+    }
+
+    /// Finds what would stop the changes to disks that keep something. Changes nothing.
+    pub(in crate::exec) fn disk_problems(&self) -> Result<Vec<Diagnostic>, Failure> {
+        let mut problems = self.shared_disk_problems()?;
+        problems.extend(self.edit_problems()?);
+        Ok(problems)
+    }
+
     /// Encrypts the partitions, and opens them.
     pub(in crate::exec) fn encrypt(&mut self) -> Result<(), Failure> {
-        for name in self.volumes() {
+        for name in self.new_volumes() {
             let device = self.partition_device(&name)?;
             let format = [
                 "luksFormat",
@@ -387,10 +507,17 @@ impl<'a> Storage<'a> {
         )
     }
 
+    /// Creates the filesystems. Partitions that are cleared keep theirs.
     pub(in crate::exec) fn format(&mut self) -> Result<(), Failure> {
+        let cleared = |partition: &&PlannedPartition| partition.change == PartitionChange::Clear;
+        if let Some(partition) = self.partitions.iter().find(cleared).cloned() {
+            self.clear(&partition)?;
+        }
         for partition in &self.partitions {
-            // It holds files of the other system.
-            if partition.change == PartitionChange::Keep {
+            if matches!(
+                partition.change,
+                PartitionChange::Keep | PartitionChange::Delete | PartitionChange::Clear
+            ) {
                 continue;
             }
             if partition.name == SWAP {
@@ -402,7 +529,6 @@ impl<'a> Storage<'a> {
             let Some(filesystem) = partition.filesystem else {
                 continue;
             };
-            let device = self.filesystem_device(&partition.name)?;
             let (program, options): (_, &[&str]) = match filesystem {
                 Filesystem::Ext4 => ("mkfs.ext4", &["-F", "-q"]),
                 Filesystem::Btrfs => ("mkfs.btrfs", &["--force", "--quiet"]),
@@ -412,12 +538,111 @@ impl<'a> Storage<'a> {
                 // Refused before anything is changed.
                 Filesystem::Zfs => continue,
             };
-            self.run(program, options.iter().copied().chain(["--", &device]))?;
+            let mut options = options.to_vec();
+            if let Some(label) = &partition.label {
+                options.extend([label_option(filesystem), label]);
+            }
+            let mut devices = vec![self.filesystem_device(&partition.name)?];
+            if let Some((spread, members)) = self.native_raid(&partition.name) {
+                options.extend(spread);
+                devices = members;
+            }
+            let args = options.iter().copied().chain(["--"]);
+            self.run(program, args.chain(devices.iter().map(String::as_str)))?;
+            if partition.name == ESP {
+                self.format_other_esps(&options, &devices[0])?;
+            }
         }
         self.create_subvolumes()
     }
 
+    /// Erases everything on a btrfs partition, except the subvolumes that it keeps.
+    fn clear(&mut self, partition: &PlannedPartition) -> Result<(), Failure> {
+        let device = self.filesystem_device(&partition.name)?;
+        self.run("mkdir", ["--parents", "--", TARGET])?;
+        self.run("mount", ["--options", "subvolid=5", "--", &device, TARGET])?;
+        self.in_use.push(InUse::Mount);
+        // If one isn't there, something else is wrong, and nothing may be erased.
+        for name in &partition.keeps {
+            self.run(
+                "btrfs",
+                ["subvolume", "show", "--", &format!("{TARGET}/{name}")],
+            )?;
+        }
+        // The default one can't be deleted.
+        self.run("btrfs", ["subvolume", "set-default", "5", TARGET])?;
+        let list = self
+            .runner
+            .run(&Cmd::new("btrfs", ["subvolume", "list", TARGET]))?;
+        let is_kept = |path: &str| {
+            let mut kept = partition.keeps.iter();
+            kept.any(|name| {
+                let inside = path.strip_prefix(name.as_str());
+                inside.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        let paths = list
+            .lines()
+            .filter_map(|line| Some(line.split_once(" path ")?.1));
+        let mut deleted: Vec<_> = paths.filter(|path| !is_kept(path)).collect();
+        // Inner ones first, because the others aren't empty before.
+        deleted.sort_unstable_by(|a, b| b.cmp(a));
+        for path in deleted {
+            self.run(
+                "btrfs",
+                ["subvolume", "delete", "--", &format!("{TARGET}/{path}")],
+            )?;
+        }
+        let kept: Vec<_> = partition
+            .keeps
+            .iter()
+            .map(|name| without_patterns(name))
+            .collect();
+        let mut others = vec![TARGET, "-mindepth", "1", "-maxdepth", "1"];
+        for name in &kept {
+            others.extend(["!", "-name", name]);
+        }
+        others.extend([
+            "-exec",
+            "rm",
+            "--recursive",
+            "--force",
+            "--one-file-system",
+            "--",
+            "{}",
+            "+",
+        ]);
+        self.run("find", others)?;
+        // The new system needs the room, which btrfs only frees in the background.
+        self.run("btrfs", ["subvolume", "sync", TARGET])?;
+        self.run("umount", ["--", TARGET])?;
+        self.in_use.pop();
+        Ok(())
+    }
+
+    /// Formats the EFI partitions of the other combined disks like the one on `first`. They get its ID,
+    /// so that the new system mounts whichever is there.
+    fn format_other_esps(&self, options: &[&str], first: &str) -> Result<(), Failure> {
+        let others = self.copies(ESP).into_iter().skip(1);
+        let others: Vec<_> = others.map(|placed| by_id(&placed.id)).collect();
+        if others.is_empty() {
+            return Ok(());
+        }
+        let id = self.filesystem_id(first)?.replace('-', "");
+        for device in &others {
+            let args = options.iter().copied().chain(["-i", &id, "--", device]);
+            self.run("mkfs.fat", args)?;
+        }
+        Ok(())
+    }
+
     fn create_subvolumes(&mut self) -> Result<(), Failure> {
+        let kept: Vec<_> = self
+            .partitions
+            .iter()
+            .flat_map(|partition| &partition.keeps)
+            .collect();
+        let is_new = |name: &&str| !kept.iter().any(|kept| kept.as_str() == *name);
         if self.subvolumes.is_empty() {
             return Ok(());
         }
@@ -429,6 +654,7 @@ impl<'a> Storage<'a> {
             .subvolumes
             .iter()
             .map(|subvolume| subvolume.name.trim_matches('/'))
+            .filter(is_new)
             .collect();
         // Outer ones first, because a subvolume can't replace the folder of an inner one.
         names.sort_unstable();
@@ -499,6 +725,9 @@ impl<'a> Storage<'a> {
                 // It has no file permissions of its own, and holds files others can't read.
                 options.push_str(",umask=0077");
             }
+            if let Some(subvolume) = &partition.subvolume {
+                let _ = write!(options, ",subvol=/{subvolume}");
+            }
             mounts.push(Mount {
                 device,
                 path: path.clone(),
@@ -508,6 +737,16 @@ impl<'a> Storage<'a> {
         }
         mounts.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(mounts)
+    }
+
+    /// Returns where the filesystems are mounted that can have labels for `SELinux`, and where the
+    /// others are.
+    pub(in crate::exec) fn mount_points(&self) -> Result<(Vec<String>, Vec<String>), Failure> {
+        let mounts = self.mounts()?.into_iter();
+        let (unlabeled, labeled): (Vec<_>, Vec<_>) =
+            mounts.partition(|mount| mount.filesystem == Filesystem::Vfat);
+        let paths = |mounts: Vec<Mount>| mounts.into_iter().map(|mount| mount.path).collect();
+        Ok((paths(labeled), paths(unlabeled)))
     }
 
     /// Returns the new system's `/etc/fstab`.
@@ -543,18 +782,88 @@ impl<'a> Storage<'a> {
         Ok(fstab)
     }
 
-    /// Returns the partition ID of encrypted swap, which gets a new random key on each start.
-    pub(in crate::exec) fn encrypted_swap(&self) -> Option<&str> {
-        let id = self.layout.partitions.get(SWAP);
-        id.filter(|_| self.is_encrypted(SWAP)).map(String::as_str)
+    /// Returns where encrypted swap is, which gets a new random key on each start.
+    pub(in crate::exec) fn encrypted_swap(&self) -> Option<String> {
+        if !self.is_encrypted(SWAP) {
+            return None;
+        }
+        if self.is_combined(SWAP) {
+            return Some(raid::device(SWAP));
+        }
+        let id = self.layout.partitions.get(SWAP)?;
+        Some(format!("PARTUUID={id}"))
     }
 
-    /// Returns the new system's `/etc/crypttab`, with its encrypted swap. The initramfs unlocks
-    /// the rest.
-    pub(in crate::exec) fn crypttab(&self) -> String {
-        self.encrypted_swap().map_or_default(|id| {
-            format!("{SWAP} PARTUUID={id} /dev/urandom swap,cipher=aes-xts-plain64,size=512\n")
-        })
+    /// Returns the encrypted partitions with data, which the new system unlocks after its root.
+    pub(in crate::exec) fn data_volumes(&self) -> Result<Vec<DataVolume>, Failure> {
+        let names = self.volumes().into_iter().filter(|name| name != ROOT);
+        names
+            .map(|name| {
+                Ok(DataVolume {
+                    source: format!("UUID={}", self.luks_id(&name)?),
+                    key: format!("{KEYS}/{name}.key"),
+                    name,
+                })
+            })
+            .collect()
+    }
+
+    /// Creates a key for each encrypted partition with data, so that 1 passphrase unlocks everything.
+    /// The keys are on the root, which is encrypted too.
+    pub(in crate::exec) fn create_keys(&self) -> Result<(), Failure> {
+        for volume in self.data_volumes()? {
+            let device = self.partition_device(&volume.name)?;
+            let key = format!("{TARGET}{}", volume.key);
+            let test = [
+                "open",
+                "--test-passphrase",
+                "--key-file",
+                &key,
+                "--",
+                &device,
+            ];
+            if succeeded(self.run("cryptsetup", test))? {
+                continue;
+            }
+            let folder = format!("{TARGET}{KEYS}");
+            self.run("install", ["--directory", "--mode", "0700", "--", &folder])?;
+            let output = format!("of={key}");
+            self.run(
+                "dd",
+                [
+                    "if=/dev/urandom",
+                    &output,
+                    "bs=64",
+                    "count=1",
+                    "status=none",
+                ],
+            )?;
+            self.run("chmod", ["0400", "--", &key])?;
+            let add = [
+                "luksAddKey",
+                "--batch-mode",
+                "--key-file",
+                "-",
+                "--",
+                &device,
+                &key,
+            ];
+            self.runner
+                .run(&Cmd::new("cryptsetup", add).input(self.passphrase()?))?;
+        }
+        Ok(())
+    }
+
+    /// Returns the new system's `/etc/crypttab`, with its encrypted swap and data. The initramfs
+    /// unlocks the root.
+    pub(in crate::exec) fn crypttab(&self) -> Result<String, Failure> {
+        let mut crypttab = self.encrypted_swap().map_or_default(|source| {
+            format!("{SWAP} {source} /dev/urandom swap,cipher=aes-xts-plain64,size=512\n")
+        });
+        for DataVolume { name, source, key } in self.data_volumes()? {
+            let _ = writeln!(crypttab, "{name} {source} {key} luks");
+        }
+        Ok(crypttab)
     }
 
     /// Returns the line of `/etc/crypttab` that unlocks an encrypted root, for initramfs tools
@@ -586,6 +895,7 @@ impl<'a> Storage<'a> {
         while let Some(used) = self.in_use.pop() {
             let command = match used {
                 InUse::Mount => Cmd::new("umount", ["--recursive", "--", TARGET]),
+                InUse::Array(device) => Cmd::new("mdadm", ["--stop", &device]),
                 InUse::Volume(name) => Cmd::new("cryptsetup", ["close", "--", &name]),
                 InUse::Loop(device) => Cmd::new("losetup", ["--detach", &device]),
             };
@@ -611,23 +921,36 @@ impl<'a> Storage<'a> {
     }
 
     pub(in crate::exec) fn is_encrypted(&self, name: &str) -> bool {
+        let mut kept = self.partitions.iter().filter(|planned| planned.is_locked());
         self.encrypted.iter().any(|encrypted| encrypted == name)
+            || kept.any(|planned| planned.name == name)
     }
 
     /// Returns the names of the partitions that the passphrase unlocks.
     fn volumes(&self) -> Vec<String> {
+        let kept = self.partitions.iter().filter(|planned| planned.is_locked());
+        let kept = kept.map(|planned| planned.name.clone());
+        self.new_volumes().into_iter().chain(kept).collect()
+    }
+
+    /// Returns the names of the partitions that get encrypted with the passphrase.
+    fn new_volumes(&self) -> Vec<String> {
         let names = self.encrypted.iter().filter(|name| *name != SWAP);
         names.cloned().collect()
     }
 
+    /// Returns the path of a partition, or of the array it's in.
     fn partition_device(&self, name: &str) -> Result<String, Failure> {
+        if self.is_combined(name) {
+            return Ok(raid::device(name));
+        }
         let id = self.find(name).map(|found| found.id).ok_or_else(|| {
             Failure::problem(
                 "unexpected_partitions",
                 format!("The partition \"{name}\" wasn't created."),
             )
         })?;
-        Ok(format!("/dev/disk/by-partuuid/{id}"))
+        Ok(by_id(id))
     }
 
     /// Returns where a partition's filesystem is, which is inside the encryption if there's any.
@@ -677,6 +1000,100 @@ impl<'a> Storage<'a> {
     }
 }
 
+/// An encrypted partition that isn't the root.
+pub(in crate::exec) struct DataVolume {
+    /// What it's called when it's unlocked.
+    pub(in crate::exec) name: String,
+    /// Its partition, by ID.
+    pub(in crate::exec) source: String,
+    /// The file on the new system that unlocks it.
+    pub(in crate::exec) key: String,
+}
+
+/// Returns a file name that `find` only matches with itself.
+fn without_patterns(name: &str) -> String {
+    let mut escaped = String::new();
+    for char in name.chars() {
+        if matches!(char, '*' | '?' | '[' | ']' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(char);
+    }
+    escaped
+}
+
+fn by_id(id: &str) -> String {
+    format!("/dev/disk/by-partuuid/{id}")
+}
+
+/// Returns the partition table with `partitions`, as `sfdisk` reads it. The ones that `is_combined`
+/// chooses are parts of an array.
+fn script<'p>(
+    table: PartitionTable,
+    partitions: impl IntoIterator<Item = &'p PlannedPartition> + Clone,
+    is_combined: impl Fn(&str) -> bool,
+) -> String {
+    let is_mbr = table == PartitionTable::Mbr;
+    let mut script = if is_mbr {
+        "label: dos\n"
+    } else {
+        "label: gpt\n"
+    }
+    .to_owned();
+    // Old BIOS computers may only start from a disk that has a partition marked for it.
+    let start = ["boot", "root"].into_iter().find(|name| {
+        let mut partitions = partitions.clone().into_iter();
+        partitions.any(|partition| partition.name == *name)
+    });
+    for partition in partitions {
+        if let Some(size) = &partition.size {
+            let _ = write!(script, "size={size}, ");
+        }
+        script.push_str(&description(
+            partition,
+            is_mbr,
+            is_combined(&partition.name),
+        ));
+        if is_mbr && Some(partition.name.as_str()) == start {
+            script.push_str(", bootable");
+        }
+        script.push('\n');
+    }
+    script
+}
+
+/// Returns a partition's type and name, as `sfdisk` reads them. MBR tables have no names.
+fn description(partition: &PlannedPartition, is_mbr: bool, is_combined: bool) -> String {
+    let kind = match partition.name.as_str() {
+        _ if is_combined => "raid",
+        "esp" => "uefi",
+        "bios" => BIOS_BOOT,
+        SWAP => "swap",
+        "boot" if !is_mbr && partition.filesystem == Some(Filesystem::Vfat) => EXTENDED_BOOT,
+        _ => "linux",
+    };
+    if is_mbr {
+        return format!("type={kind}");
+    }
+    format!("type={kind}, name=\"{}\"", label(&partition.name))
+}
+
+fn unexpected_partitions() -> Failure {
+    Failure::problem(
+        "unexpected_partitions",
+        "The disk doesn't have the partitions that tuxsculpt created.".to_owned(),
+    )
+}
+
+/// Returns the option that names a filesystem.
+fn label_option(filesystem: Filesystem) -> &'static str {
+    match filesystem {
+        Filesystem::Vfat => "-n",
+        Filesystem::F2fs => "-l",
+        _ => "-L",
+    }
+}
+
 /// Returns the name that a partition gets on the disk.
 fn label(name: &str) -> String {
     format!("tuxsculpt-{name}")
@@ -706,6 +1123,9 @@ mod tests {
             filesystem,
             mount: mount.map(str::to_owned),
             label: None,
+            subvolume: None,
+            locked: None,
+            keeps: Vec::new(),
         }
     }
 
@@ -756,8 +1176,10 @@ mod tests {
             passphrase: None,
             volume_prefix: VOLUME_PREFIX,
             layout: Layout::default(),
-            numbers: BTreeMap::new(),
+            placed: Vec::new(),
             shared: None,
+            edited: None,
+            array: None,
             in_use: Vec::new(),
         }
     }
@@ -981,11 +1403,113 @@ mod tests {
             fstab.contains("/dev/mapper/swap none swap defaults 0 0\n"),
             "{fstab}"
         );
-        let crypttab = storage.crypttab();
+        let crypttab = storage.crypttab().unwrap();
         assert!(
             crypttab.starts_with("swap PARTUUID=aaaa-3 /dev/urandom swap,"),
             "{crypttab}"
         );
+    }
+
+    #[test]
+    fn one_passphrase_unlocks_every_disk() {
+        let mut home = partition("home", None, Some(Filesystem::Ext4), Some("/home"));
+        home.change = PartitionChange::Keep;
+        home.locked = Some(true);
+        let runner = Recorder::default()
+            .answer("luksUUID", "3333-4444\n")
+            .fail("--test-passphrase");
+        let mut storage = on(
+            &runner,
+            Target::Disk("/dev/x".to_owned()),
+            vec![home],
+            PartitionTable::Gpt,
+        );
+        storage.placed = vec![Placed {
+            name: "home".to_owned(),
+            disk: "/dev/x".to_owned(),
+            number: Some(3),
+            id: "aaaa-3".to_owned(),
+        }];
+        storage.passphrase = Some(PASSPHRASE.to_owned());
+        storage.create_keys().unwrap();
+        let key = "/etc/cryptsetup-keys.d/home.key";
+        assert_eq!(
+            storage.crypttab().unwrap(),
+            format!("home UUID=3333-4444 {key} luks\n")
+        );
+        let lines = runner.lines();
+        let position = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+        let folder = position("install --directory --mode 0700");
+        assert!(folder < position(&format!("of={TARGET}{key}")));
+        let add = runner.find("luksAddKey");
+        assert!(add.to_string().ends_with(&format!("{TARGET}{key}")));
+        assert!(add.has_input(PASSPHRASE));
+    }
+
+    /// A disk whose second partition has an old system with `home`, which stays.
+    fn cleared(runner: &Recorder) -> Storage<'_> {
+        let mut root = partition("root", None, Some(Filesystem::Btrfs), Some("/"));
+        root.change = PartitionChange::Clear;
+        root.keeps = vec!["home".to_owned()];
+        let mut storage = on(
+            runner,
+            Target::Disk("/dev/x".to_owned()),
+            vec![root],
+            PartitionTable::Gpt,
+        );
+        storage.subvolumes = serde_json::from_value(
+            json!([{ "name": "@", "mount": "/" }, { "name": "home", "mount": "/home" }]),
+        )
+        .unwrap();
+        storage.placed = vec![Placed {
+            name: "root".to_owned(),
+            disk: "/dev/x".to_owned(),
+            number: Some(2),
+            id: "aaaa-2".to_owned(),
+        }];
+        storage
+    }
+
+    #[test]
+    fn clearing_a_partition_only_leaves_the_kept_subvolumes() {
+        let runner = Recorder::default().answer(
+            "subvolume list",
+            "ID 256 gen 9 top level 5 path root\nID 257 gen 9 top level 5 path home\n\
+             ID 258 gen 9 top level 256 path root/var/lib/machines\nID 259 gen 9 top level 257 path home/.snapshots\n\
+             ID 260 gen 9 top level 5 path home2\n",
+        );
+        cleared(&runner).format().unwrap();
+        let lines = runner.lines();
+        let deleted: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("subvolume delete"))
+            .collect();
+        let expected = ["root/var/lib/machines", "root", "home2"];
+        assert_eq!(
+            deleted,
+            expected
+                .map(|path| format!("btrfs subvolume delete -- {TARGET}/{path}"))
+                .iter()
+                .collect::<Vec<_>>()
+        );
+        runner.find(&format!(
+            "find {TARGET} -mindepth 1 -maxdepth 1 ! -name home -exec rm"
+        ));
+        let text = lines.concat();
+        assert!(!text.contains("mkfs"), "{text}");
+        let created: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("subvolume create"))
+            .collect();
+        assert_eq!(created, [&format!("btrfs subvolume create -- {TARGET}/@")]);
+    }
+
+    #[test]
+    fn nothing_is_erased_when_a_kept_subvolume_is_missing() {
+        let runner = Recorder::default().fail("subvolume show");
+        cleared(&runner).format().unwrap_err();
+        let text = runner.lines().concat();
+        assert!(!text.contains("delete") && !text.contains("find"), "{text}");
     }
 
     #[test]
@@ -1001,7 +1525,7 @@ mod tests {
                 .unwrap()
                 .contains("UUID=1111-2222 none swap defaults 0 0\n")
         );
-        assert_eq!(storage.crypttab(), "");
+        assert_eq!(storage.crypttab().unwrap(), "");
     }
 
     #[test]

@@ -193,9 +193,13 @@ install.any = ["dosfstools"]
 details = "Lets you resize and move volumes later. Btrfs and ZFS already do this themselves."
 install.any = ["lvm2"]
 
+["disk.raid"]
+install.any = ["mdadm"]
+# It copies the EFI partition to the other disks after each update.
+install.fedora = ["mdadm", "libdnf5-plugin-actions"]
+
 ["disk.raid.backend.mdadm"]
 details = "Works with every filesystem."
-install.any = ["mdadm"]
 
 ["disk.swap.type.zram"]
 details = "Keeps less-used memory compressed instead of writing it to disk. It can't be used for hibernation."
@@ -210,6 +214,14 @@ install.alpine = ["zram-init"]
 details = "Everything on the disk is unreadable without your passphrase or key. If you lose them all, your data can't be recovered."
 pick_if = "Your computer could be lost or stolen."
 install.any = ["cryptsetup"]
+
+["encryption.at_start"]
+summary = "Unlocks encrypted partitions besides the system's own while the computer starts."
+install.debian = ["systemd-cryptsetup"]
+# These releases' systemd package has what systemd-cryptsetup split off later.
+install."debian@12" = ["cryptsetup"]
+install."ubuntu@24.04" = ["cryptsetup"]
+install.ubuntu = ["systemd-cryptsetup"]
 
 ["encryption.unlock.tpm2"]
 details = "The disk unlocks by itself on this computer, as long as its startup files haven't changed. Keep a passphrase as a backup."

@@ -347,7 +347,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::exec::testing::Recorder;
+    use crate::exec::{target::storage::StartDisk, testing::Recorder};
 
     #[test]
     fn timeshift_uses_btrfs_only_with_the_subvolume_it_knows() {
@@ -358,17 +358,22 @@ mod tests {
         ] {
             let runner = Recorder::default();
             let startup = Startup {
-                disk: "/dev/sda",
+                disk: StartDisk {
+                    path: "/dev/sda",
+                    esp_number: None,
+                    esp_id: None,
+                    bios_partition: None,
+                },
+                copies: &[],
+                all_esp_ids: &[],
+                arrays: &[],
                 root_id: "root-id",
                 luks_id: Some("luks-id"),
                 subvolume,
                 has_firmware_access: false,
                 esp: "",
-                esp_number: None,
-                esp_id: None,
                 kernels: "",
                 kernels_id: None,
-                bios_partition: None,
                 windows: None,
             };
             configure_timeshift(Chroot { runner: &runner }, &startup).unwrap();

@@ -25,6 +25,7 @@ pub use self::action::{Action, Manager, PartitionChange, PasswordSource, Phase, 
 pub use self::change::{
     Applied, Change, Recorded, change, installed_by_asahi, restore, undo, upgrade,
 };
+pub(crate) use self::layout::KERNELS;
 pub use self::review::{
     AffectedDisk, AffectedPartition, CodeKind, Need, NeedKind, PartitionFate, RunsCode,
 };

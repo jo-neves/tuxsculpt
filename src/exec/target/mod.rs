@@ -43,7 +43,7 @@ use self::{boot::Startup, chroot::Chroot, dotfiles::Dotfiles, git::GitSetup, sto
 use super::{
     Failure, TARGET,
     command::Runner,
-    journal::Journal,
+    journal::{Journal, Layout},
     session::Work,
     state::{STATE_FILE, State, with_digests},
     succeeded,
@@ -86,9 +86,7 @@ impl<'a> Installer<'a> {
         plan: &'a Plan,
         secrets: &'a Secrets,
     ) -> Self {
-        let encryption = resolved.config.encryption.as_ref();
-        let passphrase =
-            encryption.and_then(|encryption| secrets.get(encryption.passphrase.as_ref()?));
+        let passphrase = secrets.disk_passphrase(&resolved.config);
         Self {
             resolved,
             plan,
@@ -106,9 +104,9 @@ impl<'a> Installer<'a> {
         self.may_create_ssh_key = may_create;
     }
 
-    /// Uses the disk that the running system started from.
-    pub(in crate::exec) fn use_running(&mut self) -> Result<(), Failure> {
-        self.storage.use_running()
+    /// Uses the disks that the running system started from, with the partitions it was `installed` on.
+    pub(in crate::exec) fn use_running(&mut self, installed: &Layout) -> Result<(), Failure> {
+        self.storage.use_running(installed)
     }
 
     /// Removes the bootloader that starts when the firmware forgets its entries, so that another one
@@ -163,7 +161,7 @@ impl<'a> Installer<'a> {
         let disk = resolved.config.disk.as_ref();
         let swap = disk.and_then(|disk| disk.swap.as_ref());
         let fstab = self.storage.fstab()? + &system::swap_file_entry(swap);
-        let mut crypttab = self.storage.crypttab();
+        let mut crypttab = self.storage.crypttab()?;
         match resolved.target.distro {
             DistroName::Fedora => {
                 let options =
@@ -175,10 +173,13 @@ impl<'a> Installer<'a> {
                 apt::bootstrap(chroot, resolved, &fstab, &crypttab)
             }
             DistroName::Alpine => {
-                alpine::bootstrap(chroot, resolved, &fstab, self.storage.encrypted_swap())
+                let swap = self.storage.encrypted_swap();
+                let volumes = alpine::volumes(swap.as_deref(), &self.storage.data_volumes()?);
+                alpine::bootstrap(chroot, resolved, &fstab, &volumes)
             }
             DistroName::Arch => system::bootstrap(chroot, resolved, &fstab, &crypttab),
-        }
+        }?;
+        self.storage.create_keys()
     }
 
     fn configure(&self, section: &str) -> Result<(), Failure> {
@@ -338,8 +339,13 @@ impl<'a> Installer<'a> {
         let kernels = storage.find("boot");
         let kernels_mount = kernels.as_ref().and_then(|kernels| kernels.mount);
         let windows = storage.windows()?;
+        let (disk, copies) = storage.start_disks()?;
+        let esp_ids = storage.layout().copies("esp").map(str::to_owned);
         then(&Startup {
-            disk: storage.device()?,
+            disk,
+            copies: &copies,
+            all_esp_ids: &esp_ids.collect::<Vec<_>>(),
+            arrays: &storage.arrays()?,
             root_id: &storage.root_id()?,
             luks_id: luks_id.as_deref(),
             subvolume: storage.root_subvolume(),
@@ -348,21 +354,10 @@ impl<'a> Installer<'a> {
                 && !self.resolved.is_t2()
                 && Path::new(EFI_VARIABLES).exists(),
             esp: esp_mount,
-            esp_number: esp.as_ref().and_then(|esp| esp.number),
-            esp_id: esp.map(|esp| esp.id),
             kernels: kernels_mount.unwrap_or(esp_mount),
             kernels_id: kernels.map(|kernels| kernels.id),
-            bios_partition: storage.find("bios").and_then(|bios| bios.number),
             windows: windows.as_ref(),
         })
-    }
-
-    /// Returns where the kernels' own FAT partition is mounted. GRUB's boot partition isn't FAT.
-    fn fat_kernels_mount(&self) -> Option<&str> {
-        let kernels = self.storage.find("boot")?;
-        kernels
-            .mount
-            .filter(|_| self.resolved.uses_kernel_install())
     }
 
     fn git(&self) -> Option<&'a Git> {
@@ -418,7 +413,8 @@ impl<'a> Installer<'a> {
             PathBuf::from(format!("{TARGET}{path}"))
         });
         let software = inventory::software(chroot, resolved)?;
-        let state = State::new(self.plan, resolved, files, software);
+        let layout = self.storage.layout().clone();
+        let state = State::new(self.plan, resolved, layout, files, software);
         let text = serde_json::to_string_pretty(&state).map_err(|error| {
             let message = format!("Couldn't save what was installed: {error}.");
             Failure::problem("state_not_saved", message)
@@ -475,6 +471,7 @@ impl Work for Installer<'_> {
             Action::CreateImage { size, .. } => self.storage.create_image(size),
             Action::FinishImage { path, format } => self.storage.finish_image(path, *format),
             Action::Partition { .. } => self.storage.partition(),
+            Action::Raid { .. } => self.storage.combine(),
             Action::Encrypt { .. } => self.storage.encrypt(),
             Action::Format { .. } => self.storage.format(),
             Action::Shrink { .. } => self.storage.shrink(),
@@ -562,7 +559,8 @@ impl Work for Installer<'_> {
                 self.write_state()?;
                 // Last, so that everything written so far gets a label.
                 if self.resolved.target.distro == DistroName::Fedora {
-                    fedora::label_files(chroot, self.fat_kernels_mount())?;
+                    let (labeled, unlabeled) = self.storage.mount_points()?;
+                    fedora::label_files(chroot, &labeled, &unlabeled)?;
                 }
                 Ok(())
             }
@@ -578,6 +576,7 @@ impl Work for Installer<'_> {
         match &step.action {
             Action::CreateImage { .. } => self.storage.attach_image(),
             Action::Partition { .. } => self.storage.find_partitions(),
+            Action::Raid { .. } => self.storage.assemble(),
             Action::Encrypt { .. } => self.storage.open(),
             Action::Mount => {
                 self.storage.mount()?;

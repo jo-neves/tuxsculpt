@@ -641,10 +641,15 @@ fn plan_config(args: &ConfigArgs) -> (Result<Plan, Unplanned>, String) {
             Err(unplanned) => return (Err(unplanned), String::new()),
         }
     }
-    let (hardware, note) = match hardware(args.hardware.as_deref()) {
+    let (mut hardware, note) = match hardware(args.hardware.as_deref()) {
         Ok(found) => found,
         Err(problem) => return fail(problem),
     };
+    if let Some(hardware) = hardware.as_mut().filter(|_| args.hardware.is_none())
+        && let Err(unplanned) = find_kept(&config, hardware)
+    {
+        return (Err(unplanned), note);
+    }
     let config = match &hardware {
         // As "apply" does, so that the plan is the same one.
         Some(hardware) if args.hardware.is_none() && hardware.host.is_some() => {
@@ -667,6 +672,29 @@ fn plan_change(config: &Config, mode: Option<ModeArg>) -> Result<Option<Plan>, U
         code: install::exit_code(stop.reason),
         problems: stop.problems,
     })
+}
+
+/// Finds the folders to keep on this computer, and adds them to `hardware`.
+#[cfg(target_os = "linux")]
+fn find_kept(config: &Config, hardware: &mut Hardware) -> Result<(), Unplanned> {
+    exec::find_kept(
+        config,
+        hardware,
+        &crate::readiness::Secrets::from_environment(),
+    )
+    .map_err(|stop| Unplanned {
+        code: install::exit_code(stop.reason),
+        problems: stop.problems,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "looking for them on Linux can fail"
+)]
+fn find_kept(_config: &Config, _hardware: &mut Hardware) -> Result<(), Unplanned> {
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

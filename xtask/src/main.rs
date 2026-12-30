@@ -19,6 +19,8 @@ mod manage;
 mod privacy;
 mod release;
 #[cfg(unix)]
+mod storage;
+#[cfg(unix)]
 mod toolbox;
 #[cfg(unix)]
 mod upgrades;
@@ -51,6 +53,7 @@ const USAGE: &str = "Usage:
   cargo xtask upgrades --check [name...]  Only migrate and upgrade what the last run installed
   cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
   cargo xtask privacy --check [name...] Only check what the last run installed
+  cargo xtask storage <iso> [name...]   Reinstall without losing /home, and start a mirror with 1 disk
   cargo xtask toolbox [--release] [--t2]  Build the toolbox and the live ISO, with Podman. --t2 is for Macs with a T2 chip
   cargo xtask toolbox sources [--t2]    Download the source code of everything in the last build
   cargo xtask toolbox sources --check [--t2]  Only check that it can still be downloaded
@@ -116,6 +119,7 @@ fn machine_task(args: &[&str]) -> Result<String, String> {
         ["upgrades", iso, names @ ..] => upgrades::run(Path::new(iso), None, names),
         ["privacy", "--check", names @ ..] => privacy::check(names),
         ["privacy", iso, names @ ..] => privacy::run(Path::new(iso), names),
+        ["storage", iso, names @ ..] => storage::run(Path::new(iso), names),
         ["toolbox", "test", names @ ..] => toolbox::test(names),
         ["toolbox", "sources", "--check", options @ ..] => toolbox::sources(options, true),
         ["toolbox", "sources", options @ ..] => toolbox::sources(options, false),

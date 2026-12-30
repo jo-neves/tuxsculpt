@@ -760,6 +760,84 @@ fn raid_must_fit_the_disks_and_filesystem() {
     }
 }
 
+fn raid1(changes: &Value) -> Value {
+    let raid = json!({ "level": "raid1", "disks": [DISK, "/dev/disk/by-id/b"] });
+    merged(json!({ "disk": { "raid": raid } }), changes)
+}
+
+fn merged(mut config: Value, changes: &Value) -> Value {
+    json_patch::merge(&mut config, changes);
+    config
+}
+
+/// Checks that a config has no errors. Warnings are fine.
+#[track_caller]
+fn assert_valid(distro: &str, changes: &Value) {
+    let mut hardware = computer(&[]);
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    let found = check_on(distro, changes, Some(&hardware));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:#?}");
+}
+
+#[test]
+fn only_grub_starts_an_array_on_old_computers() {
+    let limine =
+        |firmware: &str| raid1(&json!({ "boot": { "firmware": firmware, "loader": "limine" } }));
+    assert_error("arch", &limine("bios"), "raid_needs_grub", "boot.loader");
+    assert_valid("arch", &limine("uefi"));
+    let grub = raid1(&json!({ "boot": { "firmware": "bios", "loader": "grub" } }));
+    assert_valid("arch", &grub);
+}
+
+#[test]
+fn btrfs_cannot_combine_everything_itself() {
+    let native = |changes: &Value| {
+        let disk = json!({ "disk": { "filesystem": "btrfs", "raid": { "backend": "native" } } });
+        raid1(&merged(disk, changes))
+    };
+    let encrypted = json!({ "encryption": { "luks": true, "passphrase": { "secret": "disk" } } });
+    assert_error(
+        "arch",
+        &native(&encrypted),
+        "native_raid_not_encrypted",
+        "disk.raid.backend",
+    );
+    let swap = json!({ "disk": { "swap": { "type": "file", "size": "2G" } } });
+    assert_error(
+        "arch",
+        &native(&swap),
+        "swap_file_on_native_raid",
+        "disk.swap.type",
+    );
+    assert_warning(
+        "arch",
+        &native(&json!({})),
+        "native_raid_needs_every_disk",
+        "disk.raid.backend",
+    );
+    assert_valid("arch", &raid1(&encrypted));
+}
+
+#[test]
+fn raid0_says_that_1_disk_can_lose_everything() {
+    let raid0 = raid1(&json!({ "disk": { "raid": { "level": "raid0" } } }));
+    assert_warning("arch", &raid0, "raid0_has_no_copy", "disk.raid.level");
+}
+
+#[test]
+fn a_small_disk_limits_the_whole_array() {
+    let mut hardware = computer(&[]);
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    hardware.disks[1].size_bytes = 5_000_000_000;
+    assert_eq!(
+        errors_on(&raid1(&json!({})), &hardware),
+        one("disk_too_small", "disk.raid.disks")
+    );
+    // Together, they have room.
+    let raid0 = raid1(&json!({ "disk": { "raid": { "level": "raid0" } } }));
+    assert_eq!(errors_on(&raid0, &hardware), []);
+}
+
 #[test]
 fn raid_needs_different_whole_disks_that_exist() {
     let mut hardware = windows_computer("ntfs");
@@ -799,6 +877,121 @@ fn a_manual_layout_needs_one_root_partition() {
         ])),
         "duplicate_mount",
         "disk.partitions[1].mount",
+    );
+}
+
+/// Returns a layout with a new EFI partition, `more`, and a new root partition.
+fn new_layout(esp: &str, more: &[Value], other: &Value) -> Value {
+    let mut partitions =
+        vec![json!({ "action": "create", "mount": esp, "filesystem": "vfat", "size": "1G" })];
+    partitions.extend_from_slice(more);
+    partitions.push(json!({ "action": "create", "mount": "/", "filesystem": "ext4" }));
+    let mut changes = json!({ "disk": { "scheme": "manual", "partitions": partitions } });
+    json_patch::merge(&mut changes, other);
+    changes
+}
+
+#[test]
+fn a_manual_layout_has_the_partitions_that_the_bootloader_needs() {
+    let grub = json!({ "boot": { "loader": "grub" } });
+    let systemd = json!({ "boot": { "loader": "systemd-boot" } });
+    for (distro, esp, other, is_fine) in [
+        ("arch", "/boot/efi", &grub, true),
+        ("arch", "/boot", &grub, false),
+        ("arch", "/efi", &grub, false),
+        ("arch", "/boot", &systemd, true),
+        ("arch", "/boot/efi", &systemd, false),
+        ("fedora", "/boot/efi", &systemd, true),
+        ("fedora", "/boot", &systemd, false),
+    ] {
+        let found = check_on(distro, &new_layout(esp, &[], other), Some(&computer(&[])));
+        let has_error = found
+            .iter()
+            .any(|problem| problem.code == "other_efi_mount");
+        assert_eq!(!has_error, is_fine, "{distro} {esp} {found:#?}");
+    }
+}
+
+#[test]
+fn grub_cannot_read_kernels_from_an_encrypted_root_partition() {
+    let encrypted = json!({
+        "boot": { "loader": "grub" },
+        "encryption": { "luks": true, "passphrase": { "secret": "disk" } },
+    });
+    assert_eq!(
+        errors_on(&new_layout("/boot/efi", &[], &encrypted), &computer(&[])),
+        one("no_boot_partition", "disk.partitions")
+    );
+    let boot = json!({ "action": "create", "mount": "/boot", "filesystem": "ext4", "size": "1G" });
+    let layout = new_layout("/boot/efi", &[boot], &encrypted);
+    assert_eq!(errors_on(&layout, &computer(&[])), []);
+}
+
+#[test]
+fn only_1_new_partition_on_a_disk_gets_the_remaining_space() {
+    let home = json!({ "action": "create", "mount": "/home", "filesystem": "ext4" });
+    assert_eq!(
+        errors_on(
+            &new_layout(
+                "/boot/efi",
+                std::slice::from_ref(&home),
+                &json!({ "boot": { "loader": "grub" } })
+            ),
+            &computer(&[])
+        ),
+        one("several_without_size", "disk.partitions[2].size")
+    );
+    let mut hardware = computer(&[]);
+    add_disk(&mut hardware, "/dev/sda", "/dev/disk/by-id/b");
+    let mut home = home;
+    home["disk"] = json!("/dev/disk/by-id/b");
+    let layout = new_layout(
+        "/boot/efi",
+        &[home],
+        &json!({ "boot": { "loader": "grub" } }),
+    );
+    assert_eq!(errors_on(&layout, &hardware), []);
+}
+
+#[test]
+fn a_kept_partition_needs_a_filesystem_that_can_be_mounted() {
+    let keep = |changes: Value| {
+        let mut home = json!({ "action": "keep", "mount": "/data", "device": "/dev/nvme0n1p2" });
+        json_patch::merge(&mut home, &changes);
+        manual(&[
+            home,
+            json!({ "action": "create", "mount": "/", "filesystem": "ext4", "size": "50G" }),
+        ])
+    };
+    for (filesystem, changes, code) in [
+        ("ext4", json!({}), None),
+        ("ntfs", json!({}), Some("unusable_filesystem")),
+        (
+            "ext4",
+            json!({ "filesystem": "xfs" }),
+            Some("other_filesystem"),
+        ),
+        (
+            "crypto_LUKS",
+            json!({ "filesystem": "ext4" }),
+            Some("needs_encryption"),
+        ),
+    ] {
+        let found = errors_on(&keep(changes), &windows_computer(filesystem));
+        let codes: Vec<_> = found.iter().map(|(code, _)| *code).collect();
+        assert_eq!(codes, Vec::from_iter(code), "{filesystem}");
+    }
+    // Only opening it would tell what's inside.
+    let boot = json!({ "action": "create", "mount": "/boot", "filesystem": "ext4", "size": "1G" });
+    let mut layout = keep(json!({}));
+    layout["disk"]["partitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(boot);
+    layout["encryption"] = json!({ "luks": true, "passphrase": { "secret": "disk" } });
+    assert_eq!(
+        errors_on(&layout, &windows_computer("crypto_LUKS")),
+        one("missing_field", "disk.partitions[1].filesystem")
     );
 }
 
@@ -2107,7 +2300,7 @@ fn every_example_is_valid() {
         let set = match name {
             // "localmodconfig" needs the computer.
             "source-kernel" => vec!["kernel.config.base=distro".to_owned()],
-            // Shows every field, including this one, which doesn't work yet.
+            // Shows every field, but folders can't be kept on disks that are combined.
             "full" => vec!["disk.keep=null".to_owned()],
             _ => Vec::new(),
         };
@@ -2133,11 +2326,122 @@ fn one(code: &'static str, path: &str) -> Vec<(&'static str, Option<String>)> {
     vec![(code, Some(path.to_owned()))]
 }
 
+/// A computer whose second partition is btrfs, with `/home` where `folder` says.
+fn computer_with_home(folder: &Value) -> Hardware {
+    let home = json!({ "path": "/home", "device": format!("{DISK}-part2"), "filesystem": "btrfs" });
+    let mut hardware = windows_computer("btrfs");
+    hardware.folders = Some(vec![serde_json::from_value(merged(home, folder)).unwrap()]);
+    hardware
+}
+
+fn keep(changes: &Value) -> Value {
+    merged(
+        json!({ "disk": { "keep": ["/home"], "filesystem": "btrfs" } }),
+        changes,
+    )
+}
+
 #[test]
-fn keeping_folders_is_refused_until_it_works() {
+fn only_folders_that_were_found_can_be_kept() {
     assert_eq!(
-        errors_on(&json!({ "disk": { "keep": ["/home"] } }), &computer(&[])),
-        one("not_supported_yet", "disk.keep")
+        errors_on(&keep(&json!({})), &computer(&[])),
+        one("kept_folders_unknown", "disk.keep")
+    );
+    let hardware = computer_with_home(&json!({}));
+    assert_eq!(errors_on(&keep(&json!({})), &hardware), []);
+}
+
+#[test]
+fn folders_of_the_system_cannot_be_kept() {
+    let hardware = computer_with_home(&json!({}));
+    for path in [
+        "/",
+        "/etc",
+        "/etc/ssh",
+        "/usr/local",
+        "/var",
+        "/var/lib",
+        "/var/lib/dpkg",
+        "/boot",
+    ] {
+        assert_eq!(
+            errors_on(&json!({ "disk": { "keep": [path] } }), &hardware),
+            one("folder_not_kept", "disk.keep[0]"),
+            "{path}"
+        );
+    }
+    for path in ["/srv", "/var/lib/docker"] {
+        let changes = json!({ "disk": { "keep": [path] } });
+        assert_eq!(errors_on(&changes, &hardware), [], "{path}");
+    }
+}
+
+#[test]
+fn folders_are_only_kept_when_1_disk_is_reinstalled() {
+    let hardware = computer_with_home(&json!({}));
+    let manual = json!({ "disk": { "scheme": "manual", "partitions": [
+        { "action": "keep", "device": format!("{DISK}-part1"), "mount": "/boot/efi" },
+        { "action": "format", "device": format!("{DISK}-part2"), "mount": "/" },
+    ] } });
+    let raid =
+        json!({ "disk": { "raid": { "level": "raid1", "disks": [DISK, "/dev/disk/by-id/b"] } } });
+    for changes in [manual, raid] {
+        let found = errors_on(&keep(&changes), &hardware);
+        assert!(
+            found.contains(&one("keep_needs_auto_layout", "disk.keep")[0]),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_folder_decides_encryption_and_filesystem() {
+    let encrypted = json!({ "encryption": { "luks": true, "passphrase": { "secret": "disk" } } });
+    let locked = computer_with_home(&json!({ "encrypted": true }));
+    assert_eq!(
+        errors_on(&keep(&json!({})), &locked),
+        one("needs_encryption", "disk.keep")
+    );
+    assert_eq!(errors_on(&keep(&encrypted), &locked), []);
+
+    let shared = json!({ "subvolume": "home", "with_system": true });
+    let shared = computer_with_home(&shared);
+    assert_eq!(
+        errors_on(&keep(&encrypted), &shared),
+        one("kept_not_encrypted", "disk.keep")
+    );
+    let ext4 = keep(&json!({ "disk": { "filesystem": "ext4" } }));
+    assert_eq!(
+        errors_on(&ext4, &shared),
+        one("other_filesystem", "disk.filesystem")
+    );
+    let taken = keep(&json!({ "disk": { "subvolumes": [{ "name": "home", "mount": "/" }] } }));
+    assert_eq!(
+        errors_on(&taken, &shared),
+        one("duplicate_subvolume", "disk.subvolumes")
+    );
+}
+
+#[test]
+fn dotfiles_that_replace_kept_files_are_a_warning() {
+    let dotfiles =
+        json!({ "dotfiles": { "repo": "https://example.com/dotfiles", "method": "stow" } });
+    let hardware = computer_with_home(&json!({}));
+    let found = check_on("arch", &keep(&dotfiles), Some(&hardware));
+    let found = found
+        .iter()
+        .find(|problem| problem.code == "dotfiles_replace_files");
+    assert!(!found.unwrap().is_error());
+}
+
+#[test]
+fn a_large_kept_partition_leaves_too_little_room() {
+    let mut hardware = computer_with_home(&json!({}));
+    let size = hardware.disks[0].size_bytes;
+    hardware.disks[0].partitions[1].size_bytes = size - 2_000_000_000;
+    assert_eq!(
+        errors_on(&keep(&json!({})), &hardware),
+        one("disk_too_small", "disk.target")
     );
 }
 
@@ -2195,7 +2499,7 @@ fn partitions_in_a_manual_layout_must_exist() {
 fn a_partition_can_only_be_listed_once() {
     let changes = manual(&[
         json!({ "action": "format", "device": "/dev/nvme0n1p2", "mount": "/", "filesystem": "ext4" }),
-        json!({ "action": "keep", "device": format!("{DISK}-part2"), "mount": "/home" }),
+        json!({ "action": "keep", "device": format!("{DISK}-part2") }),
     ]);
     assert_eq!(
         errors_on(&changes, &windows_computer("ntfs")),
@@ -2238,11 +2542,10 @@ fn a_manual_layout_on_uefi_needs_an_efi_partition() {
             "disk": { "scheme": "manual", "partitions": [root, efi] },
         })
     };
-    let hardware = windows_computer("ntfs");
+    let hardware = windows_computer("ext4");
     let create = |mount: &str, filesystem: &str| json!({ "action": "create", "mount": mount, "filesystem": filesystem, "size": "1G" });
-    let keep = |device: &str| json!({ "action": "keep", "device": device, "mount": "/efi" });
+    let keep = |device: &str| json!({ "action": "keep", "device": device, "mount": "/boot/efi" });
     for fine in [
-        with("uefi", create("/boot", "vfat")),
         with("uefi", create("/boot/efi", "vfat")),
         with("uefi", keep("/dev/nvme0n1p1")),
         with("bios", create("/home", "ext4")),
@@ -2608,4 +2911,31 @@ fn macos_can_make_its_own_partition_smaller_when_it_has_room() {
     computer.disks[0].size_bytes += 100 << 30;
     let found = check_on("arch", &wanting("100G"), Some(&computer));
     assert!(!found.iter().any(Diagnostic::is_error), "{found:?}");
+}
+
+#[test]
+fn a_label_has_to_fit_even_when_nothing_mounts_the_partition() {
+    let data = json!({
+        "action": "create", "filesystem": "vfat", "size": "1G", "label": "much too long",
+    });
+    let grub = json!({ "boot": { "loader": "grub" } });
+    assert_eq!(
+        errors_on(&new_layout("/boot/efi", &[data], &grub), &computer(&[])),
+        one("label_too_long", "disk.partitions[1].label")
+    );
+}
+
+#[test]
+fn dotfiles_also_replace_files_in_the_kept_folder_of_1_user() {
+    let changes = json!({
+        "disk": { "keep": ["/home/me"] },
+        "dotfiles": { "repo": "https://example.com/dotfiles", "method": "stow" },
+    });
+    let hardware = computer_with_home(&json!({ "path": "/home/me" }));
+    let found = check_on("arch", &keep(&changes), Some(&hardware));
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.code == "dotfiles_replace_files")
+    );
 }

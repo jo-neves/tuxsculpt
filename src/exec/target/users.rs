@@ -45,6 +45,12 @@ pub(in crate::exec) fn create(
         if let Some(full_name) = &account.full_name {
             args.extend(["--comment", full_name.as_str()]);
         }
+        let ids = ids(chroot, name)?;
+        for (option, id) in [("--uid", &ids.user), ("--gid", &ids.group)] {
+            if let Some(id) = id {
+                args.extend([option, id]);
+            }
+        }
         args.extend(["--", name]);
         chroot.run("useradd", args)?;
     }
@@ -52,6 +58,85 @@ pub(in crate::exec) fn create(
         allow_admins(chroot, tool, admin_group(distro))?;
     }
     allow_keys(chroot, account)
+}
+
+/// The IDs to give to a new user. `useradd` chooses the ones that are missing.
+#[derive(Debug)]
+struct Ids {
+    user: Option<String>,
+    group: Option<String>,
+}
+
+/// Returns the IDs that own a user's home folder already, so that they can use their files again. A
+/// user without a folder never gets the IDs of someone else's.
+fn ids(chroot: Chroot, name: &str) -> Result<Ids, Failure> {
+    let folder = home_folder(name);
+    let owner = match chroot.run("stat", ["-c", "%u %g", "--", &folder]) {
+        Ok(owner) => owner,
+        Err(Failure::Problem(_)) => String::new(),
+        Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+    };
+    let owner = owner.trim().split_once(' ').and_then(|(user, group)| {
+        let is_person = |id: &u32| USER_IDS.contains(id);
+        let user = user.parse().ok().filter(is_person)?;
+        Some((user, group.parse().ok().filter(is_person)))
+    });
+    let users = taken(chroot, "passwd")?;
+    let Some((user, group)) = owner else {
+        return Ok(Ids {
+            user: free_id(chroot, &users)?,
+            group: None,
+        });
+    };
+    if users.iter().any(|(_, id)| *id == user) {
+        tracing::warn!(folder, user, "Someone else has the ID that owns the folder");
+        return Ok(Ids {
+            user: free_id(chroot, &users)?,
+            group: None,
+        });
+    }
+    let groups = taken(chroot, "group")?;
+    let group = match (group, groups.iter().find(|(_, id)| Some(*id) == group)) {
+        (Some(group), None) => {
+            let group = group.to_string();
+            chroot.run("groupadd", ["--gid", &group, "--", name])?;
+            Some(group)
+        }
+        // From before an interruption.
+        (Some(group), Some((owner, _))) if owner == name => Some(group.to_string()),
+        // The user gets a new group of their own.
+        _ => None,
+    };
+    Ok(Ids {
+        user: Some(user.to_string()),
+        group,
+    })
+}
+
+/// Returns an ID for a user without a folder, when the next one of `useradd` may own a folder.
+fn free_id(chroot: Chroot, users: &[(String, u32)]) -> Result<Option<String>, Failure> {
+    let list = "/home -mindepth 1 -maxdepth 1 -type d -exec stat -c %u -- {} +";
+    let owners = chroot.run("find", list.split(' '))?;
+    let is_taken = |id: &u32| users.iter().any(|(_, taken)| taken == id);
+    let owners = owners.lines().filter_map(|id| id.trim().parse().ok());
+    let owners: Vec<u32> = owners
+        .filter(|id| USER_IDS.contains(id) && !is_taken(id))
+        .collect();
+    if owners.is_empty() {
+        return Ok(None);
+    }
+    let mut free = USER_IDS.filter(|id| !is_taken(id) && !owners.contains(id));
+    Ok(free.next().map(|id| id.to_string()))
+}
+
+/// Returns the names and IDs in `/etc/passwd` or `/etc/group`.
+fn taken(chroot: Chroot, database: &str) -> Result<Vec<(String, u32)>, Failure> {
+    let list = chroot.run("getent", [database])?;
+    let entry = |line: &str| {
+        let mut fields = line.split(':');
+        Some((fields.next()?.to_owned(), fields.nth(1)?.parse().ok()?))
+    };
+    Ok(list.lines().filter_map(entry).collect())
 }
 
 /// Changes the settings of a user who's there already.
@@ -146,6 +231,20 @@ fn allow_keys(chroot: Chroot, account: &Account) -> Result<(), Failure> {
     }
     create_ssh_folder(chroot, name)?;
     let file = format!("{}/.ssh/authorized_keys", home_folder(name));
+    if chroot.runner.is_kept(&file) {
+        let mut all = chroot.run("cat", ["--", &file])?;
+        if !all.is_empty() && !all.ends_with('\n') {
+            all.push('\n');
+        }
+        for key in keys.lines() {
+            if !all.lines().any(|line| line == key) {
+                all.push_str(key);
+                all.push('\n');
+            }
+        }
+        // It isn't recorded, because the other keys in it would go when a change removes it.
+        return chroot.give_to_user(name, &file, "0600", all);
+    }
     chroot.write_for_user(name, &file, "0600", keys)
 }
 
@@ -358,6 +457,67 @@ mod tests {
             "--owner ana --group ana --mode 0600 -- /dev/stdin /home/ana/.ssh/authorized_keys",
         );
         assert!(file.has_input("ssh-ed25519 AAAA ana\nssh-ed25519 BBBB\n"));
+    }
+
+    #[test]
+    fn keys_in_a_kept_home_folder_still_work() {
+        let runner = Recorder::default()
+            .fail("id --user")
+            .keep("/home/ana/.ssh/authorized_keys")
+            .answer("cat --", "ssh-ed25519 OLD\nssh-ed25519 BBBB");
+        let keys = json!({ "ssh_keys": ["ssh-ed25519 AAAA ana", "ssh-ed25519 BBBB"] });
+        let chroot = Chroot { runner: &runner };
+        let tool = PrivilegeTool::Sudo;
+        create(chroot, &account(&keys), tool, None, DistroName::Arch).unwrap();
+        let file = runner.find("/dev/stdin /home/ana/.ssh/authorized_keys");
+        assert!(file.has_input("ssh-ed25519 OLD\nssh-ed25519 BBBB\nssh-ed25519 AAAA ana\n"));
+        assert!(file.writes().is_none());
+    }
+
+    /// Creates a user where `/home` is kept.
+    fn returning(runner: Recorder) -> Recorder {
+        let runner = runner.fail("id --user").answer(
+            "getent",
+            "root:x:0:0::/root:/bin/sh\nrui:x:1000:1000::/home/rui:/bin/sh\n",
+        );
+        let chroot = Chroot { runner: &runner };
+        let tool = PrivilegeTool::Sudo;
+        create(chroot, &account(&json!({})), tool, None, DistroName::Arch).unwrap();
+        runner
+    }
+
+    #[test]
+    fn a_returning_user_gets_the_ids_that_own_their_files() {
+        let runner = returning(Recorder::default().answer("stat -c \"%u %g\"", "1003 1004\n"));
+        runner.find("groupadd --gid 1004 -- ana");
+        runner.find("useradd --create-home --uid 1003 --gid 1004 -- ana");
+
+        // A group that others are in can't be the user's own.
+        let runner = returning(Recorder::default().answer("stat -c \"%u %g\"", "1003 100\n"));
+        runner.find("useradd --create-home --uid 1003 -- ana");
+
+        // Root owns it, or someone who's there already.
+        for owner in ["0 0\n", "1000 1000\n"] {
+            let runner = returning(Recorder::default().answer("stat -c \"%u %g\"", owner));
+            runner.find("useradd --create-home -- ana");
+        }
+    }
+
+    #[test]
+    fn a_new_user_never_owns_someone_elses_folder() {
+        let runner = Recorder::default()
+            .fail("stat -c \"%u %g\"")
+            .answer("find /home", "1000\n1001\n1003\n");
+        returning(runner).find("useradd --create-home --uid 1002 -- ana");
+        let runner = Recorder::default()
+            .fail("stat -c \"%u %g\"")
+            .answer("find /home", "1000\n");
+        returning(runner).find("useradd --create-home -- ana");
+        // Also when the user's own folder belongs to someone who's there already.
+        let runner = Recorder::default()
+            .answer("stat -c \"%u %g\"", "1000 1000\n")
+            .answer("find /home", "1000\n1001\n");
+        returning(runner).find("useradd --create-home --uid 1002 -- ana");
     }
 
     #[test]

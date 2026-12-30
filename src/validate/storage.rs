@@ -11,10 +11,10 @@ use crate::{
     config::{
         storage::{
             Clock, Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid,
-            RaidBackend, RaidDisks, Subvolume, SwapKind, UnlockMethod,
+            RaidBackend, RaidDisks, RaidLevel, Subvolume, SwapKind, UnlockMethod,
         },
-        system::{Firmware, SnapshotTool},
-        text::{DevicePath, DiskTarget, Size},
+        system::{Bootloader, Firmware, SnapshotTool},
+        text::{AbsolutePath, DevicePath, DiskTarget, Size},
     },
     detect::{self, Hardware, Host},
     diagnostic::Diagnostic,
@@ -22,6 +22,40 @@ use crate::{
 };
 
 const GB: u64 = 1_000_000_000;
+
+/// Returns why a folder can't stay when the system is replaced, if there's a reason.
+fn never_kept(path: &str) -> Option<&'static str> {
+    const REPLACED: [&str; 19] = [
+        "/bin",
+        "/boot",
+        "/dev",
+        "/efi",
+        "/etc",
+        "/lib",
+        "/lib64",
+        "/proc",
+        "/run",
+        "/sbin",
+        "/sys",
+        "/tmp",
+        "/usr",
+        "/.snapshots",
+        // What's installed, which has to match the new system.
+        "/var/lib/apt",
+        "/var/lib/dpkg",
+        "/var/lib/pacman",
+        "/var/lib/rpm",
+        "/var/lib/tuxsculpt",
+    ];
+    let path = path.trim_end_matches('/');
+    if matches!(path, "" | "/var" | "/var/lib") {
+        return Some("it's a part of the system that's replaced");
+    }
+    let is_replaced = REPLACED
+        .iter()
+        .any(|folder| Path::new(path).starts_with(folder));
+    is_replaced.then_some("it belongs to the system that's replaced")
+}
 const SERVER_GB: u64 = 8;
 const DESKTOP_GB: u64 = 25;
 
@@ -37,15 +71,112 @@ impl Checker<'_> {
         self.raid(disk);
         self.layout(disk);
         self.dual_boot(disk);
-        if disk.keep.is_some() {
+        self.kept_folders(disk);
+    }
+
+    /// Checks that the folders in `keep` can stay, and that something looked for them.
+    fn kept_folders(&mut self, disk: &Disk) {
+        const PATH: &str = "disk.keep";
+        let kept = disk.kept();
+        if kept.is_empty() {
+            return;
+        }
+        for (index, path) in kept.iter().enumerate() {
+            if let Some(reason) = never_kept(path.as_str()) {
+                let message = format!("{} can't be kept, because {reason}.", path.as_str());
+                self.report(
+                    Diagnostic::error("folder_not_kept", &format!("{PATH}[{index}]"), message)
+                        .fix("Only keep folders with your own files, such as /home."),
+                );
+            }
+        }
+        if self.resolved.is_image() || disk.raid.is_some() || disk.scheme != Some(DiskScheme::Auto)
+        {
             self.report(
                 Diagnostic::error(
-                    "not_supported_yet",
-                    "disk.keep",
-                    "tuxsculpt can't keep folders while reinstalling yet.".to_owned(),
+                    "keep_needs_auto_layout",
+                    PATH,
+                    "Folders can only be kept when a single disk is reinstalled with the \"auto\" layout."
+                        .to_owned(),
                 )
-                .fix("If the folder has its own partition, set \"scheme\" to \"manual\" and mark that partition as \"keep\"."),
+                .fix("Remove \"keep\". With \"scheme\" set to \"manual\", mark the partition as \"keep\" instead."),
             );
+            return;
+        }
+        let hardware = self.resolved.hardware.as_ref();
+        let Some(folders) = hardware.and_then(|hardware| hardware.folders.clone()) else {
+            self.report(
+                Diagnostic::error(
+                    "kept_folders_unknown",
+                    PATH,
+                    "tuxsculpt couldn't look for the folders to keep.".to_owned(),
+                )
+                .fix("Run the same command with sudo on the computer to reinstall, from a Linux live system."),
+            );
+            return;
+        };
+        // It can also be the folder of 1 user.
+        let is_home = |path: &AbsolutePath| {
+            let (path, home) = (Path::new(path.as_str()), Path::new("/home"));
+            home.starts_with(path) || path.starts_with(home)
+        };
+        if self.config.dotfiles.is_some() && kept.iter().any(is_home) {
+            let message = "Dotfiles replace the files with the same names in the kept /home.";
+            self.report(
+                Diagnostic::warning("dotfiles_replace_files", "dotfiles", message.to_owned())
+                    .fix("To keep your own versions, remove \"dotfiles\"."),
+            );
+        }
+        let encryption = self.config.encryption.as_ref();
+        let is_encrypted = encryption.is_some_and(|encryption| encryption.luks == Some(true));
+        for folder in &folders {
+            let path = &folder.path;
+            if folder.encrypted && !is_encrypted {
+                self.report(super::partitions::kept_is_encrypted(PATH));
+            }
+            if is_encrypted && !folder.encrypted {
+                let message = format!("{path} isn't encrypted, and keeping it can't change that.");
+                let problem = if folder.with_system {
+                    // The new system goes on the same partition.
+                    Diagnostic::error("kept_not_encrypted", PATH, message)
+                        .fix("Remove \"encryption\", or copy your files to another disk and reinstall without \"keep\".")
+                } else {
+                    Diagnostic::warning("kept_not_encrypted", PATH, message)
+                        .fix("To encrypt it, copy your files to another disk and reinstall without \"keep\".")
+                };
+                self.report(problem);
+            }
+            if folder.with_system && folder.filesystem != self.resolved.filesystem {
+                let message = format!(
+                    "{path} is on the same {} partition as the old system, so the new one has to use that too.",
+                    folder.filesystem.driver()
+                );
+                self.report(
+                    Diagnostic::error("other_filesystem", "disk.filesystem", message).fix(format!(
+                        "Set \"filesystem\" to \"{}\".",
+                        folder.filesystem.driver()
+                    )),
+                );
+            }
+            let has_other_mount = |subvolume: &&Subvolume| {
+                Some(subvolume.name.trim_matches('/')) == folder.subvolume.as_deref()
+                    && subvolume.mount.as_str() != path
+            };
+            if folder.with_system
+                && disk
+                    .subvolumes
+                    .iter()
+                    .flatten()
+                    .any(|found| has_other_mount(&found))
+            {
+                let name = folder.subvolume.clone().unwrap_or_default();
+                let message =
+                    format!("The subvolume \"{name}\" already has {path}, which is kept.");
+                self.report(
+                    Diagnostic::error("duplicate_subvolume", "disk.subvolumes", message)
+                        .fix("Give the new subvolume another name."),
+                );
+            }
         }
     }
 
@@ -152,12 +283,31 @@ impl Checker<'_> {
                 disk.size_bytes.saturating_sub(used)
             });
             (free, "dual_boot.linux_size")
+        } else if let Some(raid) = &disk.raid {
+            (self.array_size(raid), "disk.raid.disks")
         } else {
             (
                 self.target_disk().map(|disk| disk.size_bytes),
                 "disk.target",
             )
         };
+        // The room of a kept partition isn't free.
+        let kept = self.resolved.hardware.as_ref();
+        let kept = kept.filter(|_| !disk.kept().is_empty());
+        let folders = kept.and_then(|hardware| hardware.folders.as_ref());
+        let kept_bytes: u64 = folders
+            .into_iter()
+            .flatten()
+            .filter(|folder| !folder.with_system)
+            .filter_map(|folder| {
+                self.target_disk()?
+                    .partitions
+                    .iter()
+                    .find(|found| found.is_at(&folder.device))
+            })
+            .map(|partition| partition.size_bytes)
+            .sum();
+        let available = available.map(|bytes| bytes.saturating_sub(kept_bytes));
         let kernel = self.config.kernel.as_ref();
         let compiled = kernel.filter(|kernel| kernel.is_from_source());
         let mut needed = if self.has_desktop() {
@@ -196,12 +346,20 @@ impl Checker<'_> {
         }
     }
 
-    /// Returns whether 2 names are for the same disk.
-    fn is_same_disk(&self, one: &str, other: &str) -> bool {
-        one == other
-            || self
-                .known_disk(one)
-                .is_some_and(|disk| self.known_disk(other) == Some(disk))
+    /// Returns how much fits on an array. Each disk only gives as much as the smallest one has.
+    fn array_size(&self, raid: &Raid) -> Option<u64> {
+        let disks = raid.disks.as_ref()?.as_slice();
+        let sizes = disks
+            .iter()
+            .map(|disk| Some(self.known_disk(disk.as_str())?.size_bytes));
+        let smallest = sizes.collect::<Option<Vec<_>>>()?.into_iter().min()?;
+        let count = disks.len() as u64;
+        let filled = match raid.level? {
+            RaidLevel::Raid0 => count,
+            RaidLevel::Raid1 => 1,
+            RaidLevel::Raid10 => count / 2,
+        };
+        Some(smallest.saturating_mul(filled))
     }
 
     /// Checks that each subvolume has its own name and place.
@@ -322,6 +480,7 @@ impl Checker<'_> {
                 .fix("Set \"backend\" to \"mdadm\", or \"filesystem\" to \"btrfs\"."),
             );
         }
+        self.raid_limits(disk, raid);
         self.raid_disks(raid, disk.scheme == Some(DiskScheme::Auto));
         let target = disk.target.as_ref().map(DiskTarget::as_str);
         let includes_target = raid.disks.as_ref().is_none_or(|disks| {
@@ -338,6 +497,70 @@ impl Checker<'_> {
                     "The target disk isn't in the list of RAID disks.".to_owned(),
                 )
                 .fix("Add the disk in \"disk.target\" to \"disks\"."),
+            );
+        }
+    }
+
+    /// Checks what can't be combined with RAID, and says what it doesn't protect from.
+    fn raid_limits(&mut self, disk: &Disk, raid: &Raid) {
+        const PATH: &str = "disk.raid.backend";
+        const USE_MDADM: &str = "Set \"backend\" to \"mdadm\".";
+        let resolved = self.resolved;
+        if resolved.target.firmware == Firmware::Bios && resolved.loader != Bootloader::Grub {
+            self.report(
+                Diagnostic::error(
+                    "raid_needs_grub",
+                    "boot.loader",
+                    "On computers without UEFI, only GRUB can start from RAID.".to_owned(),
+                )
+                .fix("Set \"loader\" to \"grub\"."),
+            );
+        }
+        if raid.level == Some(RaidLevel::Raid0) {
+            self.report(
+                Diagnostic::warning(
+                    "raid0_has_no_copy",
+                    "disk.raid.level",
+                    "RAID 0 has no copy of your files. If any of its disks fails, you lose everything."
+                        .to_owned(),
+                )
+                .fix("Use \"raid1\" or \"raid10\" to keep working when a disk fails."),
+            );
+        }
+        if raid.backend != Some(RaidBackend::Native) || resolved.filesystem != Filesystem::Btrfs {
+            return;
+        }
+        let encryption = self.config.encryption.as_ref();
+        if encryption.is_some_and(|encryption| encryption.luks == Some(true)) {
+            self.report(
+                Diagnostic::error(
+                    "native_raid_not_encrypted",
+                    PATH,
+                    "tuxsculpt can't encrypt disks that btrfs combines itself.".to_owned(),
+                )
+                .fix(USE_MDADM),
+            );
+        }
+        let swap = disk.swap.as_ref().and_then(|swap| swap.kind);
+        if swap == Some(SwapKind::File) {
+            self.report(
+                Diagnostic::error(
+                    "swap_file_on_native_raid",
+                    "disk.swap.type",
+                    "btrfs can't have a swap file on several disks.".to_owned(),
+                )
+                .fix("Set \"type\" to \"partition\" or \"zram\", or the RAID \"backend\" to \"mdadm\"."),
+            );
+        }
+        if raid.level != Some(RaidLevel::Raid0) {
+            self.report(
+                Diagnostic::warning(
+                    "native_raid_needs_every_disk",
+                    PATH,
+                    "With btrfs' own RAID, your files survive a failed disk, but the system doesn't start without it."
+                        .to_owned(),
+                )
+                .fix("Set \"backend\" to \"mdadm\" to start with a disk missing."),
             );
         }
     }

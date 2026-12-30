@@ -11,7 +11,7 @@ use tuxsculpt::{
     config::{
         Config,
         layers::{preset, preset_names},
-        system::DistroName,
+        system::{DistroName, Firmware},
     },
     detect::{Hardware, Partition},
     plan::{NeedKind, PartitionFate, Plan, plan},
@@ -362,6 +362,97 @@ fn a_manual_layout_only_touches_marked_partitions() {
         .map(|partition| partition.fate)
         .collect();
     assert_eq!(fates, [PartitionFate::Keep, PartitionFate::Erase]);
+}
+
+/// A computer whose second partition is btrfs, with `/home` where `folder` says.
+fn computer_with_home(folder: &Value) -> Hardware {
+    let mut hardware = windows_computer("btrfs");
+    let mut home =
+        json!({ "path": "/home", "device": format!("{DISK}-part2"), "filesystem": "btrfs" });
+    json_patch::merge(&mut home, folder);
+    hardware.folders = Some(vec![serde_json::from_value(home).unwrap()]);
+    hardware
+}
+
+fn keep_home(changes: &Value) -> Config {
+    let mut keep = json!({ "disk": { "keep": ["/home"] } });
+    json_patch::merge(&mut keep, changes);
+    config("arch", &keep)
+}
+
+fn changes_of(plan: &Plan) -> Vec<(String, String)> {
+    let action = action(plan, "disk.partition");
+    let partitions = action["partitions"].as_array().unwrap();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let change = |partition: &Value| (text(&partition["change"]), text(&partition["name"]));
+    partitions.iter().map(change).collect()
+}
+
+#[test]
+fn a_kept_partition_stays_and_the_others_make_room() {
+    let hardware = computer_with_home(&json!({ "encrypted": true }));
+    let encrypted = json!({ "encryption": { "luks": true, "passphrase": { "secret": "disk" } } });
+    let plan = plan_on(&keep_home(&encrypted), Some(&hardware));
+    let expected = [
+        ("delete", "old-1"),
+        ("create", "esp"),
+        ("create", "boot"),
+        ("create", "root"),
+        ("keep", "home"),
+    ];
+    let expected = expected.map(|(change, name)| (change.to_owned(), name.to_owned()));
+    assert_eq!(changes_of(&plan), expected);
+    assert_eq!(partition(&plan, "home")["mount"], json!("/home"));
+    assert_eq!(partition(&plan, "home")["locked"], json!(true));
+    let fates: Vec<_> = plan.disks[0]
+        .partitions
+        .iter()
+        .map(|found| found.fate)
+        .collect();
+    assert_eq!(fates, [PartitionFate::Erase, PartitionFate::Keep]);
+    assert!(plan.erases_data);
+    let action = action(&plan, "disk.partition");
+    assert_eq!(action["erase_disk"], json!(false));
+}
+
+#[test]
+fn a_kept_subvolume_shares_its_partition_with_the_new_system() {
+    let hardware = computer_with_home(&json!({ "subvolume": "home", "with_system": true }));
+    let config = keep_home(&json!({ "disk": {
+        "filesystem": "btrfs",
+        "subvolumes": [{ "name": "@", "mount": "/" }, { "name": "@home", "mount": "/home" }],
+    } }));
+    let plan = plan_on(&config, Some(&hardware));
+    let expected = [("delete", "old-1"), ("create", "esp"), ("clear", "root")];
+    let expected = expected.map(|(change, name)| (change.to_owned(), name.to_owned()));
+    assert_eq!(changes_of(&plan), expected);
+    assert_eq!(partition(&plan, "root")["keeps"], json!(["home"]));
+    // The new system uses the old name.
+    let format = action(&plan, "disk.format");
+    assert_eq!(
+        format["subvolumes"],
+        json!([{ "name": "@", "mount": "/" }, { "name": "home", "mount": "/home" }])
+    );
+    assert_eq!(plan.disks[0].partitions[1].fate, PartitionFate::Erase);
+    assert_eq!(plan.disks[0].partitions[1].keeps, ["/home"]);
+    let step = plan
+        .steps
+        .iter()
+        .find(|step| step.id == "disk.format")
+        .unwrap();
+    assert_eq!(step.description, "Erase the old system except /home");
+    assert!(step.destroys_data);
+}
+
+#[test]
+fn the_new_system_never_lands_next_to_the_kept_subvolumes() {
+    let hardware = computer_with_home(&json!({ "subvolume": "@home", "with_system": true }));
+    let config = keep_home(&json!({ "disk": { "filesystem": "btrfs" } }));
+    let format = action(&plan_on(&config, Some(&hardware)), "disk.format");
+    assert_eq!(
+        format["subvolumes"],
+        json!([{ "name": "@", "mount": "/" }, { "name": "@home", "mount": "/home" }])
+    );
 }
 
 fn needs(plan: &Plan, kind: NeedKind) -> Vec<&str> {
@@ -969,6 +1060,7 @@ fn lists_every_disk_a_manual_layout_changes() {
     }];
     hardware.disks[2].partitions = vec![Partition {
         ids: Vec::new(),
+        filesystem: Some("ext4".to_owned()),
         ..kept
     }];
     let layout = manual(&[
@@ -1012,6 +1104,65 @@ fn a_manual_root_partition_is_formatted_without_naming_a_filesystem() {
     let formatted = action(&plan, "disk.format")["partitions"].clone();
     assert_eq!(formatted[0]["name"], "root");
     assert_eq!(formatted[0]["filesystem"], "ext4");
+}
+
+/// Returns the partitions of a plan, by name.
+#[track_caller]
+fn partition(plan: &Plan, name: &str) -> Value {
+    let partitions = action(plan, "disk.partition")["partitions"].clone();
+    let mut partitions = partitions.as_array().unwrap().iter();
+    let found = partitions.find(|partition| partition["name"] == name);
+    found.unwrap_or_else(|| panic!("no {name}")).clone()
+}
+
+#[test]
+fn a_manual_layout_names_the_partitions_that_start_the_system() {
+    let boot = json!({ "action": "create", "mount": "/boot", "filesystem": "ext4", "size": "1G" });
+    let plan = plan_on(
+        &config("arch", &manual(&[boot, root("ext4")])),
+        Some(&windows_computer("ntfs")),
+    );
+    // The config doesn't say what the kept one has.
+    assert_eq!(partition(&plan, "esp")["filesystem"], "vfat");
+    assert_eq!(partition(&plan, "esp")["change"], "keep");
+    assert_eq!(partition(&plan, "boot")["mount"], "/boot");
+    // systemd-boot reads kernels from it.
+    let esp = json!({ "action": "create", "mount": "/boot", "filesystem": "vfat", "size": "1G" });
+    let mut layout = json!({ "disk": { "scheme": "manual", "partitions": [esp, root("ext4")] } });
+    layout["boot"] = json!({ "loader": "systemd-boot" });
+    let plan = plan_on(&config("arch", &layout), Some(&computer(&[])));
+    assert_eq!(partition(&plan, "esp")["mount"], "/boot");
+}
+
+#[test]
+fn a_manual_layout_on_a_bios_computer_has_room_for_grub() {
+    let mut hardware = computer(&[]);
+    hardware.firmware = Firmware::Bios;
+    let layout = |table: &str| {
+        let disk = json!({ "scheme": "manual", "table": table, "partitions": [root("ext4")] });
+        let plan = plan_on(&config("arch", &json!({ "disk": disk })), Some(&hardware));
+        layout(&plan)
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layout("gpt"), ["bios", "root"]);
+    assert_eq!(layout("mbr"), ["root"]);
+}
+
+#[test]
+fn a_kept_encrypted_partition_is_only_unlocked() {
+    let mut hardware = windows_computer("crypto_LUKS");
+    hardware.disks[0].partitions[1].label = None;
+    let boot = json!({ "action": "create", "mount": "/boot", "filesystem": "ext4", "size": "1G" });
+    let home = json!({ "action": "keep", "device": "/dev/nvme0n1p2", "mount": "/home", "filesystem": "ext4" });
+    let mut layout = manual(&[boot, home, root("ext4")]);
+    layout["encryption"] = json!({ "luks": true, "passphrase": { "secret": "disk" } });
+    let plan = plan_on(&config("arch", &layout), Some(&hardware));
+    assert_eq!(partition(&plan, "home")["locked"], true);
+    assert_eq!(action(&plan, "disk.encrypt")["partitions"], json!(["root"]));
+    let formatted = action(&plan, "disk.format")["partitions"].to_string();
+    assert!(!formatted.contains("home"), "{formatted}");
 }
 
 #[test]
@@ -1308,6 +1459,30 @@ fn a_downloaded_bootloader_has_a_known_version() {
 }
 
 /// Returns every package in a plan, with the manager that installs it.
+#[test]
+fn encrypted_partitions_are_unlocked_at_the_start_on_debian_and_ubuntu() {
+    let has_unlocker = |distro: Value, changes: Value| {
+        let mut config = json!({ "distro": distro });
+        json_patch::merge(&mut config, &changes);
+        let name = config["distro"]["name"].as_str().unwrap().to_owned();
+        let packages = packages(&plan_for(&name, &config));
+        packages
+            .iter()
+            .any(|(_, name)| name == "systemd-cryptsetup")
+    };
+    let luks = json!({ "encryption": { "luks": true, "passphrase": { "secret": "disk" } } });
+    assert!(has_unlocker(json!({ "name": "debian" }), luks.clone()));
+    assert!(has_unlocker(json!({ "name": "ubuntu" }), luks.clone()));
+    assert!(!has_unlocker(json!({ "name": "debian" }), json!({})));
+    // systemd has it built in there.
+    let old = json!({ "name": "debian", "release": "12" });
+    assert!(!has_unlocker(old, luks.clone()));
+    // It would bring systemd.
+    let mut openrc = luks;
+    openrc["init"] = json!("openrc");
+    assert!(!has_unlocker(json!({ "name": "debian" }), openrc));
+}
+
 fn packages(plan: &Plan) -> Vec<(String, String)> {
     plan.steps
         .iter()
@@ -1548,4 +1723,42 @@ fn apple_silicon_only_adds_to_what_asahi_installed() {
     let plan = plan_on(&config("fedora", &changes), Some(&hardware));
     assert!(!plan.erases_data && plan.disks.is_empty());
     insta::assert_snapshot!(steps(&plan));
+}
+
+#[test]
+fn a_slash_at_the_end_of_a_kept_folder_changes_nothing() {
+    let hardware = computer_with_home(&json!({}));
+    let mut config = json!({ "disk": { "keep": ["/home/"] } });
+    let plan = |config: &Value| plan_on(&self::config("arch", config), Some(&hardware));
+    let with_slash = changes_of(&plan(&config));
+    assert!(with_slash.contains(&("keep".to_owned(), "home".to_owned())));
+    config["disk"]["keep"] = json!(["/home"]);
+    assert_eq!(with_slash, changes_of(&plan(&config)));
+}
+
+#[test]
+fn a_mounted_partition_is_never_named_like_one_with_a_purpose() {
+    for (mount, name) in [
+        ("/home", "home"),
+        ("/var/log", "var-log"),
+        ("/root", "partition-1"),
+        ("/swap", "partition-1"),
+        ("/var-log", "partition-1"),
+        ("/my \"files\"", "partition-1"),
+        ("/partition/3", "partition-1"),
+        // The name on the disk would be cut off.
+        ("/home/someone/documents/photos", "partition-1"),
+    ] {
+        let layout = json!({ "disk": { "scheme": "manual", "partitions": [
+            { "action": "create", "mount": mount, "filesystem": "ext4", "size": "5G" },
+            { "action": "create", "mount": "/boot/efi", "filesystem": "vfat", "size": "1G" },
+            { "action": "create", "mount": "/", "filesystem": "ext4" },
+        ] } });
+        let plan = plan_on(&config("arch", &layout), None);
+        let names: Vec<_> = changes_of(&plan)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(names, [name, "esp", "root"], "{mount}");
+    }
 }

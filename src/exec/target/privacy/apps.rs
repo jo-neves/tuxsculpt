@@ -109,7 +109,8 @@ fn route(chroot: Chroot, resolved: &Resolved, app: &str) -> Result<(), Failure> 
         let copy = format!("{OWN_MENU}/{name}");
         chroot.write(&format!("{NEW_HOME}/{copy}"), "0644", entry.as_str())?;
         for home in home::homes(chroot, resolved) {
-            home.write(&copy, entry.as_str())?;
+            // The user's own entry from before a reinstall could start the app without Tor.
+            home.replace(&copy, entry.as_str())?;
         }
     }
     Ok(())
@@ -168,7 +169,8 @@ mod tests {
 
     #[test]
     fn commands_and_menu_entries_start_the_app_through_tor() {
-        let runner = recorder();
+        // Also when a kept home folder has another entry.
+        let runner = recorder().keep("/home/ana/.local/share/applications/mpv.desktop");
         configure(Chroot { runner: &runner }, &app("debian", "mpv")).unwrap();
         runner.find("dpkg --listfiles -- mpv");
         let command = runner.find("0755 -- /dev/stdin /usr/local/bin/mpv");

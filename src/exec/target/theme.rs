@@ -328,12 +328,12 @@ fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
          \x20   fi\n\
          done\n"
     );
-    home.write(KDE_SCRIPT, script)?;
+    home.replace(KDE_SCRIPT, script)?;
     let start = format!(
         "[Desktop Entry]\nType=Application\nName=Apply the theme\nOnlyShowIn=KDE;\n\
          Exec=sh {folder}/{KDE_SCRIPT}\n"
     );
-    home.write(KDE_START, start)
+    home.replace(KDE_START, start)
 }
 
 /// Returns whether a file is meant to be gone after the first start.

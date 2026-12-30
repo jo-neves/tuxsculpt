@@ -9,30 +9,34 @@ use crate::exec::{
     command::{Cmd, Runner},
 };
 
-const COLUMNS: &str = "PATH,TYPE,FSTYPE,UUID,PARTUUID,LABEL,PARTLABEL,MOUNTPOINTS";
+/// Without the name, `lsblk` doesn't say which disk a partition is on.
+const COLUMNS: &str = "NAME,PATH,TYPE,FSTYPE,UUID,PARTUUID,LABEL,PARTLABEL,MOUNTPOINTS";
 
 /// A partition, a volume or a whole disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub(super) struct Device {
-    pub(super) path: String,
+pub(in crate::exec) struct Device {
+    pub(in crate::exec) path: String,
     #[serde(rename = "type")]
-    pub(super) kind: String,
-    pub(super) fstype: Option<String>,
+    pub(in crate::exec) kind: String,
+    pub(in crate::exec) fstype: Option<String>,
     uuid: Option<String>,
-    pub(super) partuuid: Option<String>,
+    pub(in crate::exec) partuuid: Option<String>,
     label: Option<String>,
     partlabel: Option<String>,
     #[serde(default)]
     mountpoints: Vec<Option<String>>,
     /// The disk it's on.
     #[serde(skip)]
-    pub(super) disk: String,
+    pub(in crate::exec) disk: String,
+    /// The other disks it's on, when it combines several.
+    #[serde(skip)]
+    other_disks: Vec<String>,
 }
 
 impl Device {
     /// Returns the volume at `path` that this encrypted partition has inside. `tags` is what
     /// `blkid --output export` says about it.
-    pub(super) fn unlocked(&self, path: String, tags: &str) -> Self {
+    pub(in crate::exec) fn unlocked(&self, path: String, tags: &str) -> Self {
         let tag = |name: &str| {
             let mut tags = tags.lines().filter_map(|line| line.split_once('='));
             // Special characters have a backslash before them.
@@ -45,12 +49,19 @@ impl Device {
             uuid: tag("UUID"),
             label: tag("LABEL"),
             disk: self.disk.clone(),
+            other_disks: self.other_disks.clone(),
             ..Self::default()
         }
     }
 
+    /// Returns every disk it's on.
+    pub(in crate::exec) fn disks(&self) -> Vec<&str> {
+        let others = self.other_disks.iter().map(String::as_str);
+        std::iter::once(self.disk.as_str()).chain(others).collect()
+    }
+
     /// Returns whether it has a filesystem that a system can be on, and isn't in use.
-    pub(super) fn may_have_system(&self) -> bool {
+    pub(in crate::exec) fn may_have_system(&self) -> bool {
         let is_root = matches!(
             self.fstype.as_deref(),
             Some("ext4" | "xfs" | "btrfs" | "f2fs")
@@ -58,12 +69,12 @@ impl Device {
         is_root && self.mountpoints.iter().flatten().next().is_none()
     }
 
-    pub(super) fn is_locked(&self) -> bool {
+    pub(in crate::exec) fn is_locked(&self) -> bool {
         self.fstype.as_deref() == Some("crypto_LUKS")
     }
 
     /// Returns whether a source in `/etc/fstab` means this device.
-    pub(super) fn is(&self, source: &str) -> bool {
+    pub(in crate::exec) fn is(&self, source: &str) -> bool {
         let same = |value: &Option<String>, name: &str| {
             let name = name.trim_matches('"');
             value
@@ -118,6 +129,17 @@ struct Nested {
 
 impl Nested {
     fn collect(self, disk: &str, found: &mut Vec<Device>) {
+        // An array is listed below each of its disks.
+        let known = found
+            .iter_mut()
+            .find(|known| known.path == self.device.path);
+        if let Some(known) = known {
+            known.other_disks.push(disk.to_owned());
+            for child in self.children {
+                child.collect(disk, found);
+            }
+            return;
+        }
         found.push(Device {
             disk: disk.to_owned(),
             ..self.device
@@ -129,7 +151,7 @@ impl Nested {
 }
 
 /// Lists every disk, partition and volume, each one before what's on it.
-pub(super) fn list(runner: &dyn Runner) -> Result<Vec<Device>, Failure> {
+pub(in crate::exec) fn list(runner: &dyn Runner) -> Result<Vec<Device>, Failure> {
     let output = runner.run(&Cmd::new(
         "lsblk",
         ["--json", "--paths", "--output", COLUMNS],
@@ -149,6 +171,27 @@ pub(super) fn list(runner: &dyn Runner) -> Result<Vec<Device>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_array_is_listed_once_with_all_its_disks() {
+        let array = || {
+            let inside = serde_json::json!({ "path": "/dev/mapper/root", "type": "crypt" });
+            serde_json::json!({ "path": "/dev/md127", "type": "raid1", "children": [inside] })
+        };
+        let disks = ["/dev/sda", "/dev/sdb"]
+            .map(|path| serde_json::json!({ "path": path, "type": "disk", "children": [array()] }));
+        let listed = serde_json::json!({ "blockdevices": disks }).to_string();
+        let runner = crate::exec::testing::Recorder::default().answer("lsblk", &listed);
+        let found = list(&runner).unwrap();
+        runner.find("--output NAME,");
+        let paths: Vec<_> = found.iter().map(|device| device.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/dev/sda", "/dev/md127", "/dev/mapper/root", "/dev/sdb"]
+        );
+        assert_eq!(found[1].disks(), ["/dev/sda", "/dev/sdb"]);
+        assert_eq!(found[2].disks(), ["/dev/sda", "/dev/sdb"]);
+    }
 
     #[test]
     fn a_device_is_known_by_all_its_names() {

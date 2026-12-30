@@ -22,6 +22,7 @@ use crate::{
 pub(in crate::exec) struct Recorder {
     answers: Vec<(&'static str, String)>,
     failures: Vec<&'static str>,
+    kept: Vec<&'static str>,
     pub(in crate::exec) commands: RefCell<Vec<Cmd>>,
 }
 
@@ -35,6 +36,12 @@ impl Recorder {
     /// Fails every command that contains `text`.
     pub(in crate::exec) fn fail(mut self, text: &'static str) -> Self {
         self.failures.push(text);
+        self
+    }
+
+    /// Treats the file at `path` as one from the system before.
+    pub(in crate::exec) fn keep(mut self, path: &'static str) -> Self {
+        self.kept.push(path);
         self
     }
 
@@ -80,6 +87,10 @@ impl Runner for Recorder {
 
     fn files(&self) -> Files {
         Files::new()
+    }
+
+    fn is_kept(&self, path: &str) -> bool {
+        self.kept.contains(&path)
     }
 }
 
@@ -162,12 +173,20 @@ pub(crate) fn dual_boot_config(changes: &Value) -> Config {
     config(&dual_boot)
 }
 
+/// Returns a complete Arch config for `hardware` with `changes` merged in and its defaults filled in,
+/// and its plan.
+#[track_caller]
+pub(crate) fn planned(changes: &Value, hardware: &Hardware) -> (Resolved, Plan) {
+    let config = config(changes);
+    let plan = plan(&config, Some(hardware), TODAY);
+    let plan = plan.unwrap_or_else(|problems| panic!("{problems:#?}"));
+    (resolve(&config, Some(hardware)).unwrap(), plan)
+}
+
 /// Returns a complete Arch config that installs next to Windows, with its defaults filled in, and
 /// its plan.
 #[track_caller]
 pub(crate) fn dual_boot(changes: &Value, hardware: &Hardware) -> (Resolved, Plan) {
-    let config = dual_boot_config(changes);
-    let plan = plan(&config, Some(hardware), TODAY);
-    let plan = plan.unwrap_or_else(|problems| panic!("{problems:#?}"));
-    (resolve(&config, Some(hardware)).unwrap(), plan)
+    let config = serde_json::to_value(dual_boot_config(changes)).unwrap();
+    planned(&config, hardware)
 }

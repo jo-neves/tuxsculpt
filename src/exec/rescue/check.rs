@@ -5,8 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Fix, devices::Device, fstab::Entry};
-use crate::diagnostic::Diagnostic;
+use super::{Fix, fstab::Entry};
+use crate::{diagnostic::Diagnostic, exec::devices::Device};
 
 /// What the checks need to know besides the system's files.
 pub(super) struct Facts<'a> {

@@ -22,7 +22,7 @@ use crate::{
         system::Kernel,
         text::{CatalogId, SecretRef},
     },
-    detect::{Disk, Partition},
+    detect::{Disk, KeptFolder, Partition},
     resolve::Resolved,
 };
 
@@ -60,6 +60,9 @@ pub struct AffectedPartition {
     pub label: Option<String>,
     /// What happens to it.
     pub fate: PartitionFate,
+    /// The folders on it that stay. When it's erased, the rest is lost.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keeps: Vec<String>,
 }
 
 /// What happens to an existing partition.
@@ -151,12 +154,24 @@ pub(super) fn affected_disks(resolved: &Resolved) -> Vec<AffectedDisk> {
         .into_iter()
         .filter_map(|path| {
             let disk = hardware.disk(&path)?;
-            Some(affected_disk(path, disk, config, shrinks))
+            Some(affected_disk(path, disk, resolved, config, shrinks))
         })
         .collect()
 }
 
-fn affected_disk(path: String, disk: &Disk, config: &DiskConfig, shrinks: bool) -> AffectedDisk {
+fn affected_disk(
+    path: String,
+    disk: &Disk,
+    resolved: &Resolved,
+    config: &DiskConfig,
+    shrinks: bool,
+) -> AffectedDisk {
+    let kept = layout::kept_folders(resolved, config);
+    let kept_on = |partition: &Partition| -> Vec<&KeptFolder> {
+        let kept = kept.iter().copied();
+        kept.filter(|folder| partition.is_at(&folder.device))
+            .collect()
+    };
     // The other system is on the largest partition.
     let largest = disk.largest_partition();
     // Anything on an erased partition is lost with it, so only volumes named in the config count.
@@ -174,7 +189,14 @@ fn affected_disk(path: String, disk: &Disk, config: &DiskConfig, shrinks: bool) 
             used_bytes: partition.used_bytes,
             filesystem: partition.filesystem.clone(),
             label: partition.label.clone(),
+            keeps: kept_on(partition)
+                .iter()
+                .map(|folder| folder.path.clone())
+                .collect(),
             fate: match config.scheme {
+                _ if kept_on(partition).iter().any(|folder| !folder.with_system) => {
+                    PartitionFate::Keep
+                }
                 Some(DiskScheme::Manual) => manual_fate(partition, config),
                 Some(DiskScheme::DualBoot) if shrinks && largest == Some(partition) => {
                     PartitionFate::Shrink
@@ -228,7 +250,7 @@ pub(super) fn erases_data(resolved: &Resolved, disks: &[AffectedDisk]) -> bool {
         return true;
     }
     let has_whole_disk_filesystem = disks.iter().any(|disk| disk.filesystem.is_some());
-    if config.scheme == Some(DiskScheme::Manual) {
+    if config.edits_partitions() {
         // A new partition table replaces a filesystem on the disk itself. The rest covers disks that
         // weren't found, and partitions on them.
         return has_whole_disk_filesystem
@@ -238,7 +260,7 @@ pub(super) fn erases_data(resolved: &Resolved, disks: &[AffectedDisk]) -> bool {
                 .any(|partition| {
                     matches!(
                         partition.change,
-                        PartitionChange::Format | PartitionChange::Delete
+                        PartitionChange::Format | PartitionChange::Delete | PartitionChange::Clear
                     )
                 });
     }

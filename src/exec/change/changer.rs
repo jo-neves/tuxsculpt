@@ -571,17 +571,17 @@ impl Work for Changer<'_> {
             }
             Action::InstallBootloader { .. } => {
                 self.remove_driver_settings()?;
-                self.installer.use_running()?;
+                self.installer.use_running(&self.record.before.layout)?;
                 self.install_bootloader(step)
             }
             Action::Configure { section, .. } if section == "boot" => {
-                self.installer.use_running()?;
+                self.installer.use_running(&self.record.before.layout)?;
                 self.installer.perform(step)
             }
             Action::Configure { section, .. }
                 if section == "snapshots" && uses_timeshift(&self.change.applied.config) =>
             {
-                self.installer.use_running()?;
+                self.installer.use_running(&self.record.before.layout)?;
                 self.installer.perform(step)
             }
             Action::UpdateSystem => self.update(),

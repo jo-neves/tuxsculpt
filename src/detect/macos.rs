@@ -93,6 +93,7 @@ pub(super) fn detect() -> Result<Hardware, String> {
         apple_t2: pci::has_apple_t2(&pci),
         broadcom_wifi: pci::has_closed_wifi(&pci),
         facetime_camera: pci::has_facetime_camera(&pci),
+        folders: None,
         gpus: pci::gpus(&pci),
         host: Some(Host::Macos),
         disks,
@@ -215,6 +216,7 @@ pub(crate) fn apple_silicon(
         apple_t2: false,
         broadcom_wifi: false,
         facetime_camera: false,
+        folders: None,
         host: Some(Host::Macos),
         gpus: Vec::new(),
         disks: vec![Disk {

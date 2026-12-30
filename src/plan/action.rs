@@ -365,6 +365,21 @@ pub struct PlannedPartition {
     pub mount: Option<String>,
     /// Label.
     pub label: Option<String>,
+    /// The btrfs subvolume to mount, when it isn't the whole filesystem.
+    pub subvolume: Option<String>,
+    /// Is encrypted already, so the passphrase only unlocks it.
+    pub locked: Option<bool>,
+    /// The btrfs subvolumes that stay when the rest is erased.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps: Vec<String>,
+}
+
+impl PlannedPartition {
+    /// Returns whether it's encrypted already and only has to be unlocked.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.locked == Some(true)
+    }
 }
 
 /// What happens to a partition.
@@ -377,6 +392,8 @@ pub enum PartitionChange {
     Keep,
     /// It's erased and used.
     Format,
+    /// Everything on it is erased, except the subvolumes to keep.
+    Clear,
     /// It's deleted.
     Delete,
 }

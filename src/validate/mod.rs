@@ -103,6 +103,14 @@ impl<'a> Checker<'a> {
         self.resolved.hardware.as_ref()?.disk(path)
     }
 
+    /// Returns whether 2 names are for the same disk.
+    fn is_same_disk(&self, one: &str, other: &str) -> bool {
+        one == other
+            || self
+                .known_disk(one)
+                .is_some_and(|disk| self.known_disk(other) == Some(disk))
+    }
+
     fn report(&mut self, problem: Diagnostic) {
         self.found.push(problem);
     }

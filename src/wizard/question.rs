@@ -11,6 +11,7 @@ use crate::{
     catalog::Catalog,
     config::{layers, system::DistroName},
     diagnostic::Diagnostic,
+    plan::{AffectedPartition, PartitionFate},
 };
 
 /// Something a question offers.
@@ -186,7 +187,14 @@ pub(super) fn summary(draft: &Draft, text: &Text) -> Vec<String> {
         lines.push(title("review-disks"));
         for disk in &plan.disks {
             let model = disk.model.as_deref().unwrap_or_default();
-            lines.push(format!("  {} {model} {}", disk.path, size(disk.size_bytes)));
+            let serial = disk.serial.as_ref();
+            let serial = serial.map_or_default(|serial| {
+                format!(", {}", text.with("review-serial", &[("serial", serial)]))
+            });
+            let size = size(disk.size_bytes);
+            lines.push(format!("  {} {model} {size}{serial}", disk.path));
+            let partitions = disk.partitions.iter();
+            lines.extend(partitions.map(|partition| format!("    {}", fate(text, partition))));
         }
     }
     if plan.erases_data {
@@ -208,6 +216,35 @@ pub(super) fn summary(draft: &Draft, text: &Text) -> Vec<String> {
             .map(|step| format!("  {}", step.description)),
     );
     lines
+}
+
+/// Says what happens to a partition.
+fn fate(text: &Text, partition: &AffectedPartition) -> String {
+    let used = partition.used_bytes.map(size);
+    let used = used.map(|size| text.with("review-used", &[("size", &size)]));
+    let label = partition.label.as_ref().map(|label| format!("\"{label}\""));
+    let details = [
+        Some(size(partition.size_bytes)),
+        partition.filesystem.clone(),
+        label,
+        used,
+    ];
+    let details: Vec<_> = details.into_iter().flatten().collect();
+    let name = format!("{} ({})", partition.path, details.join(", "));
+    let folders = partition.keeps.join(", ");
+    let values = [("partition", name.as_str()), ("folders", &folders)];
+    let key = match partition.fate {
+        PartitionFate::Erase if !folders.is_empty() => {
+            return text.with("review-erase-except", &values);
+        }
+        PartitionFate::Keep if !folders.is_empty() => {
+            return text.with("review-keep-with", &values);
+        }
+        PartitionFate::Erase => "review-erase",
+        PartitionFate::Keep => "review-keep",
+        PartitionFate::Shrink => "review-shrink",
+    };
+    text.with(key, &[("partition", &name)])
 }
 
 /// Returns a value as it would be typed to answer a question of this kind.
@@ -357,6 +394,30 @@ mod tests {
 
     const fn field(path: &'static str, kind: Kind) -> Field {
         Field { path, kind }
+    }
+
+    #[test]
+    fn the_review_says_what_happens_to_each_partition() {
+        let partition = |fate, keeps: &[&str]| AffectedPartition {
+            path: "/dev/sda2".to_owned(),
+            size_bytes: 500_000_000_000,
+            used_bytes: Some(2_000_000_000),
+            filesystem: Some("btrfs".to_owned()),
+            label: Some("Linux".to_owned()),
+            fate,
+            keeps: keeps.iter().map(|folder| (*folder).to_owned()).collect(),
+        };
+        let text = Text::english();
+        let details = "/dev/sda2 (500 GB, btrfs, \"Linux\", 2 GB used)";
+        let keep = partition(PartitionFate::Keep, &[]);
+        assert_eq!(fate(&text, &keep), format!("Keep {details}"));
+        let keep = partition(PartitionFate::Keep, &["/home"]);
+        assert_eq!(fate(&text, &keep), format!("Keep {details}, with /home"));
+        let erase = partition(PartitionFate::Erase, &["/home"]);
+        assert_eq!(
+            fate(&text, &erase),
+            format!("Erase {details}, except /home")
+        );
     }
 
     #[test]

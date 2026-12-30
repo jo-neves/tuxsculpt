@@ -98,9 +98,14 @@ fn initramfs_hooks(resolved: &Resolved) -> String {
     } else {
         "autodetect "
     };
+    let combine = if resolved.has("disk.raid") {
+        "mdadm_udev "
+    } else {
+        ""
+    };
     let unlock = if is_encrypted { "sd-encrypt " } else { "" };
     format!(
-        "HOOKS=(base systemd {detect}microcode modconf kms keyboard sd-vconsole block {unlock}filesystems fsck)\n"
+        "HOOKS=(base systemd {detect}microcode modconf kms keyboard sd-vconsole block {combine}{unlock}filesystems fsck)\n"
     )
 }
 

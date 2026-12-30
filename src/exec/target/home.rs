@@ -20,11 +20,26 @@ impl Home<'_> {
         users::home_folder(self.user)
     }
 
-    /// Writes a file that belongs to the user. `path` starts in the home folder.
+    /// Writes a file that belongs to the user. `path` starts in the home folder. A file from the system
+    /// before this one stays as it is.
     pub(super) fn write(self, path: &str, text: impl Into<Vec<u8>>) -> Result<(), Failure> {
         let path = format!("{}/{path}", self.path());
-        users::create_home_folders(self.chroot, self.user, &path)?;
-        self.chroot.write_for_user(self.user, &path, "0644", text)
+        if self.chroot.runner.is_kept(&path) {
+            tracing::warn!(path, "Left the user's own file as it is");
+            return Ok(());
+        }
+        self.write_always(&path, text)
+    }
+
+    /// Like [`Self::write`], but also replaces a file from the system before this one. For files that
+    /// only `tuxsculpt` writes, and for settings that protect the user.
+    pub(super) fn replace(self, path: &str, text: impl Into<Vec<u8>>) -> Result<(), Failure> {
+        self.write_always(&format!("{}/{path}", self.path()), text)
+    }
+
+    fn write_always(self, path: &str, text: impl Into<Vec<u8>>) -> Result<(), Failure> {
+        users::create_home_folders(self.chroot, self.user, path)?;
+        self.chroot.write_for_user(self.user, path, "0644", text)
     }
 
     /// Writes a file that's the user's own from then on, unless there is one. It isn't recorded, so no
@@ -108,6 +123,21 @@ mod tests {
         start(&runner);
         let file = runner.find("--owner ana --group ana --mode 0644 -- /dev/stdin /home/ana/notes");
         assert!(file.has_input("x") && file.writes().is_none());
+    }
+
+    #[test]
+    fn a_file_in_a_kept_home_folder_stays() {
+        let runner = Recorder::default().keep("/home/ana/.bashrc");
+        let home = Home {
+            chroot: Chroot { runner: &runner },
+            user: "ana",
+        };
+        home.write(".bashrc", "x").unwrap();
+        assert_eq!(runner.lines(), [""; 0]);
+        home.write(".zshrc", "x").unwrap();
+        runner.find("/home/ana/.zshrc");
+        home.replace(".bashrc", "x").unwrap();
+        runner.find("/home/ana/.bashrc");
     }
 
     #[test]

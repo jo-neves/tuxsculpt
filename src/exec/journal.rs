@@ -23,8 +23,28 @@ pub(super) const FILE_NAME: &str = "journal.json";
 /// The partitions that were created. Names like `/dev/sda1` can change, but these IDs can't.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Layout {
-    /// Partition UUID by the partition's name in the plan.
+    /// Partition UUID by the partition's name in the plan. Combined disks add a number to the name,
+    /// from the second one on.
     pub(super) partitions: BTreeMap<String, String>,
+}
+
+impl Layout {
+    /// Adds the partition called `name` on the disk with this position in an array, from 0.
+    pub(super) fn add(&mut self, name: &str, disk: usize, id: &str) {
+        self.partitions.insert(copy_name(name, disk), id.to_owned());
+    }
+
+    /// Returns the IDs of the partitions called `name`, 1 for each disk.
+    pub(super) fn copies(&self, name: &str) -> impl Iterator<Item = &str> {
+        (0..).map_while(move |disk| Some(self.partitions.get(&copy_name(name, disk))?.as_str()))
+    }
+}
+
+fn copy_name(name: &str, disk: usize) -> String {
+    if disk == 0 {
+        return name.to_owned();
+    }
+    format!("{name}#{}", disk + 1)
 }
 
 /// What an install did so far, and everything needed to make the same plan again.
@@ -107,6 +127,14 @@ impl Journal {
     /// Returns whether these are the partitions that were created.
     pub(super) fn has_layout(&self, layout: &Layout) -> bool {
         self.layout == *layout
+    }
+
+    /// Returns whether the new system uses the partition with this ID.
+    pub(super) fn has_partition(&self, id: &str) -> bool {
+        self.layout
+            .partitions
+            .values()
+            .any(|partition| partition == id)
     }
 
     pub(super) fn is_done(&self, step: &str) -> bool {

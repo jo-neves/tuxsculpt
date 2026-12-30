@@ -196,10 +196,14 @@ impl Applied {
         Self {
             plan_id: plan.plan_id.clone(),
             password_digests: digests.collect(),
-            config: Config {
-                schema: None,
-                extends: None,
-                ..config.without_password_hashes()
+            config: {
+                let mut config = Config {
+                    schema: None,
+                    extends: None,
+                    ..config.without_password_hashes()
+                };
+                forget_kept(&mut config);
+                config
             },
             steps: plan.steps.clone(),
         }
@@ -317,6 +321,13 @@ pub fn upgrade(
     change_to(from, &config, hardware, edited, today, goal).map(Some)
 }
 
+/// Removes the folders to keep, which only say how to install.
+fn forget_kept(config: &mut Config) {
+    if let Some(disk) = &mut config.disk {
+        disk.keep = None;
+    }
+}
+
 fn change_to(
     from: &Applied,
     config: &Config,
@@ -325,7 +336,8 @@ fn change_to(
     today: Date,
     goal: Goal,
 ) -> Result<Change, Vec<Diagnostic>> {
-    let config = with_fixed(&from.config, config);
+    let mut config = with_fixed(&from.config, config);
+    forget_kept(&mut config);
     // It may be on or off since the install, which decided what the system starts with.
     let hardware = hardware.map(|hardware| Hardware {
         secure_boot: None,

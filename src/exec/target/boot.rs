@@ -1,11 +1,17 @@
 //! Bootloaders.
 
+mod copies;
 pub(in crate::exec) mod limine;
 mod windows;
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, iter};
 
-use super::{apple, chroot::Chroot, graphics, kernel, storage::Windows};
+use super::{
+    apple,
+    chroot::Chroot,
+    graphics, kernel,
+    storage::{ArrayId, StartDisk, Windows},
+};
 use crate::{
     config::system::{Bootloader, DistroName, Firmware},
     exec::{Failure, succeeded},
@@ -20,7 +26,12 @@ const SYSTEMD_BOOT: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 
 /// What the bootloader has to know about the disk.
 pub(in crate::exec) struct Startup<'a> {
-    pub(in crate::exec) disk: &'a str,
+    pub(in crate::exec) disk: StartDisk<'a>,
+    /// The other disks that are combined with it and are in the computer.
+    pub(in crate::exec) copies: &'a [StartDisk<'a>],
+    /// The IDs of the EFI partitions of every combined disk, also of a missing one.
+    pub(in crate::exec) all_esp_ids: &'a [String],
+    pub(in crate::exec) arrays: &'a [ArrayId],
     /// The ID of the root filesystem.
     pub(in crate::exec) root_id: &'a str,
     /// The ID of the encrypted partition the root filesystem is in.
@@ -32,28 +43,40 @@ pub(in crate::exec) struct Startup<'a> {
     pub(in crate::exec) has_firmware_access: bool,
     /// Where the EFI partition is mounted. Empty on BIOS computers.
     pub(in crate::exec) esp: &'a str,
-    /// The EFI partition's number on the disk.
-    pub(in crate::exec) esp_number: Option<u32>,
-    /// The EFI partition's ID.
-    pub(in crate::exec) esp_id: Option<&'a str>,
     /// Where the partition is mounted that systemd-boot and Limine read kernels from. The EFI
     /// partition, unless the kernels have their own.
     pub(in crate::exec) kernels: &'a str,
     /// The ID of the kernels' own partition.
     pub(in crate::exec) kernels_id: Option<&'a str>,
-    /// The number of the partition that holds a bootloader for BIOS computers, on GPT disks.
-    pub(in crate::exec) bios_partition: Option<u32>,
     /// The Windows on the same disk.
     pub(in crate::exec) windows: Option<&'a Windows>,
 }
 
-/// Builds the initramfs, then installs the bootloader.
+impl Startup<'_> {
+    /// Returns every disk that gets a bootloader.
+    fn disks(&self) -> impl Iterator<Item = StartDisk<'_>> {
+        iter::once(self.disk).chain(self.copies.iter().copied())
+    }
+}
+
+/// Builds the initramfs, then installs the bootloader on each disk.
 pub(in crate::exec) fn install(
     chroot: Chroot,
     resolved: &Resolved,
     startup: &Startup,
 ) -> Result<(), Failure> {
     apple::prepare_start(chroot, resolved)?;
+    copies::describe_arrays(chroot, resolved, startup.arrays)?;
+    copies::add_firmware_entries(chroot, startup)?;
+    install_on_first_disk(chroot, resolved, startup)?;
+    copies::keep_updated(chroot, resolved, startup)
+}
+
+fn install_on_first_disk(
+    chroot: Chroot,
+    resolved: &Resolved,
+    startup: &Startup,
+) -> Result<(), Failure> {
     if resolved.uses_kernel_install() {
         return match resolved.loader {
             Bootloader::Limine => limine::install(chroot, resolved, startup),
@@ -92,9 +115,16 @@ fn parameters(resolved: &Resolved, startup: &Startup) -> Vec<String> {
             vec![format!("rd.luks.name={id}=root")]
         }
     };
+    let arrays = startup.arrays.iter();
+    let mut root = arrays.filter(|array| array.device.ends_with("-root"));
+    // Its initramfs ignores arrays that it isn't told about.
+    let root = root
+        .next()
+        .filter(|_| resolved.target.distro == DistroName::Fedora);
     let boot = resolved.config.boot.as_ref();
     let chosen = boot.and_then(|boot| boot.kernel_parameters.clone());
     find.into_iter()
+        .chain(root.map(|array| format!("rd.md.uuid={}", array.id)))
         .chain(apple::parameters(resolved))
         .chain(chosen.into_iter().flatten())
         .collect()
@@ -333,7 +363,9 @@ fn fedora_grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result
     chroot.write("/etc/default/grub", "0644", settings)?;
     let is_bios = resolved.target.firmware == Firmware::Bios;
     if is_bios {
-        chroot.run("grub2-install", ["--target=i386-pc", "--", startup.disk])?;
+        for disk in startup.disks() {
+            chroot.run("grub2-install", ["--target=i386-pc", "--", disk.path])?;
+        }
         // Fedora's menu script looks at it even here, where nothing else creates it.
         chroot.run("mkdir", ["--parents", "--", "/boot/efi"])?;
     }
@@ -371,7 +403,7 @@ fn fedora_default(chroot: Chroot, resolved: &Resolved) -> Result<String, Failure
 /// systemd-boot package can add an entry when it's installed, and setting up a bootloader again finds
 /// its own. One of an earlier install can come after Windows' own.
 fn starts_first(chroot: Chroot, startup: &Startup, loader: &str) -> Result<bool, Failure> {
-    let Some(esp_id) = startup.esp_id.map(str::to_lowercase) else {
+    let Some(esp_id) = startup.disk.esp_id.map(str::to_lowercase) else {
         return Ok(false);
     };
     let entries = chroot.run("efibootmgr", ["--verbose"])?.to_lowercase();
@@ -399,7 +431,7 @@ fn firmware_entry(
     if starts_first(chroot, startup, loader)? {
         return Ok(());
     }
-    let number = startup.esp_number.ok_or_else(|| {
+    let number = startup.disk.esp_number.ok_or_else(|| {
         Failure::problem(
             "no_efi_partition",
             "The disk has no EFI partition to start from.".to_owned(),
@@ -408,7 +440,7 @@ fn firmware_entry(
     let args = [
         "--create",
         "--disk",
-        startup.disk,
+        startup.disk.path,
         "--part",
         &number.to_string(),
         "--label",
@@ -435,7 +467,9 @@ fn timeout(resolved: &Resolved) -> Option<u16> {
 fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
     let name = resolved.target.distro.to_string();
     if resolved.target.firmware == Firmware::Bios {
-        chroot.run("grub-install", ["--target=i386-pc", "--", startup.disk])?;
+        for disk in startup.disks() {
+            chroot.run("grub-install", ["--target=i386-pc", "--", disk.path])?;
+        }
     } else {
         let id = format!("--bootloader-id={name}");
         let args = ["--target=x86_64-efi", "--efi-directory=/boot/efi", &id];
@@ -455,7 +489,13 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
             keep_fallback_updated(chroot, resolved)?;
         }
     }
-    let parameters = parameters(resolved, startup).join(" ");
+    let mut parameters = parameters(resolved, startup);
+    if !startup.arrays.is_empty() {
+        // Since version 2.16, GRUB names the device of an array instead, as it's called during the
+        // install. The last name wins, and this one comes after GRUB's.
+        parameters.insert(0, format!("root=UUID={}", startup.root_id));
+    }
+    let parameters = parameters.join(" ");
     let mut settings = format!(
         "# Written by tuxsculpt.\n\
          GRUB_DEFAULT=0\n\
@@ -554,19 +594,24 @@ mod tests {
         tracked::Tracked,
     };
 
-    fn start<'a>() -> Startup<'a> {
+    pub(super) fn start<'a>() -> Startup<'a> {
         Startup {
-            disk: "/dev/sda",
+            disk: StartDisk {
+                path: "/dev/sda",
+                esp_number: Some(1),
+                esp_id: Some("aaaa-1"),
+                bios_partition: None,
+            },
+            copies: &[],
+            all_esp_ids: &[],
+            arrays: &[],
             root_id: "1111-2222",
             luks_id: Some("3333-4444"),
             subvolume: None,
             has_firmware_access: true,
             esp: "/boot/efi",
-            esp_number: Some(1),
-            esp_id: Some("aaaa-1"),
             kernels: "/boot/efi",
             kernels_id: None,
-            bios_partition: None,
             windows: None,
         }
     }
@@ -595,6 +640,26 @@ mod tests {
         assert!(settings.has_input("GRUB_TIMEOUT=3\n"));
         runner.find("grub-mkconfig --output=/boot/grub/grub.cfg");
         runner.find("mkinitcpio --allpresets");
+    }
+
+    #[test]
+    fn grub_starts_an_array_by_the_id_of_its_filesystem() {
+        let runner = Recorder::default();
+        let arrays = [ArrayId {
+            device: "/dev/md/tuxsculpt-root".to_owned(),
+            id: "a1:b2".to_owned(),
+        }];
+        let startup = Startup {
+            arrays: &arrays,
+            ..start()
+        };
+        install(Chroot { runner: &runner }, &resolved(&json!({})), &startup).unwrap();
+        let settings = runner.find("/etc/default/grub");
+        assert!(
+            settings.has_input(
+                "GRUB_CMDLINE_LINUX=\"root=UUID=1111-2222 rd.luks.name=3333-4444=root\"\n"
+            )
+        );
     }
 
     #[test]
@@ -724,7 +789,7 @@ mod tests {
         let written = ["linux", "linux-lts"]
             .map(|kernel| format!("/boot/loader/entries/{kernel}.conf"))
             .map(|path| (path, Written::default()));
-        let tracked = Tracked::new_system(&runner, Files::from(written));
+        let tracked = Tracked::new_system(&runner, Files::from(written), &[]);
         let resolved = resolved(&json!({ "boot": { "loader": "systemd-boot" } }));
         let startup = Startup {
             esp: "/boot",
@@ -821,10 +886,11 @@ mod tests {
         let runner =
             Recorder::default().answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
         let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
-        let startup = Startup {
+        let disk = StartDisk {
             esp_number: Some(2),
-            ..start()
+            ..start().disk
         };
+        let startup = Startup { disk, ..start() };
         install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
         runner.find("efibootmgr --create --disk /dev/sda --part 2 --label Fedora");
     }
@@ -973,10 +1039,11 @@ mod tests {
         let runner =
             Recorder::default().answer("find /usr/lib/modules", "/usr/lib/modules/7.3.9.fc45\n");
         let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
-        let startup = Startup {
-            disk: "/dev/vda",
-            ..start()
+        let disk = StartDisk {
+            path: "/dev/vda",
+            ..start().disk
         };
+        let startup = Startup { disk, ..start() };
         install(Chroot { runner: &runner }, &resolved, &startup).unwrap();
         // Folders without a kernel are left out.
         runner.find("find /usr/lib/modules -mindepth 2 -maxdepth 2 -name vmlinuz");

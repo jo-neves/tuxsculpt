@@ -64,6 +64,10 @@ pub(super) fn number(path: &str) -> Option<u32> {
     path[name.len()..].parse().ok()
 }
 
+fn is_esp(kind: &str) -> bool {
+    ESP.iter().any(|esp| esp.eq_ignore_ascii_case(kind))
+}
+
 impl Entry {
     pub(super) fn number(&self) -> Option<u32> {
         number(&self.node)
@@ -76,6 +80,27 @@ impl Entry {
     /// Returns whether an MBR table says that it's for Linux, or for its swap.
     pub(super) fn is_linux(&self) -> bool {
         matches!(self.kind.as_str(), "82" | "83")
+    }
+
+    /// Returns whether an MBR table gives it the type of the plan's partition called `name`.
+    pub(super) fn is_for(&self, name: &str) -> bool {
+        if name == super::ESP {
+            return is_esp(&self.kind);
+        }
+        self.is_linux()
+    }
+
+    fn is_extended(&self) -> bool {
+        matches!(self.kind.as_str(), "5" | "f" | "85")
+    }
+
+    fn is_logical(&self) -> bool {
+        self.number()
+            .is_some_and(|number| number as usize > MBR_SLOTS)
+    }
+
+    pub(super) fn start(&self) -> u64 {
+        self.start
     }
 
     fn end(&self) -> u64 {
@@ -116,7 +141,6 @@ impl Table {
 
     /// Returns the EFI partition.
     pub(super) fn esp(&self) -> Option<&Entry> {
-        let is_esp = |kind: &str| ESP.iter().any(|esp| esp.eq_ignore_ascii_case(kind));
         self.partitions.iter().find(|entry| is_esp(&entry.kind))
     }
 
@@ -148,6 +172,25 @@ impl Table {
         !self.is_mbr() || self.partitions.iter().filter(is_primary).count() + count <= MBR_SLOTS
     }
 
+    /// Returns whether deleting the partitions with these numbers also changes one that stays. The
+    /// partitions inside an extended one go with it, and get other numbers when an earlier one goes.
+    pub(super) fn disturbs_others(&self, numbers: &[u32]) -> bool {
+        if !self.is_mbr() {
+            return false;
+        }
+        let is_deleted = |entry: &&Entry| {
+            entry
+                .number()
+                .is_some_and(|number| numbers.contains(&number))
+        };
+        let (deleted, kept): (Vec<_>, Vec<_>) = self.partitions.iter().partition(is_deleted);
+        kept.iter().filter(|entry| entry.is_logical()).any(|kept| {
+            deleted.iter().any(|entry| {
+                entry.is_extended() || (entry.is_logical() && entry.number() < kept.number())
+            })
+        })
+    }
+
     /// Returns the size of a partition in bytes.
     pub(super) fn bytes(&self, entry: &Entry) -> u64 {
         entry.size * self.sectorsize
@@ -170,6 +213,18 @@ impl Table {
         };
         self.partitions = self.partitions.into_iter().map(resize).collect();
         self
+    }
+
+    /// Returns this table without the partitions with these numbers.
+    pub(super) fn without(&self, numbers: &[u32]) -> Self {
+        let is_kept = |entry: &Entry| {
+            entry
+                .number()
+                .is_none_or(|number| !numbers.contains(&number))
+        };
+        let mut table = self.clone();
+        table.partitions.retain(is_kept);
+        table
     }
 
     /// Returns where partitions of these sizes in bytes go: one after another, in the largest free
@@ -324,6 +379,25 @@ mod tests {
         ]));
         let places = table.places(&[None], GIBIBYTE).unwrap();
         assert_eq!(places[0].start, 2_007_040);
+    }
+
+    #[test]
+    fn partitions_inside_an_extended_one_depend_on_the_others() {
+        let table = mbr(&json!([
+            { "node": "/dev/sda1", "type": "83" }, { "node": "/dev/sda2", "type": "5" },
+            { "node": "/dev/sda5", "type": "82" }, { "node": "/dev/sda6", "type": "83" },
+        ]));
+        for (deleted, expected) in [
+            (&[1][..], false),
+            (&[6][..], false),
+            (&[1, 2, 5, 6][..], false),
+            (&[2][..], true),
+            (&[1, 2, 5][..], true),
+            (&[5][..], true),
+        ] {
+            assert_eq!(table.disturbs_others(deleted), expected, "{deleted:?}");
+        }
+        assert!(!windows().disturbs_others(&[2]));
     }
 
     #[test]

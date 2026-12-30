@@ -254,23 +254,30 @@ pub(super) fn configure_locale(chroot: Chroot, init: Init, locale: &Locale) -> R
 }
 
 /// Labels every file for `SELinux`. Packages installed from another system have no labels, and
-/// `SELinux` would block the new system. `kernels` is where the kernels' own FAT partition is mounted,
-/// if they have one.
-pub(in crate::exec) fn label_files(chroot: Chroot, kernels: Option<&str>) -> Result<(), Failure> {
+/// `SELinux` would block the new system. `labeled` is where its filesystems are mounted, and
+/// `unlabeled` is where the ones are that can't have labels, such as FAT.
+pub(in crate::exec) fn label_files(
+    chroot: Chroot,
+    labeled: &[String],
+    unlabeled: &[String],
+) -> Result<(), Failure> {
     // It can't get a label, because this computer's file covers it. SELinux would then stop
     // NetworkManager from replacing it, and the new system couldn't look up names.
     chroot.stop_sharing_dns()?;
-    // These aren't part of the new system, or can't have labels.
-    let skipped = ["/proc", "/sys", "/dev", "/run", "/boot/efi"];
-    let args = ["-F"]
+    // These aren't part of the new system.
+    let skipped = ["/proc", "/sys", "/dev", "/run"];
+    // Without "-m", it leaves out the filesystems that this computer doesn't label.
+    let args = ["-m", "-F"]
         .into_iter()
         .chain(
             skipped
                 .into_iter()
-                .chain(kernels)
+                .chain(unlabeled.iter().map(String::as_str))
                 .flat_map(|folder| ["-e", folder]),
         )
-        .chain([SELINUX_CONTEXTS, "/"]);
+        .chain([SELINUX_CONTEXTS])
+        // It never goes from one filesystem to another.
+        .chain(labeled.iter().map(String::as_str));
     chroot.run("setfiles", args).map(|_| ())
 }
 
@@ -405,22 +412,33 @@ mod tests {
         );
     }
 
+    fn label(runner: &Recorder, labeled: &[&str], unlabeled: &[&str]) -> Result<(), Failure> {
+        let [labeled, unlabeled] = [labeled, unlabeled].map(|paths| {
+            paths
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect::<Vec<_>>()
+        });
+        label_files(Chroot { runner }, &labeled, &unlabeled)
+    }
+
     #[test]
     fn every_file_gets_its_selinux_label() {
         let runner = Recorder::default();
-        label_files(Chroot { runner: &runner }, None).unwrap();
+        label(&runner, &["/", "/home"], &["/boot/efi"]).unwrap();
         let line = runner.find("setfiles").to_string();
         assert!(
-            line.contains("/etc/selinux/targeted/contexts/files/file_contexts /"),
+            line.contains("/etc/selinux/targeted/contexts/files/file_contexts / /home"),
             "{line}"
         );
         assert!(line.contains("-e /boot/efi"), "{line}");
+        assert!(line.contains("setfiles -m "), "{line}");
     }
 
     #[test]
     fn the_shared_dns_file_is_gone_before_files_are_labeled() {
         let runner = Recorder::default();
-        label_files(Chroot { runner: &runner }, None).unwrap();
+        label(&runner, &["/", "/home"], &["/boot/efi"]).unwrap();
         let lines = runner.lines();
         let at = |part: &str| lines.iter().position(|line| line.contains(part)).unwrap();
         let removed =
@@ -429,9 +447,9 @@ mod tests {
     }
 
     #[test]
-    fn the_kernels_own_fat_partition_gets_no_labels() {
+    fn filesystems_without_labels_are_skipped() {
         let runner = Recorder::default();
-        label_files(Chroot { runner: &runner }, Some("/boot/kernels")).unwrap();
+        label(&runner, &["/"], &["/boot/efi", "/boot/kernels"]).unwrap();
         runner.find("-e /boot/efi -e /boot/kernels /etc/selinux");
     }
 }

@@ -15,7 +15,7 @@ use crate::{
     config::system::DistroName,
     diagnostic::Diagnostic,
     plan::{Action, Plan},
-    readiness::secure_boot,
+    readiness::{Secrets, secure_boot},
     resolve::Resolved,
     web,
 };
@@ -32,6 +32,7 @@ pub(super) fn check(
     runner: &dyn Runner,
     plan: &Plan,
     resolved: &Resolved,
+    secrets: &Secrets,
     install_tools: bool,
 ) -> Result<Vec<Diagnostic>, Failure> {
     let mut problems = Vec::new();
@@ -40,8 +41,9 @@ pub(super) fn check(
     let target_disk = target_disk(resolved);
     // Reading the disk takes some of those tools, and root access.
     if missing_tools.is_none() && target_disk.is_none() && is_root() {
-        let storage = Storage::new(runner, resolved, plan, None);
-        problems.extend(storage.shared_disk_problems()?);
+        let passphrase = secrets.disk_passphrase(&resolved.config);
+        let storage = Storage::new(runner, resolved, plan, passphrase);
+        problems.extend(storage.disk_problems()?);
     }
     problems.extend(missing_tools);
     problems.extend(battery(Path::new("/")));

@@ -129,8 +129,12 @@ fn commands_to_add_key(git: &Git) -> Vec<String> {
 }
 
 /// Returns whether there's a settings file that isn't from `tuxsculpt`, such as one that came with
-/// the user's dotfiles.
+/// the user's dotfiles. One in a kept home folder counts too, because it isn't replaced.
 fn has_own_settings(home: Home) -> Result<bool, Failure> {
+    let file = format!("{}/{SETTINGS}", home.path());
+    if home.chroot.runner.is_kept(&file) {
+        return Ok(true);
+    }
     if !succeeded(home.run("test", &["-e", SETTINGS]))? {
         return Ok(false);
     }
@@ -434,6 +438,18 @@ mod tests {
         let runner = Recorder::default();
         run(&runner, &json!({})).unwrap();
         runner.find("/dev/stdin /home/ana/.config/git/config");
+    }
+
+    #[test]
+    fn settings_in_a_kept_home_folder_are_the_users_own() {
+        // An earlier tuxsculpt may have written them, so the header doesn't matter.
+        let home = |runner| Home {
+            chroot: Chroot { runner },
+            user: "ana",
+        };
+        let kept = Recorder::default().keep("/home/ana/.config/git/config");
+        assert!(has_own_settings(home(&kept)).unwrap());
+        assert!(!has_own_settings(home(&Recorder::default())).unwrap());
     }
 
     #[test]
