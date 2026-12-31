@@ -2,7 +2,7 @@
 
 This is the contract for programs that run `tuxsculpt`. It follows semantic versioning, like the config format: it only breaks in a new major version.
 
-> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It can keep folders such as `/home` when it reinstalls (`disk.keep`), change partitions one by one (`disk.scheme` set to `manual`), and combine disks (`disk.raid`). It can be started from Windows and Intel Macs too. It refuses everything else with `not_supported_yet`, before it changes anything.
+> So far `apply` installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, Alpine with OpenRC, and Gentoo with OpenRC or systemd. It can keep Windows on the same disk (`disk.scheme` set to `dual-boot`). It can also keep macOS on an Intel Mac. It can keep folders such as `/home` when it reinstalls (`disk.keep`), change partitions one by one (`disk.scheme` set to `manual`), and combine disks (`disk.raid`). It can be started from Windows and Intel Macs too. It refuses everything else with `not_supported_yet`, before it changes anything.
 
 ## Rules
 
@@ -193,6 +193,19 @@ When one of these downloads fails, the exit code is 3 for `apply`, because no di
 | `wrong_signature` | 4 | The kernel's maintainers didn't sign the source code. **Don't work around it.** Tell the user. |
 | `patch_failed`, `kernel_option_missing`, `kernel_not_compiled` | 4 | A patch doesn't fit this version, the options leave out what the system needs to start, or compiling failed. |
 
+**Gentoo** (`distro.name` set to `gentoo`, with its own options in `gentoo`):
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `license_not_accepted` | 2 | Packages aren't free software. `message` has the licenses to add to `gentoo.accept_licenses`. **Ask the user first.** |
+| `needs_testing_version` | 2 | Gentoo is still testing the package. `fix` says what to add to `gentoo.testing_packages`. |
+| `needs_glibc` | 2 | The option at `path` doesn't work with `musl`. |
+| `only_on_gentoo` | 2 | `gentoo` is set for another distro. |
+| `compiles_packages` | 0 | A warning. Installing can take hours, and `apply` only returns when it's done. **Tell the user before you start.** |
+| `cflags_not_for_all` | 0 | A warning. Ready-made packages don't use `gentoo.cflags`. |
+
+A second Ctrl+C or SIGTERM also stops Portage while it compiles. `--resume` keeps the packages that are finished. Conflicts between packages only show up after the disk is erased.
+
 **Secure Boot:** when it's on, the config can only have what the distro signed: Debian, Ubuntu or Fedora with GRUB and the distro's own kernel. Otherwise the problem is `not_signed`, with the option at `path`, or `secure_boot_on`. Setting `boot.secure_boot` to `none` installs it anyway, but the system only starts after someone turns Secure Boot off. **Ask the user first.**
 
 **Without anyone there:** a computer that starts the toolbox over the network installs the config in its boot options, `tuxsculpt.config=<https URL>` and `tuxsculpt.config_sha256=<hash>`. `tuxsculpt.i_understand_data_risk` and `tuxsculpt.allow_scripts` are the flags with the same names. It runs `tuxsculpt apply --from-boot-options`, which is only for this and refuses those flags. The code `missing_boot_option` means that one is missing.
@@ -312,7 +325,7 @@ tuxsculpt undo --plan-id <id> --yes --json
 - **Mode:** a config whose `disk.target` is another disk or an image installs instead. Choose it yourself with `--mode install` or `--mode manage`. `--mode` can't be used with `--hardware`, which is about another computer.
 - **`changed`** in the result is `false` when there was nothing to do. `change` is the number to undo it with, and `kept` lists edited files that were left alone.
 - **`drift`** in `status` is what changed outside `tuxsculpt`: `packages` and `services` that were `added` or `removed`, and `files` that were edited or removed.
-- **`snapshot`** steps are only in the plan when Snapper is set up. `undo` then goes back to it, and otherwise reverses the steps. Show the user its `warnings`, which say what can't come back.
+- **`snapshot`** steps are only in the plan when Snapper is set up. `undo` then goes back to it, and otherwise reverses the steps. Show the user its `warnings`, which say what can't come back. The result of `undo` has them too. `packages_stay_new` means that updated packages keep their newer versions.
 - **`undo <number>`** also undoes every later change.
 - **`managed_by_ansible` and `managed_by_nix`** in `warnings` mean that Ansible or Home Manager may undo a part of the change. tuxsculpt doesn't edit their files, so tell the user.
 - **If a change stops,** the exit code is 4 or 8. Continue with the same command and `--resume`, or go back with `undo`. Other changes are refused with `unfinished_change` until then.

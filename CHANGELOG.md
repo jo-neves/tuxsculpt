@@ -15,6 +15,7 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Installing Arch, Debian, Ubuntu and Fedora with systemd, from a Linux live system, to a disk or a disk image.
 - Installing Alpine with OpenRC, from a live system that packages `apk`, such as Arch or Fedora. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway.
 - Installing Debian servers with OpenRC or runit.
+- Building your own system with Gentoo: OpenRC or systemd, glibc or musl, hardened or not, with ready-made packages or everything compiled, and USE flags for all packages or one. It has its own preset, `build-your-own`, and its own page in the wizard.
 - Kernel: precompiled, with a choice of variants, or compiled from source with your own options and patches. The distro's own kernel stays next to a compiled one. `tuxsculpt kernel rebuild` compiles it again for a new version.
 - Full-disk encryption: LUKS2, unlocked with a passphrase.
 - Reinstalling without losing `/home` or another folder, on its own partition or btrfs subvolume, also when it's encrypted. Users get their old IDs, and their own settings aren't replaced.

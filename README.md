@@ -1,10 +1,10 @@
 # tuxsculpt
 
-> **Status: early development.** You can check configs, see what an install would do, and install Arch, Debian, Ubuntu, Fedora or Alpine, with or without a desktop, to a disk or a disk image. Only try it on a virtual machine or a computer without data you need.
+> **Status: early development.** You can check configs, see what an install would do, and install Arch, Debian, Ubuntu, Fedora, Alpine or Gentoo, with or without a desktop, to a disk or a disk image. Only try it on a virtual machine or a computer without data you need.
 
-**Describe the Linux system you want. `tuxsculpt` installs it on Arch, Debian, Ubuntu, Fedora or Alpine, and helps you change it later.**
+**Describe the Linux system you want. `tuxsculpt` installs it on Arch, Debian, Ubuntu, Fedora, Alpine or Gentoo, and helps you change it later.**
 
-It isn't a distro: you get the real one, with its own packages and updates. One config format works for all 5, and you can review the plan before anything changes. It's like Terraform, but for the Linux system on your computer.
+It isn't a distro: you get the real one, with its own packages and updates. One config format works for all 6, and you can review the plan before anything changes. It's like Terraform, but for the Linux system on your computer.
 
 Use the interactive terminal wizard, or give it a JSON config for automation, CI/CD and AI agents. `tuxsculpt` is a single Rust program that runs on Linux, Windows and macOS.
 
@@ -14,7 +14,8 @@ Setting up Linux usually means juggling many tools: a partitioner, `cryptsetup`,
 
 ## Features (planned)
 
-- **5 base distros:** Arch, Debian, Ubuntu, Fedora, Alpine.
+- **6 base distros:** Arch, Debian, Ubuntu, Fedora, Alpine, Gentoo.
+- **Build your own system:** start small with Gentoo, and choose the init, C library, extra protection, features of each package, and whether to compile everything. See [Build your own](#build-your-own).
 - **Everything configurable, everything optional:**
   - Kernel: precompiled (variant and version), or compiled from source with your own config and patches.
   - Init system: systemd, OpenRC, runit, s6 or dinit, where the distro supports it.
@@ -58,12 +59,13 @@ Start from one of these with `extends`, or in the wizard, and change what you li
 | `popos-like` | Ubuntu 26.04 with COSMIC |
 | `debian-xfce` | Debian with Xfce |
 | `debian-server`, `alpine-server` | A server with SSH and a firewall |
+| `build-your-own` | Gentoo that starts small, to [build your own system](#build-your-own) |
 | `gaming` | Steam, Proton-GE, GameMode and MangoHud, to combine with another preset or your own config |
 | `dev-workstation` | Neovim, VS Code, Docker, Node.js, Python, Go, Rust and C/C++ with language servers, to combine with another preset or your own config |
 | `privacy-tor` | Debian with Xfce, all traffic through Tor, and a user whose files are forgotten. Read [its limits](#privacy-and-tor) first |
 
 - **Some packages come from the other distro's repo:** CachyOS' kernel, Mint's theme, and COSMIC from Pop!_OS. These repos only add what the base distro doesn't have.
-- **`gaming` on Fedora** needs RPM Fusion: add `"package_management": { "third_party_repos": ["rpmfusion"] }`. It can't be used on Alpine, which doesn't have Steam.
+- **`gaming` on Fedora** needs RPM Fusion: add `"package_management": { "third_party_repos": ["rpmfusion"] }`. It can't be used on Alpine, which doesn't have Steam, or on Gentoo, which doesn't package MangoHud.
 - **Firefox on Ubuntu** comes from Flathub, because Ubuntu's own package installs a snap.
 - **SSH on the server presets** accepts your password, but `root` can't sign in.
 
@@ -124,7 +126,7 @@ tuxsculpt report -c my.json        # save a problem report
 
 In the wizard, pick a preset or start from scratch, press `?` for help, and save with `s`. New to Linux? Press F3 for beginner mode: help stays open, and lists start with what we recommend. The last step shows what will happen. **Install** asks for passwords, then asks you to agree before anything changes. Run it with `sudo` to install.
 
-Installing needs root access and a Linux live system, [tuxsculpt's toolbox](#ways-to-install), or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, and Alpine with OpenRC, all with optional disk encryption with a passphrase. Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, or with the toolbox. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. The other 4 can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all 5 with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 5, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on all 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and precompiled kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
+Installing needs root access and a Linux live system, [tuxsculpt's toolbox](#ways-to-install), or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, Alpine with OpenRC, and [Gentoo](#build-your-own) with OpenRC or systemd, all with optional disk encryption with a passphrase. Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, or with the toolbox. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP, and Gentoo connects every wired port, with dhcpcd or, with systemd, systemd-networkd. Adding or removing `network.manager` later switches between them. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. Arch, Debian, Ubuntu and Fedora can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all of them except Gentoo with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 6, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora, and NVIDIA's driver on Gentoo with glibc. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on the first 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and precompiled kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
 
 ```sh
 export tuxsculpt_my_password='…'
@@ -142,7 +144,7 @@ sudo --preserve-env tuxsculpt apply -c my.json --yes --i-understand-data-risk
 
 ### Ways to install
 
-The toolbox is a small Debian system with every program that installing any of the 5 distros needs. Each release has these files. Until the first one, build them yourself with `cargo xtask toolbox --release`, which needs [Podman](https://podman.io) and writes them to `target/toolbox`:
+The toolbox is a small Debian system with every program that installing any of the 6 distros needs. Each release has these files. Until the first one, build them yourself with `cargo xtask toolbox --release`, which needs [Podman](https://podman.io) and writes them to `target/toolbox`:
 
 | File | What it's for |
 |---|---|
@@ -225,7 +227,7 @@ sudo tuxsculpt rescue --shell                           # repair it by hand
 ```
 
 - Without `--fix` or `--shell`, nothing is changed.
-- It finds a missing kernel, initramfs, bootloader or NVIDIA driver, and disks in `/etc/fstab` that aren't there. It also repairs systems that tuxsculpt didn't install, if they're Arch, Debian, Ubuntu, Fedora or Alpine with GRUB or systemd-boot.
+- It finds a missing kernel, initramfs, bootloader or NVIDIA driver, and disks in `/etc/fstab` that aren't there. It also repairs systems that tuxsculpt didn't install, if they're Arch, Debian, Ubuntu, Fedora, Alpine or Gentoo with GRUB or systemd-boot.
 - `--fix undo` undoes the last change, `--fix open-source-graphics` replaces NVIDIA's driver, and `--fix fallback-kernel` replaces a kernel compiled from source with the distro's own. They only work on systems that tuxsculpt installed.
 - For an encrypted disk, set `tuxsculpt_disk_passphrase` and add `--preserve-env` after `sudo`. Systems on LVM aren't found yet, and RAID systems only when the live system started their arrays, which most do.
 - With more than 1 system, choose one with `--system`, like `--system /dev/sda2`.
@@ -264,7 +266,7 @@ sudo tuxsculpt system-upgrade --dry-run     # to the newest release, and what wo
 sudo tuxsculpt system-upgrade --yes         # or add --to 26.04
 ```
 
-- It uses the distro's own tools: `apt` on Debian, `do-release-upgrade` on Ubuntu, `dnf system-upgrade` on Fedora and `apk` on Alpine. Arch has no releases, so there it updates every package.
+- It uses the distro's own tools: `apt` on Debian, `do-release-upgrade` on Ubuntu, `dnf system-upgrade` on Fedora and `apk` on Alpine. Arch and Gentoo have no releases, so there it updates every package.
 - **Repos from vendors come along.** If one has nothing for the new release yet, the upgrade doesn't start. A repo that's not in the config anymore is turned off instead.
 - **Fedora installs the upgrade during a restart.** Restart when it asks for it, then run `sudo tuxsculpt apply --resume --yes`. To cancel, run `sudo tuxsculpt undo --yes` before the restart.
 - **Back up your files first.** Undoing an upgrade needs a snapshot, so without btrfs and Snapper there's no way back once packages are installed.
@@ -294,7 +296,7 @@ Not possible yet: repairing what changed outside tuxsculpt, undoing a change wit
 - **Ansible:** `scaffold` writes a playbook with your packages, apps and services to `~/ansible`, for each administrator. AUR packages and commands from `post_install` aren't in it.
 - **Nix:** every user can install packages with it. `home_manager` also gives each of them a starter `~/.config/home-manager/home.nix`, and applies it. This downloads about 1 GB.
 - **They're yours to change.** tuxsculpt doesn't update or remove these files later, and only writes the ones that aren't there yet. If a change to the system touches something that Ansible or Home Manager also manages, `plan` warns you, so that you can change it there too.
-- Nix needs systemd, and Home Manager doesn't work on Debian 12, because its Nix is too old. Ansible works on all 5 distros.
+- Nix needs systemd, and Home Manager doesn't work on Debian 12, because its Nix is too old. Ansible works on all 6 distros.
 
 ### Privacy and Tor
 
@@ -336,6 +338,45 @@ This one can be checked and planned, but not installed yet: TPM2 and LazyVim's f
 Passwords never go in the config. This one names a secret, `my_password`. Installing reads it from the `tuxsculpt_my_password` environment variable, or from `--secrets-file`.
 
 The JSON Schema is at [`schema/tuxsculpt.schema.json`](schema/tuxsculpt.schema.json). Editors that support JSON Schema use it to check and complete your config. More configs are in [`examples/`](examples).
+
+### Build your own
+
+Gentoo lets you decide what your system is made of. Start from the `build-your-own` preset, or choose **Build your own** in the wizard:
+
+```json
+{
+  "extends": "build-your-own",
+  "init": "openrc",
+  "system_libs": { "libc": "glibc" },
+  "gentoo": {
+    "packages": "prebuilt",
+    "use": ["-bluetooth"],
+    "package_use": { "media-video/mpv": ["pipewire"] },
+    "accept_licenses": ["linux-fw-redistributable"]
+  }
+}
+```
+
+| Option | What you choose |
+|---|---|
+| `init` | `openrc` (default) or `systemd` |
+| `system_libs.libc` | `glibc` (default) or `musl` |
+| `gentoo.hardened` | More protection against attacks, in every program |
+| `gentoo.packages` | `prebuilt` (default) uses the packages that Gentoo compiled, and `compile` compiles all of them here, except the kernel. For that, see [Compile the kernel](#compile-the-kernel) |
+| `gentoo.use`, `gentoo.package_use` | Features to add or leave out, in every package or in one. Gentoo calls them USE flags |
+| `gentoo.testing`, `gentoo.testing_packages` | Newer versions that Gentoo is still testing |
+| `gentoo.cflags`, `gentoo.jobs` | Options for the compiler, and how much to compile at once |
+| `gentoo.accept_licenses` | Licenses of packages that aren't free software, such as the firmware of most computers |
+
+- **Every package and service file is Gentoo's.** tuxsculpt only asks what you want and runs Gentoo's package manager, Portage.
+- **Some choices take hours.** Gentoo only has ready-made packages for the usual choices. With `musl`, `hardened`, `compile` or your own features, Portage compiles what's missing. `validate` and `plan` say so first.
+- **It needs 4 GB of memory,** because some packages are always compiled. With less, `validate` and `plan` warn you that the install may fail.
+- **Stopped halfway?** `--resume` doesn't compile finished packages again.
+- **Conflicts show up late.** Portage only works out which packages fit together after the disk is erased. If it can't, the install stops and says why.
+- **A mirror (RAID 1) that lost a disk** shows an empty screen for about 2 minutes the first time it starts.
+- **Can't change later:** the init, C library and `hardened`.
+- **Desktops:** KDE, GNOME, Xfce, LXQt, MATE and Sway. Only KDE and Sway have been installed and started in tests so far.
+- **Not possible yet:** desktops with `musl` or `hardened`, Limine, Snapper, mise, Nix, cloud-init, AppArmor or SELinux, NVIDIA's driver with a kernel compiled from source, and packages from outside Gentoo's own repo. systemd-boot needs systemd.
 
 ### Programming environments
 
@@ -454,7 +495,7 @@ Set `disk.scheme` to `dual-boot` and `dual_boot.system` to `windows`. Linux then
 
 | Mac | Distros | What's different |
 |---|---|---|
-| Intel, without a T2 chip | All 5 | Wi-Fi often needs Broadcom's driver. On Fedora, allow `rpmfusion` for it |
+| Intel, without a T2 chip | All 6 | Wi-Fi often needs Broadcom's driver. On Fedora, allow `rpmfusion` for it |
 | Intel, with a T2 chip (2018–2020) | Arch, Debian, Ubuntu, Fedora | Needs a kernel from the [t2linux](https://t2linux.org) project |
 | M1, M2, and M3 as an experiment | Fedora | Asahi's installer runs in macOS |
 
@@ -496,15 +537,15 @@ cargo xtask schema    # after changing the config types in src/config
 ```
 
 - `cargo xtask e2e <iso>` installs systems in virtual machines and starts them. It needs KVM, QEMU, OVMF and the [Arch ISO](https://archlinux.org/download/), and takes a while. Nothing on your computer is changed.
-- `cargo xtask distros <iso>` installs Debian, Ubuntu, Fedora and Alpine from the same Arch ISO and starts them, also from the presets for servers.
-- `cargo xtask desktops <iso>` does the same for desktops: KDE, GNOME and Hyprland on Arch, KDE and i3 on Debian, GNOME on Ubuntu, KDE and Sway on Fedora, every preset with a desktop, and KDE, GNOME, Xfce, LXQt, MATE and Sway on Alpine. It also installs NVIDIA's driver for 3 kernels. Add names, like `kde` or `fedora-sway`, to run only some. It saves screenshots to `target/e2e`.
-- `cargo xtask kernels <iso>` installs all 5 distros with a kernel compiled from source, and starts it. On Arch, it also compiles another version, and goes back to the distro's kernel. Add names, like `kernel-arch`, to run only some, or use `--check` instead of the ISO to skip installing again.
+- `cargo xtask distros <iso>` installs Debian, Ubuntu, Fedora, Alpine and Gentoo from the same Arch ISO and starts them, also from the presets for servers. `gentoo-compiled` compiles every package, which takes hours, so it only runs when you name it.
+- `cargo xtask desktops <iso>` does the same for desktops: KDE, GNOME and Hyprland on Arch, KDE and i3 on Debian, GNOME on Ubuntu, KDE and Sway on Fedora, every preset with a desktop, and KDE, GNOME, Xfce, LXQt, MATE and Sway on Alpine, and KDE and Sway on Gentoo. It also installs NVIDIA's driver for 3 kernels. Add names, like `kde` or `fedora-sway`, to run only some. It saves screenshots to `target/e2e`.
+- `cargo xtask kernels <iso>` installs all 6 distros with a kernel compiled from source, and starts it. On Arch and Gentoo, it also compiles another version, and goes back to the distro's kernel. Add names, like `kernel-arch`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask dual-boot <iso> <windows-iso>` installs Linux next to Windows with GRUB, systemd-boot and Limine, and starts both. It needs the [Windows Server evaluation ISO](https://www.microsoft.com/evalcenter/evaluate-windows-server-2025) and about 40 GB. Windows is only installed the first time. Add names, like `win-arch-limine`, to run only some.
 - `cargo xtask windows <windows-iso> <tuxsculpt.exe>` runs `tuxsculpt` in Windows: it installs Debian next to it by restarting, starts both, and makes a USB stick and starts from it. It uses the last toolbox from `cargo xtask toolbox`, and needs about 50 GB. Add `reboot` or `usb` to run only one.
-- `cargo xtask manage <iso>` installs Arch, Debian, Fedora and Alpine, changes their desktop and apps, undoes it, and compares the result with the start. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
-- `cargo xtask storage <iso>` reinstalls 4 systems and checks that the files in `/home` are the same, then installs a RAID 1 system on each distro except Ubuntu, repairs its bootloader, and starts it with each disk alone. It deletes its disks afterwards. Add names, like `mirror-debian`, to run only some.
+- `cargo xtask manage <iso>` installs Arch, Debian, Fedora, Alpine and Gentoo, changes their desktop and apps, undoes it, and compares the result with the start. `manage-gentoo-kde` adds KDE to a themed Sway, and replaces the sound server. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
+- `cargo xtask storage <iso>` reinstalls 5 systems and checks that the files in `/home` are the same, then installs a RAID 1 system on each distro except Ubuntu, repairs its bootloader, and starts it with each disk alone. It deletes its disks afterwards. Add names, like `mirror-debian`, to run only some.
 - `cargo xtask privacy <iso>` installs Arch, Ubuntu and Alpine with all traffic through Tor, and Fedora with Tor for chosen apps. It checks that traffic exits through Tor, and that the machine sent nothing that Tor can't have sent, such as UDP or name lookups. It can't tell a direct TCP connection from one to Tor in what was sent. Add names, like `arch-tor`, to run only some, or use `--check` instead of the ISO to skip installing again.
-- `cargo xtask toolbox` builds the toolbox and the live ISO for tests, with Podman, in about 3 minutes. `cargo xtask toolbox test` then installs all 5 distros from the ISO with Secure Boot on, breaks and repairs them, installs from a running Linux, and installs over the network. Add names, like `install` or `network`, to run only some. It also needs `python3` and `openssl`. `cargo xtask toolbox --t2` builds the one for Macs with a T2 chip, and `cargo xtask toolbox test t2` starts it.
+- `cargo xtask toolbox` builds the toolbox and the live ISO for tests, with Podman, in about 3 minutes. `cargo xtask toolbox test` then installs all 6 distros from the ISO with Secure Boot on, breaks and repairs them, installs from a running Linux, and installs over the network. Add names, like `install` or `network`, to run only some. It also needs `python3` and `openssl`. `cargo xtask toolbox --t2` builds the one for Macs with a T2 chip, and `cargo xtask toolbox test t2` starts it.
 - Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md) and [the one for Windows](docs/windows-checklist.md).
 - `cargo xtask drift` checks that everything the catalog installs still exists, in containers of each distro release and on the web. It needs Docker or Podman, `curl` and `gpg`, and takes about a minute. Add names, like `debian-13` or `web`, to check only some. CI runs it when the catalog changes, and on every merge.
 - Every feature PR updates `README.md`. `CHANGELOG.md` gets a new section at each release.
