@@ -185,6 +185,7 @@ pub(super) const PAGES: &[Page] = &[
         id: "appearance",
         fields: &[
             f("fonts.families", Many),
+            f("fonts.monospace", Choice),
             f("fonts.rendering.hinting", Choice),
             f("fonts.rendering.subpixel", Choice),
             f("themes.theme", Choice),

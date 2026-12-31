@@ -24,6 +24,16 @@ pub use self::explain::{ExplainError, Explanation, ValueHelp, explain};
 pub(crate) use self::explain::{FIXED_AFTER_INSTALL, RISKY_TO_CHANGE, is_below};
 pub use self::options::option_paths;
 
+/// The entries for fonts.
+pub(crate) const FONTS: &str = "fonts.families";
+/// Accepts the monospaced fonts among [`FONTS`].
+pub(crate) const MONOSPACE: &str = "fonts.monospace";
+
+/// Returns where the entries that `option` accepts are in the catalog. Most are below its own path.
+pub(crate) fn entries_for(option: &str) -> &str {
+    if option == MONOSPACE { FONTS } else { option }
+}
+
 /// Changes when installed systems have to change too: a package or option was renamed, replaced or
 /// dropped, or `tuxsculpt` writes a file somewhere else. `tuxsculpt migrate` then does it.
 pub const CATALOG_VERSION: u32 = 1;
@@ -82,6 +92,12 @@ impl Catalog {
     #[must_use]
     pub fn entry(&self, path: &str) -> Option<&Entry> {
         self.entries.get(path)
+    }
+
+    /// Returns the entry for an option, with the catalog's own copy of its path.
+    pub(crate) fn entry_with_path(&self, path: &str) -> Option<(&str, &Entry)> {
+        let (path, entry) = self.entries.get_key_value(path)?;
+        Some((path, entry))
     }
 
     /// Returns the release of an option to download on distros that don't package it.
@@ -151,6 +167,10 @@ impl Catalog {
     reason = "each is a line of the catalog that is either there or not"
 )]
 pub struct Entry {
+    /// Its name in the menu, for apps that open in the browser.
+    pub name: Option<String>,
+    /// For monospaced fonts: the name that apps know it by.
+    pub monospace: Option<String>,
     /// Group shown in lists.
     pub category: Option<String>,
     /// What it is. Config fields and values use their description in the schema instead.
@@ -556,6 +576,8 @@ pub enum Source {
     Release(String),
     /// A Git repository to clone.
     Git(String),
+    /// A site that a menu entry opens in the browser, for services without an app.
+    Web(String),
 }
 
 impl Source {
@@ -597,6 +619,7 @@ impl Source {
             "script" => Self::Script(value),
             "release" => Self::Release(value),
             "git" => Self::Git(value),
+            "web" => Self::Web(value),
             _ => Self::Package(text.to_owned()),
         }
     }
@@ -782,8 +805,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PerDistro<T> {
 fn package_lists<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<PerDistro<Vec<String>>, D::Error> {
-    const FOR_EVERY_DISTRO: [&str; 7] = [
-        "flatpak:", "git:", "mise:", "npm:", "recipe:", "release:", "script:",
+    const FOR_EVERY_DISTRO: [&str; 8] = [
+        "flatpak:", "git:", "mise:", "npm:", "recipe:", "release:", "script:", "web:",
     ];
     let mut lists = PerDistro::<Vec<String>>::deserialize(deserializer)?;
     let is_shared = |source: &String| FOR_EVERY_DISTRO.iter().any(|kind| source.starts_with(kind));

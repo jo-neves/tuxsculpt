@@ -1,4 +1,7 @@
 # End-user software: apps.catalog.<id>.
+#
+# "web:<address>" is for services without an app for Linux. It adds a menu entry with the entry's "name",
+# which opens the address in the browser.
 
 # --- Browsers ---
 ["apps.catalog.firefox"]
@@ -69,11 +72,31 @@ summary = "Notes stored as Markdown files on your computer."
 install.any = ["flatpak:md.obsidian.Obsidian"]
 install.arch = ["obsidian"]
 
+["apps.catalog.notion"]
+category = "Office and notes"
+summary = "Notes, documents and projects, shared online. Needs an account."
+install.any = ["flatpak:com.notion.app.desktop.notion"]
+
+["apps.catalog.thunderbird"]
+category = "Office and notes"
+summary = "Mozilla's app for email and calendars."
+install.any = ["thunderbird"]
+# Ubuntu's own package only installs the Snap.
+install.ubuntu = ["flatpak:org.mozilla.thunderbird"]
+install.gentoo = ["mail-client/thunderbird"]
+
 ["apps.catalog.okular"]
 category = "Documents and PDF"
 summary = "Reads and annotates PDFs and e-books."
 install.any = ["okular"]
 install.gentoo = ["kde-apps/okular"]
+
+["apps.catalog.pdfsam"]
+category = "Documents and PDF"
+summary = "Splits, merges and rotates PDFs."
+install.arch = ["aur:pdfsam-bin"]
+install.debian = ["pdfsam"]
+install.ubuntu = ["pdfsam"]
 
 # --- Graphics and media ---
 ["apps.catalog.gimp"]
@@ -87,6 +110,24 @@ category = "Graphics"
 summary = "Draws vector graphics, such as logos and icons."
 install.any = ["inkscape"]
 install.gentoo = ["media-gfx/inkscape"]
+
+["apps.catalog.blender"]
+category = "Graphics"
+summary = "Makes 3D models, animations and videos."
+install.any = ["blender"]
+install.gentoo = ["flatpak:org.blender.Blender"]
+
+["apps.catalog.figma"]
+name = "Figma"
+category = "Graphics"
+summary = "Designs interfaces with others, in your browser. Figma has no app for Linux."
+install.any = ["web:https://www.figma.com/files"]
+
+["apps.catalog.canva"]
+name = "Canva"
+category = "Graphics"
+summary = "Designs from templates, in your browser. Canva has no app for Linux."
+install.any = ["web:https://www.canva.com/"]
 
 ["apps.catalog.vlc"]
 category = "Media"
@@ -106,6 +147,97 @@ summary = "Records and streams your screen."
 install.any = ["obs-studio"]
 install.gentoo = ["media-video/obs-studio"]
 
+["apps.catalog.capcut"]
+name = "CapCut"
+category = "Media"
+summary = "Edits videos, in your browser. CapCut has no app for Linux."
+install.any = ["web:https://www.capcut.com/"]
+
+["apps.catalog.netflix"]
+name = "Netflix"
+category = "Media"
+summary = "Films and series, in your browser. Needs a subscription."
+details = "Videos are protected, so use Firefox or Chrome. Chromium can't play them."
+install.any = ["web:https://www.netflix.com/"]
+
+["apps.catalog.plex"]
+category = "Media"
+summary = "Plays films, series and music from your Plex server."
+not_on_apple_silicon = true
+install.any = ["flatpak:tv.plex.PlexDesktop"]
+
+# --- Music ---
+["apps.catalog.spotify"]
+category = "Music"
+summary = "Streams music and podcasts. Needs an account."
+not_on_apple_silicon = true
+install.any = ["flatpak:com.spotify.Client"]
+install.arch = ["spotify-launcher"]
+
+["apps.catalog.rhythmbox"]
+category = "Music"
+summary = "GNOME's classic music player, with podcasts and internet radio."
+install.any = ["rhythmbox"]
+install.gentoo = ["media-sound/rhythmbox"]
+
+["apps.catalog.lollypop"]
+category = "Music"
+summary = "A modern music player that shows your albums."
+install.any = ["lollypop"]
+install.gentoo = ["media-sound/lollypop"]
+
+["apps.catalog.audacious"]
+category = "Music"
+summary = "A light music player that can use Winamp skins."
+install.any = ["audacious"]
+install.gentoo = ["media-sound/audacious"]
+
+["apps.catalog.clementine"]
+category = "Music"
+summary = "Organizes and plays a large music collection."
+install.debian = ["clementine"]
+install.ubuntu = ["clementine"]
+install.fedora = ["clementine"]
+install.any = ["flatpak:org.clementine_player.Clementine"]
+
+["apps.catalog.deadbeef"]
+category = "Music"
+summary = "A light music player that you can rearrange and extend."
+install.arch = ["aur:deadbeef"]
+install.debian = ["release:https://deadbeef.sourceforge.io/"]
+install.ubuntu = ["release:https://deadbeef.sourceforge.io/"]
+install.fedora = ["repo:rpmfusion/deadbeef"]
+install.alpine = ["deadbeef"]
+install.gentoo = ["media-sound/deadbeef"]
+pinned.homepage = "https://deadbeef.sourceforge.io/"
+pinned.version = "1.10.4"
+pinned.folder = "https://downloads.sourceforge.net/project/deadbeef/Builds/1.10.4/linux"
+pinned.files.any = { name = "deadbeef-static_1.10.4-1_amd64.deb", sha256 = "31c3e9978d32386c209db6287e7e092ccc6596ead2077934c171663e93bd4367" }
+
+["apps.catalog.aimp"]
+category = "Music"
+summary = "A music player from Windows, with many skins."
+details = "On Arch it's the test version for Linux. Elsewhere it's the Windows version, which runs with Wine."
+not_on_apple_silicon = true
+install.arch = ["aur:aimp"]
+# The site deletes each test version when the next one is out, so only the finished one can be pinned.
+install.debian = ["wine", "release:https://www.aimp.ru/"]
+install.ubuntu = ["wine", "release:https://www.aimp.ru/"]
+install.fedora = ["wine", "release:https://www.aimp.ru/"]
+pinned.homepage = "https://www.aimp.ru/"
+pinned.version = "5.40.2732"
+pinned.folder = "https://aimp.ru/files/desktop/builds"
+pinned.files.debian = { name = "aimp_5.40-2732_amd64.deb", sha256 = "2425945866051b36d5098c5b099014002913877a00405a30936c3abf8f928a5c" }
+pinned.files.ubuntu = { name = "aimp_5.40-2732_amd64.deb", sha256 = "2425945866051b36d5098c5b099014002913877a00405a30936c3abf8f928a5c" }
+pinned.files.fedora = { name = "aimp-5.40-2732.x86_64.rpm", sha256 = "4259b7c90fc934374c8877864f540d4c22ce4e89ac20749e1d0bdf955fb72d2b" }
+
+# --- Games ---
+["apps.catalog.steam"]
+category = "Games"
+summary = "Valve's store for games. It runs many Windows games too."
+# It's the same as choosing it there, with the 32-bit graphics libraries.
+requires = ["gaming.launchers.steam"]
+
 # --- Communication and security ---
 ["apps.catalog.signal"]
 category = "Communication and security"
@@ -117,6 +249,50 @@ install.fedora = ["flatpak:org.signal.Signal"]
 install.alpine = ["flatpak:org.signal.Signal"]
 install.gentoo = ["net-im/signal-desktop-bin"]
 needs_glibc = true
+
+["apps.catalog.slack"]
+category = "Communication and security"
+summary = "Messages and calls for teams. Needs an account."
+not_on_apple_silicon = true
+install.any = ["flatpak:com.slack.Slack"]
+
+["apps.catalog.discord"]
+category = "Communication and security"
+summary = "Voice, video and text chat for communities. Needs an account."
+not_on_apple_silicon = true
+install.any = ["flatpak:com.discordapp.Discord"]
+install.arch = ["discord"]
+
+["apps.catalog.telegram"]
+category = "Communication and security"
+summary = "Messages and calls. Needs an account with a phone number."
+install.any = ["flatpak:org.telegram.desktop"]
+install.arch = ["telegram-desktop"]
+install.alpine = ["telegram-desktop"]
+
+["apps.catalog.whatsapp"]
+category = "Communication and security"
+summary = "ZapZap, an unofficial app for WhatsApp. Needs WhatsApp on your phone."
+details = "WhatsApp has no app for Linux. ZapZap shows its website in a window of its own."
+install.any = ["flatpak:com.rtosta.zapzap"]
+
+["apps.catalog.zoom"]
+category = "Communication and security"
+summary = "Video meetings."
+not_on_apple_silicon = true
+install.any = ["flatpak:us.zoom.Zoom"]
+
+["apps.catalog.teams"]
+category = "Communication and security"
+summary = "Portal for Teams, an unofficial app for Microsoft Teams. Needs an account."
+details = "Microsoft has no Teams app for Linux. This one shows its website in a window of its own."
+install.any = ["flatpak:com.github.IsmaelMartinez.teams_for_linux"]
+
+["apps.catalog.google-meet"]
+name = "Google Meet"
+category = "Communication and security"
+summary = "Video meetings, in your browser. Google has no Meet app for Linux."
+install.any = ["web:https://meet.google.com/"]
 
 ["apps.catalog.bitwarden"]
 category = "Communication and security"
@@ -157,11 +333,41 @@ install.any = ["flatpak:dev.zed.Zed"]
 install.gentoo = ["app-editors/zed"]
 needs_glibc = true
 
+["apps.catalog.kate"]
+category = "Editors and IDEs"
+summary = "KDE's editor for text and code, with projects and a terminal."
+install.any = ["kate"]
+install.gentoo = ["kde-apps/kate"]
+
+["apps.catalog.kwrite"]
+category = "Editors and IDEs"
+summary = "KDE's simple text editor."
+install.any = ["kwrite"]
+# A part of Kate's package.
+install.arch = ["kate"]
+install.gentoo = ["kde-apps/kwrite"]
+
+["apps.catalog.meld"]
+category = "Editors and IDEs"
+summary = "Compares files and folders side by side, and merges them."
+install.any = ["meld"]
+install.gentoo = ["dev-util/meld"]
+
+["apps.catalog.dbeaver"]
+category = "Editors and IDEs"
+summary = "Looks into and edits almost any database."
+install.any = ["flatpak:io.dbeaver.DBeaverCommunity"]
+install.arch = ["dbeaver"]
+
 ["apps.catalog.neovim"]
 category = "Editors and IDEs"
 summary = "A terminal text editor based on Vim."
 install.any = ["neovim"]
 install.gentoo = ["app-editors/neovim"]
+# Only for the setups below, which need a newer version than Debian and Ubuntu have.
+pinned.homepage = "https://github.com/neovim/neovim"
+pinned.version = "0.13.0"
+pinned.files.any = { name = "nvim-linux-x86_64.tar.gz", sha256 = "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0" }
 
 ["apps.catalog.neovide"]
 category = "Editors and IDEs"
@@ -171,38 +377,41 @@ install.arch = ["neovide"]
 install.alpine = ["neovide"]
 install.any = ["flatpak:dev.neovide.neovide"]
 
-# These setups compile parsers at their first start. gcc doesn't bring the C library's headers on
-# Debian, Ubuntu and Alpine.
+# These setups download plugins and compile parsers at their first start. gcc doesn't bring the C
+# library's headers on Debian, Ubuntu and Alpine.
 ["apps.catalog.lazyvim"]
 category = "Neovim distributions"
 summary = "A ready-made Neovim setup that's easy to extend."
 pick_if = "You want a complete Neovim setup you can still change."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
-install.any = ["ripgrep", "gcc", "git:https://github.com/LazyVim/starter"]
-install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LazyVim/starter"]
-install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LazyVim/starter"]
-install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/LazyVim/starter"]
-install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/LazyVim/starter"]
+install.any = ["ripgrep", "gcc", "curl", "unzip", "git:https://github.com/LazyVim/starter"]
+install.debian = ["release:https://github.com/neovim/neovim", "ripgrep", "gcc", "curl", "unzip", "libc6-dev", "git:https://github.com/LazyVim/starter"]
+install.ubuntu = ["release:https://github.com/neovim/neovim", "ripgrep", "gcc", "curl", "unzip", "libc6-dev", "git:https://github.com/LazyVim/starter"]
+install.alpine = ["ripgrep", "gcc", "curl", "unzip", "musl-dev", "git:https://github.com/LazyVim/starter"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "net-misc/curl", "app-arch/unzip", "git:https://github.com/LazyVim/starter"]
+unsupported."alpine@3.22" = "LazyVim needs Neovim 0.11.2 or newer, and Alpine 3.22 has an older one."
 
 ["apps.catalog.nvchad"]
 category = "Neovim distributions"
 summary = "A ready-made Neovim setup focused on speed and looks."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
-install.any = ["ripgrep", "gcc", "git:https://github.com/NvChad/starter"]
-install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/NvChad/starter"]
-install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/NvChad/starter"]
-install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/NvChad/starter"]
-install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/NvChad/starter"]
+install.any = ["ripgrep", "gcc", "curl", "unzip", "git:https://github.com/NvChad/starter"]
+install.debian = ["release:https://github.com/neovim/neovim", "ripgrep", "gcc", "curl", "unzip", "libc6-dev", "git:https://github.com/NvChad/starter"]
+install.ubuntu = ["release:https://github.com/neovim/neovim", "ripgrep", "gcc", "curl", "unzip", "libc6-dev", "git:https://github.com/NvChad/starter"]
+install.alpine = ["ripgrep", "gcc", "curl", "unzip", "musl-dev", "git:https://github.com/NvChad/starter"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "net-misc/curl", "app-arch/unzip", "git:https://github.com/NvChad/starter"]
 
 ["apps.catalog.astronvim"]
 category = "Neovim distributions"
 summary = "A ready-made Neovim setup with many built-in features."
 requires = ["apps.catalog.neovim", "apps.catalog.git", "fonts.families.jetbrains-mono-nerd"]
-install.any = ["ripgrep", "gcc", "git:https://github.com/AstroNvim/template"]
-install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/AstroNvim/template"]
-install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/AstroNvim/template"]
-install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/AstroNvim/template"]
-install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/AstroNvim/template"]
+install.any = ["ripgrep", "gcc", "curl", "unzip", "git:https://github.com/AstroNvim/template"]
+install.debian = ["release:https://github.com/neovim/neovim", "ripgrep", "gcc", "curl", "unzip", "libc6-dev", "git:https://github.com/AstroNvim/template"]
+install.ubuntu = ["release:https://github.com/neovim/neovim", "ripgrep", "gcc", "curl", "unzip", "libc6-dev", "git:https://github.com/AstroNvim/template"]
+install.alpine = ["ripgrep", "gcc", "curl", "unzip", "musl-dev", "git:https://github.com/AstroNvim/template"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "net-misc/curl", "app-arch/unzip", "git:https://github.com/AstroNvim/template"]
+unsupported."alpine@3.22" = "AstroNvim needs Neovim 0.12 or newer, and Alpine 3.22 has an older one."
+unsupported."alpine@3.23" = "AstroNvim needs Neovim 0.12 or newer, and Alpine 3.23 has an older one."
 
 ["apps.catalog.lunarvim"]
 category = "Neovim distributions"
@@ -243,6 +452,12 @@ category = "Terminals"
 summary = "A fast terminal that can show images."
 install.any = ["kitty"]
 install.gentoo = ["x11-terms/kitty"]
+
+["apps.catalog.konsole"]
+category = "Terminals"
+summary = "KDE's terminal, with tabs and split panes."
+install.any = ["konsole"]
+install.gentoo = ["kde-apps/konsole"]
 
 ["apps.catalog.rio"]
 category = "Terminals"
@@ -444,3 +659,83 @@ requires = ["dev_envs.envs.node"]
 category = "AI coding agents"
 summary = "xAI's coding agent. Needs an account."
 install.any = ["script:https://x.ai/cli/install.sh"]
+
+# --- AI assistants ---
+["apps.catalog.chatgpt"]
+name = "ChatGPT"
+category = "AI assistants"
+summary = "OpenAI's assistant. Needs an account."
+details = "It's an app on Arch, Debian, Ubuntu and Fedora, and opens in your browser on the others."
+install.arch = ["aur:chatgpt-desktop"]
+install.debian = ["repo:chatgpt/chatgpt"]
+install.ubuntu = ["repo:chatgpt/chatgpt"]
+install.fedora = ["repo:chatgpt/chatgpt"]
+install.any = ["web:https://chatgpt.com/"]
+
+["apps.catalog.gemini"]
+name = "Google Gemini"
+category = "AI assistants"
+summary = "Google's assistant, in your browser. Needs an account."
+install.any = ["web:https://gemini.google.com/app"]
+
+["apps.catalog.deepseek"]
+name = "DeepSeek"
+category = "AI assistants"
+summary = "DeepSeek's assistant, in your browser. Needs an account."
+install.any = ["web:https://chat.deepseek.com/"]
+
+["apps.catalog.lm-studio"]
+category = "AI assistants"
+summary = "Downloads AI models and runs them on your computer."
+install.any = ["flatpak:ai.lmstudio.lm-studio"]
+
+# Only Arch's and Gentoo's packages come with a service. tuxsculpt writes one for the others with
+# systemd. On Alpine, "ollama serve" starts it.
+["apps.catalog.ollama"]
+category = "AI assistants"
+summary = "Runs AI models on your computer, from the terminal and for other apps."
+details = "It needs several GB of space, and more for each model."
+install.arch = ["ollama"]
+install.debian = ["zstd", "release:https://github.com/ollama/ollama"]
+install.ubuntu = ["zstd", "release:https://github.com/ollama/ollama"]
+install.fedora = ["ollama"]
+install.alpine = ["ollama"]
+install.gentoo = ["sci-ml/ollama"]
+testing = ["sci-ml/ollama"]
+unsupported."alpine@3.22" = "Alpine 3.22 doesn't package Ollama."
+services.arch = ["ollama"]
+services.debian = ["ollama"]
+services.ubuntu = ["ollama"]
+services.fedora = ["ollama"]
+services.gentoo = ["ollama"]
+# Debian without systemd.
+init_scripts.debian = []
+pinned.homepage = "https://github.com/ollama/ollama"
+pinned.version = "0.40.26"
+pinned.files.any = { name = "ollama-linux-amd64.tar.zst", sha256 = "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d" }
+
+# --- System tools ---
+["apps.catalog.7zip"]
+category = "System tools"
+summary = "Packs and unpacks 7z, ZIP and other archives, in the terminal."
+install.any = ["7zip"]
+install.gentoo = ["app-arch/7zip"]
+
+["apps.catalog.bleachbit"]
+category = "System tools"
+summary = "Frees disk space and removes traces of what you did."
+install.any = ["bleachbit"]
+install.alpine = ["flatpak:org.bleachbit.BleachBit"]
+install.gentoo = ["sys-apps/bleachbit"]
+
+["apps.catalog.impression"]
+category = "System tools"
+summary = "Writes disk images to USB sticks, like Rufus in Windows."
+install.any = ["udisks2", "flatpak:io.gitlab.adhami3310.Impression"]
+install.gentoo = ["sys-fs/udisks", "flatpak:io.gitlab.adhami3310.Impression"]
+
+["apps.catalog.qbittorrent"]
+category = "System tools"
+summary = "Downloads and shares files with BitTorrent."
+install.any = ["qbittorrent"]
+install.gentoo = ["net-p2p/qbittorrent"]

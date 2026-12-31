@@ -16,16 +16,30 @@ use crate::{
 /// Apps whose own network goes around the rules for programs.
 const DOCKER: [&str; 2] = ["docker", "docker-desktop"];
 /// Apps that people sign in to, so the service behind them knows who they are.
-const WITH_ACCOUNT: [&str; 7] = [
+const WITH_ACCOUNT: [&str; 19] = [
     "1password",
     "bitwarden",
+    "chatgpt",
     "chrome",
     "claude-code",
     "codex",
+    "deepseek",
+    "discord",
+    "gemini",
     "grok-cli",
+    "netflix",
+    "notion",
+    "plex",
     "signal",
+    "slack",
+    "spotify",
+    "teams",
+    "telegram",
+    "whatsapp",
 ];
 const APPS: &str = "apps.catalog.";
+const LAUNCHERS: &str = "gaming.launchers.";
+const NO_GAMES: &str = "Games need connections that Tor doesn't support.";
 
 impl Checker<'_> {
     pub(super) fn privacy(&mut self) {
@@ -84,6 +98,17 @@ impl Checker<'_> {
                         "Docker's own network goes around Tor.".to_owned(),
                     )
                     .fix("Remove it here."),
+                );
+            }
+            let entry = Catalog::get().entry(&key);
+            let is_launcher = entry.is_some_and(|entry| {
+                let mut required = entry.requires.iter();
+                required.any(|required| required.starts_with(LAUNCHERS))
+            });
+            if is_launcher {
+                self.report(
+                    Diagnostic::error("conflicts_with_tor", &path, NO_GAMES.to_owned())
+                        .fix("Remove it here."),
                 );
             }
             self.account(app, &path);
@@ -183,13 +208,12 @@ impl Checker<'_> {
     /// Reports what can't work, or would go around Tor, when all traffic goes through it.
     fn tor_conflicts(&mut self) {
         let mut conflicts = Vec::new();
-        for (index, _) in self.launchers().iter().enumerate() {
-            conflicts.push((
-                format!("gaming.launchers[{index}]"),
-                "Games need connections that Tor doesn't support.",
-            ));
-        }
         let selections = self.resolved.selections.iter();
+        // Also the ones that an app stands for, such as Steam.
+        let launchers = selections
+            .clone()
+            .filter(|selection| selection.key.starts_with(LAUNCHERS));
+        conflicts.extend(launchers.map(|selection| (selection.field.clone(), NO_GAMES)));
         let apps: Vec<_> = selections
             .filter_map(|selection| Some((selection.key.strip_prefix(APPS)?, &selection.field)))
             .collect();

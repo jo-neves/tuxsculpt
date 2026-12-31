@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{DEFAULT_NETWORK, GraphicsDriver, apple};
 use crate::{
-    catalog::{Availability, Catalog, Route, Target},
+    catalog::{Availability, Catalog, FONTS, MONOSPACE, Route, Target, entries_for},
     config::{
         Config,
         hardware::AudioServer,
@@ -20,7 +20,7 @@ use crate::{
 /// Lists that only accept catalog IDs. Below `dev_envs.envs`, see [`DEV_ENV_LISTS`].
 const ID_LISTS: [&str; 4] = [
     "apps.catalog",
-    "fonts.families",
+    FONTS,
     "printing.drivers",
     "system_libs.extra",
 ];
@@ -163,6 +163,9 @@ impl Selector {
                 }
             }
             Value::Bool(true) => self.add_known(path, field),
+            Value::String(text) if path == MONOSPACE => {
+                self.add(&join(entries_for(path), text), field);
+            }
             Value::String(text) if is_id_list(path) => self.add(&join(path, text), field),
             Value::String(text) => {
                 // Partitions use the same filesystems as the main disk.

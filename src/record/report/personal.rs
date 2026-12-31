@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     /// Text fields that say nothing about the user, or whose values are found by their form.
-    const NOT_PERSONAL: [&str; 72] = [
+    const NOT_PERSONAL: [&str; 73] = [
         "$schema",
         "apps.catalog.*",
         "apps.custom.*.*",
@@ -192,6 +192,7 @@ mod tests {
         "extends.sha256",
         "extends.url",
         "fonts.families.*",
+        "fonts.monospace",
         "gentoo.accept_licenses.*",
         "gentoo.cflags",
         "gentoo.package_use.*.*",

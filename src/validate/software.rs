@@ -2,7 +2,7 @@
 
 use super::Checker;
 use crate::{
-    catalog::{Availability, Catalog, Entry, RepoOwner, Source},
+    catalog::{Availability, Catalog, Entry, FONTS, MONOSPACE, RepoOwner, Source},
     config::{
         desktop::{DesktopEnvironment, Theme},
         security::Account,
@@ -16,6 +16,7 @@ use crate::{
 };
 
 const NEOVIM_DISTRIBUTIONS: &str = "Neovim distributions";
+const BROWSERS: &str = "Browsers";
 const ROOT: &str = "root";
 /// Users and groups that the distros create themselves. A new user can't have the name of either,
 /// because each user also gets a group.
@@ -134,11 +135,17 @@ impl Checker<'_> {
             }
         }
         self.neovim_distributions();
+        self.browser();
+        self.monospaced_font();
     }
 
     pub(super) fn unknown_id(&mut self, key: &str, field: &str) {
         let (parent, id) = key.rsplit_once('.').unwrap_or(("", key));
-        let known: Vec<_> = Catalog::get().children(parent).map(|(id, _)| id).collect();
+        let entries = Catalog::get().children(parent);
+        let known: Vec<_> = entries
+            .filter(|(_, entry)| field != MONOSPACE || entry.monospace.is_some())
+            .map(|(id, _)| id)
+            .collect();
         // The kernel's own source may be the unknown part.
         let field = if field == "kernel.variant" && known.is_empty() {
             "kernel.source"
@@ -243,6 +250,53 @@ impl Checker<'_> {
                 "If you trust it, add \"{id}\" to \"package_management.third_party_repos\"."
             )),
         );
+    }
+
+    /// Letters of other fonts have different widths, which breaks text in terminals.
+    fn monospaced_font(&mut self) {
+        let fonts = self.resolved.config.fonts.as_ref();
+        let Some(id) = fonts.and_then(|fonts| fonts.monospace.as_ref()) else {
+            return;
+        };
+        let families = || Catalog::get().children(FONTS);
+        // Unknown fonts are reported with the other choices.
+        let is_proportional =
+            families().any(|(name, font)| name == id.as_str() && font.monospace.is_none());
+        if !is_proportional {
+            return;
+        }
+        let monospaced: Vec<_> = families()
+            .filter(|(_, font)| font.monospace.is_some())
+            .map(|(name, _)| name)
+            .collect();
+        let message = format!("\"{}\" isn't a monospaced font.", id.as_str());
+        let fix = format!("Use one of: {}.", monospaced.join(", "));
+        self.report(Diagnostic::error("not_monospaced", MONOSPACE, message).fix(fix));
+    }
+
+    /// Points out apps that open in the browser when the config has none.
+    fn browser(&mut self) {
+        let mut chosen = self.resolved.selections.iter();
+        let has_browser = chosen.any(|selection| {
+            let entry = Catalog::get().entry(&selection.key);
+            entry.is_some_and(|entry| entry.category.as_deref() == Some(BROWSERS))
+        });
+        if has_browser {
+            return;
+        }
+        for app in self.resolved.web_apps() {
+            let key = format!("apps.catalog.{}", app.id);
+            let mut chosen = self.resolved.selections.iter();
+            let Some(selection) = chosen.find(|selection| selection.key == key) else {
+                continue;
+            };
+            let message = format!("{} opens in a browser, and the config has none.", app.name);
+            self.report(
+                Diagnostic::warning("needs_browser", &selection.field, message).fix(
+                    "Add one to \"apps.catalog\", like \"firefox\". Nothing to change if the system gets one another way.",
+                ),
+            );
+        }
     }
 
     /// Neovim distributions all use `~/.config/nvim`.

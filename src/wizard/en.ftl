@@ -108,6 +108,7 @@ field-desktop-file_managers = File managers
 field-shell-profile = Shell setup
 field-shell-desktop_shell = Bar and widgets
 field-fonts-families = Fonts
+field-fonts-monospace = Font for terminals and editors
 field-fonts-rendering-hinting = Font hinting
 field-fonts-rendering-subpixel = Subpixel order
 field-themes-theme = Theme

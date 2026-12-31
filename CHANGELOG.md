@@ -38,6 +38,10 @@ tuxsculpt is not released yet. The first release is planned to include everythin
 - Programming environments: 19 languages with their tools, frameworks and language servers, from mise, each language's own tool, or the distro.
 - Git setup: identity, SSH key, commit signing and credential helper.
 - Yazi, lazygit, lazydocker, Zellij, Docker Desktop and Sigma File Manager on Debian, Ubuntu and Fedora, from their projects' releases, checked against known checksums. Sigma File Manager isn't available on Fedora.
+- Fonts: Fira Code, 5 Nerd Fonts and their icons alone, and `fonts.monospace` for the default font of terminals and editors.
+- LazyVim, NvChad and AstroNvim on Debian, Ubuntu, Fedora and Gentoo, with the JetBrains Mono Nerd Font. On Debian and Ubuntu, they get a newer Neovim than the distro has.
+- AIMP on Debian, Ubuntu and Fedora, and DeaDBeeF and Ollama on Debian and Ubuntu, also from releases with known checksums.
+- Menu entries for services without an app for Linux, such as Netflix and Canva, which open them in the browser.
 - Printing, with printers on the network found automatically. ufw as a firewall, and AppArmor or SELinux where the distro uses it.
 - Snapshots with Timeshift.
 - Ansible, with a playbook of what was installed, and Nix with Home Manager.

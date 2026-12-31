@@ -135,6 +135,9 @@ pub enum DesktopShell {
 pub struct Fonts {
     /// Font families to install, such as `noto` or `jetbrains-mono`.
     pub families: Option<Vec<CatalogId>>,
+    /// The font that terminals and editors use, unless they have a setting of their own. It's installed
+    /// too, so it doesn't have to be in `families`.
+    pub monospace: Option<CatalogId>,
     /// How text is drawn.
     pub rendering: Option<FontRendering>,
 }

@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_with::skip_serializing_none;
 
-use super::{Catalog, options::schema_options};
+use super::{Catalog, MONOSPACE, entries_for, options::schema_options};
 use crate::config::system::DistroName;
 
 /// Options that need a reinstall to change. Includes everything below them.
@@ -140,10 +140,13 @@ fn values(path: &str, names: &[String]) -> Vec<ValueHelp> {
         .collect()
 }
 
-/// Returns the catalog IDs a list accepts, such as the apps in `apps.catalog`.
+/// Returns the catalog IDs an option accepts, such as the apps in `apps.catalog`.
 fn catalog_values(path: &str) -> impl Iterator<Item = ValueHelp> {
+    let is_monospace = path == MONOSPACE;
+    let path = entries_for(path);
     Catalog::get()
         .children(path)
+        .filter(move |(_, entry)| !is_monospace || entry.monospace.is_some())
         .filter_map(move |(id, entry)| {
             // Entries without their own summary are values from the schema, which are already listed.
             Some(ValueHelp {

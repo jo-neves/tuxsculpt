@@ -1,4 +1,4 @@
-//! Desktops, sign-in screens, sound and fonts.
+//! Desktops, sign-in screens and sound.
 
 use std::fmt::Write as _;
 
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     config::{
-        desktop::{DesktopEnvironment, DisplayManager, FontHinting, FontRendering, SubpixelOrder},
+        desktop::{DesktopEnvironment, DisplayManager},
         hardware::AudioServer,
         system::{DistroName, Init},
     },
@@ -24,9 +24,6 @@ const HYPRLAND_DEFAULT: &str = "/usr/share/hypr/hyprland.lua";
 const SWAY: &str = include_str!("../../../assets/desktop/sway.conf");
 const NIRI_DEFAULT: &str = "/usr/share/doc/niri/default-config.kdl";
 const BSPWM_DEFAULTS: &str = "/usr/share/doc/bspwm/examples";
-/// After the distro's defaults, which are numbered 10, and before `50-user.conf`, so that each user's
-/// own settings still win. `/etc/fonts/local.conf` is read after those and would replace them.
-const FONT_SETTINGS: &str = "/etc/fonts/conf.d/20-tuxsculpt-rendering.conf";
 
 /// What `PipeWire` starts itself when systemd doesn't: the program that connects devices, and the one
 /// for `PulseAudio`'s apps.
@@ -421,54 +418,6 @@ pub(in crate::exec) fn configure_audio(chroot: Chroot, resolved: &Resolved) -> R
     Ok(())
 }
 
-/// Sets how text is drawn, for every app that uses fontconfig.
-pub(in crate::exec) fn configure_fonts(
-    chroot: Chroot,
-    rendering: &FontRendering,
-) -> Result<(), Failure> {
-    let hinting = rendering.hinting.map(|hinting| match hinting {
-        FontHinting::None => "hintnone",
-        FontHinting::Slight => "hintslight",
-        FontHinting::Medium => "hintmedium",
-        FontHinting::Full => "hintfull",
-    });
-    let subpixel = rendering.subpixel.map(|order| match order {
-        SubpixelOrder::None => "none",
-        SubpixelOrder::Rgb => "rgb",
-        SubpixelOrder::Bgr => "bgr",
-        SubpixelOrder::Vrgb => "vrgb",
-        SubpixelOrder::Vbgr => "vbgr",
-    });
-    let options = [
-        (
-            "antialias",
-            "bool",
-            rendering
-                .antialiasing
-                .map(|on| if on { "true" } else { "false" }),
-        ),
-        ("hintstyle", "const", hinting),
-        ("rgba", "const", subpixel),
-    ];
-    let mut edits = String::new();
-    for (name, kind, value) in options {
-        let Some(value) = value else {
-            continue;
-        };
-        let _ = writeln!(
-            edits,
-            "    <edit name=\"{name}\" mode=\"assign\"><{kind}>{value}</{kind}></edit>"
-        );
-    }
-    let settings = format!(
-        "<?xml version=\"1.0\"?>\n\
-         <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
-         <!-- Written by tuxsculpt. -->\n\
-         <fontconfig>\n  <match target=\"font\">\n{edits}  </match>\n</fontconfig>\n"
-    );
-    chroot.write(FONT_SETTINGS, "0644", settings)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -777,17 +726,5 @@ mod tests {
         let resolved = resolved(&json!({ "audio": { "server": "pipewire", "pro_audio": true } }));
         configure_audio(Chroot { runner: &runner }, &resolved).unwrap();
         runner.find("usermod --append --groups realtime -- ana");
-    }
-
-    #[test]
-    fn only_chosen_font_settings_are_written() {
-        let runner = Recorder::default();
-        let rendering =
-            serde_json::from_value(json!({ "hinting": "slight", "antialiasing": true })).unwrap();
-        configure_fonts(Chroot { runner: &runner }, &rendering).unwrap();
-        let settings = runner.find(FONT_SETTINGS);
-        assert!(settings.has_input("<const>hintslight</const>"));
-        assert!(settings.has_input("<bool>true</bool>"));
-        assert!(!settings.has_input("rgba"));
     }
 }

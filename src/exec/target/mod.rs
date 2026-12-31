@@ -2,6 +2,7 @@
 
 pub(super) mod alpine;
 pub(super) mod apple;
+mod apps;
 pub(super) mod apt;
 pub(super) mod boot;
 mod builder;
@@ -9,6 +10,7 @@ pub(super) mod chroot;
 pub(in crate::exec) mod desktop;
 mod dotfiles;
 pub(super) mod fedora;
+mod fonts;
 pub(super) mod gentoo;
 pub(crate) mod git;
 pub(super) mod graphics;
@@ -236,17 +238,16 @@ impl<'a> Installer<'a> {
                     Some(SnapshotTool::None) | None => Ok(()),
                 }
             }
+            "apps.catalog" => apps::configure(chroot, self.resolved),
             "apps.git" => self.git().map_or(Ok(()), |git| {
                 git::configure(chroot, git, self.secrets, self.may_create_ssh_key)
             }),
             "config_management" => handover::configure(chroot, self.resolved, self.plan),
             "fonts" => {
                 let fonts = config.fonts.as_ref();
-                fonts
-                    .and_then(|fonts| fonts.rendering.as_ref())
-                    .map_or(Ok(()), |rendering| {
-                        desktop::configure_fonts(chroot, rendering)
-                    })
+                fonts.map_or(Ok(()), |fonts| {
+                    fonts::configure(chroot, self.resolved, fonts)
+                })
             }
             "themes" => theme::configure(chroot, self.resolved, &self.packages),
             "boot" => self.with_startup(|startup| {

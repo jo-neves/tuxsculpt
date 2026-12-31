@@ -1690,6 +1690,10 @@ fn tor_for_all_traffic_excludes_what_cannot_use_it() {
             "gaming.launchers[0]",
         ),
         (
+            json!({ "apps": { "catalog": ["steam"] } }),
+            "apps.catalog[0]",
+        ),
+        (
             json!({ "apps": { "catalog": ["docker"] } }),
             "apps.catalog[0]",
         ),
@@ -1749,13 +1753,15 @@ fn only_installed_apps_can_use_tor() {
     assert_error("arch", &changes, "not_installed", "privacy.tor_apps[0]");
     let changes = json!({ "apps": { "catalog": ["mpv"] }, "privacy": { "tor": "tor-apps", "tor_apps": ["mpv"] } });
     assert_fine("arch", &changes);
-    let changes = json!({ "apps": { "catalog": ["docker"] }, "privacy": { "tor": "tor-apps", "tor_apps": ["docker"] } });
-    assert_error(
-        "arch",
-        &changes,
-        "conflicts_with_tor",
-        "privacy.tor_apps[0]",
-    );
+    for app in ["docker", "steam"] {
+        let changes = json!({ "apps": { "catalog": [app] }, "privacy": { "tor": "tor-apps", "tor_apps": [app] } });
+        assert_error(
+            "arch",
+            &changes,
+            "conflicts_with_tor",
+            "privacy.tor_apps[0]",
+        );
+    }
 }
 
 #[test]
@@ -1763,6 +1769,11 @@ fn apps_with_an_account_know_who_uses_them() {
     let changes =
         json!({ "apps": { "catalog": ["mpv", "signal"] }, "privacy": { "tor": "tor-system" } });
     assert_warning("debian", &changes, "identifies_you", "apps.catalog[1]");
+    for app in ["deepseek", "gemini", "netflix"] {
+        let changes =
+            json!({ "apps": { "catalog": ["firefox", app] }, "privacy": { "tor": "tor-system" } });
+        assert_warning("debian", &changes, "identifies_you", "apps.catalog[1]");
+    }
     let changes = json!({ "apps": { "catalog": ["chrome", "signal"] }, "privacy": { "tor": "tor-apps", "tor_apps": ["signal"] } });
     let found = check("debian", &changes);
     assert_has(
@@ -3115,5 +3126,70 @@ fn gentoo_licenses_have_to_be_accepted() {
             "gentoo",
             &json!({ "gentoo": { "accept_licenses": [accepted] } }),
         );
+    }
+}
+
+#[test]
+fn web_apps_need_a_browser() {
+    let apps = |apps: &[&str]| json!({ "apps": { "catalog": apps } });
+    assert_warning(
+        "arch",
+        &apps(&["netflix"]),
+        "needs_browser",
+        "apps.catalog[0]",
+    );
+    assert_fine("arch", &apps(&["netflix", "firefox"]));
+    // It's an app of its own there.
+    assert_fine("debian", &apps(&["chatgpt"]));
+}
+
+#[test]
+fn steam_as_an_app_asks_for_the_same_as_in_gaming() {
+    let steam = json!({ "apps": { "catalog": ["steam"] } });
+    assert_fine("arch", &steam);
+    assert_error("fedora", &steam, "repo_not_allowed", "apps.catalog[0]");
+}
+
+#[test]
+fn the_font_for_terminals_is_monospaced() {
+    let font = |id: &str| json!({ "fonts": { "monospace": id } });
+    assert_fine("debian", &font("fira-code"));
+    assert_error("debian", &font("noto"), "not_monospaced", "fonts.monospace");
+    assert_error("debian", &font("fira-cod"), "unknown_id", "fonts.monospace");
+    let found = check("debian", &font("xyzzy"));
+    let unknown = found.iter().find(|problem| problem.code == "unknown_id");
+    let fix = unknown.unwrap().fix.as_deref().unwrap();
+    assert!(fix.contains("fira-code") && !fix.contains("noto"), "{fix}");
+    assert_error(
+        "alpine",
+        &font("fira-code"),
+        "unavailable",
+        "fonts.monospace",
+    );
+}
+
+#[test]
+fn neovim_setups_are_refused_where_neovim_is_too_old() {
+    let setup = |release: &str, app: &str| json!({ "distro": { "release": release }, "apps": { "catalog": [app] } });
+    for (release, app) in [
+        ("3.22", "lazyvim"),
+        ("3.22", "astronvim"),
+        ("3.23", "astronvim"),
+    ] {
+        assert_error(
+            "alpine",
+            &setup(release, app),
+            "unavailable",
+            "apps.catalog[0]",
+        );
+    }
+    for (release, app) in [
+        ("3.22", "nvchad"),
+        ("3.23", "lazyvim"),
+        ("3.24", "astronvim"),
+    ] {
+        let found = check("alpine", &setup(release, app));
+        let is_refused = found.iter().any(|problem| problem.code == "unavailable");
+        assert!(!is_refused, "{app} on {release}: {found:#?}");
     }
 }

@@ -48,7 +48,7 @@ const ALSO_FIXED: [&str; 5] = [
 ];
 
 /// The options that each step reads besides its own section. It runs again when one changes.
-const READS: [(&str, &[&str]); 13] = [
+const READS: [(&str, &[&str]); 14] = [
     (
         "configure.gentoo",
         &[
@@ -73,6 +73,7 @@ const READS: [(&str, &[&str]); 13] = [
             NEW_USERS,
         ],
     ),
+    ("configure.fonts", &["desktop.environments"]),
     ("configure.shell", &["themes", NEW_USERS]),
     (
         "configure.themes",

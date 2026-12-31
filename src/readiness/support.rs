@@ -18,14 +18,24 @@ use crate::{
 };
 
 /// The entries whose pinned release can be unpacked.
-const RELEASES: [&str; 8] = [
+const RELEASES: [&str; 18] = [
+    "apps.catalog.aimp",
+    "apps.catalog.deadbeef",
     "apps.catalog.docker-desktop",
     "apps.catalog.lazydocker",
     "apps.catalog.lazygit",
+    "apps.catalog.neovim",
+    "apps.catalog.ollama",
     "apps.catalog.yazi",
     "apps.catalog.zellij",
     "boot.loader.limine",
     "desktop.file_managers.sigma-file-manager",
+    "fonts.families.cascadia-code-nerd",
+    "fonts.families.fira-code-nerd",
+    "fonts.families.hack-nerd",
+    "fonts.families.jetbrains-mono-nerd",
+    "fonts.families.meslo-nerd",
+    "fonts.families.nerd-symbols",
     "gaming.proton_ge",
 ];
 /// The config fields that can be installed. Everything inside a field counts too.
@@ -428,6 +438,7 @@ fn tor_apps_start(resolved: &Resolved) -> bool {
         let is_empty = app.as_str() == "libreoffice" && resolved.target.distro != DistroName::Arch;
         let sources = sources(resolved, app.as_str());
         !is_empty
+            && !sources.is_empty()
             && sources.iter().all(|source| {
                 matches!(
                     source,
@@ -756,6 +767,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
             matches!(
                 section.as_str(),
                 "apple"
+                    | "apps.catalog"
                     | "apps.git"
                     | "audio"
                     | "boot"
@@ -1036,6 +1048,60 @@ mod tests {
                 config["package_management"] = json!({});
             }
             assert_eq!(paths(&config), [""; 0], "{distro}");
+        }
+    }
+
+    #[test]
+    fn every_app_can_be_installed_where_the_catalog_has_it() {
+        // From the Snap Store.
+        const NOT_YET: [(&str, &str); 1] = [("chromium", "ubuntu")];
+        // It has an installer of its own.
+        const NOWHERE: &str = "lunarvim";
+        let mut refused = Vec::new();
+        for distro in DistroName::ALL {
+            let name = distro.to_string().to_lowercase();
+            for (app, entry) in Catalog::get().children("apps.catalog") {
+                let is_refused = app == NOWHERE || NOT_YET.contains(&(app, &name));
+                if is_refused || !entry.distros().contains(&distro) {
+                    continue;
+                }
+                let mut config = json!({
+                    "distro": { "name": name },
+                    "apps": { "catalog": [app] },
+                });
+                if distro == DistroName::Fedora {
+                    config["package_management"] = json!({ "third_party_repos": ["rpmfusion"] });
+                }
+                if distro == DistroName::Gentoo {
+                    let mut licenses = entry.licenses.clone();
+                    licenses.push("@BINARY-REDISTRIBUTABLE".to_owned());
+                    config["gentoo"] = json!({
+                        "accept_licenses": licenses,
+                        "testing_packages": entry.testing,
+                    });
+                }
+                for problem in unsupported(&plan_for(&config), &resolved(&config), TODAY) {
+                    refused.push(format!("{app} on {name}: {}", problem.message));
+                }
+            }
+        }
+        assert_eq!(refused, [""; 0]);
+    }
+
+    #[test]
+    fn every_font_can_be_installed_where_the_catalog_has_it() {
+        for distro in DistroName::ALL {
+            let name = distro.to_string().to_lowercase();
+            let fonts = Catalog::get().children("fonts.families");
+            let fonts = fonts.filter(|(_, entry)| entry.distros().contains(&distro));
+            let fonts: Vec<_> = fonts.map(|(id, _)| id).collect();
+            let config = json!({
+                "distro": { "name": name },
+                "fonts": { "families": fonts, "monospace": "fira-code-nerd" },
+                "gentoo": (distro == DistroName::Gentoo)
+                    .then(|| json!({ "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] })),
+            });
+            assert_eq!(paths(&config), [""; 0], "{name}");
         }
     }
 

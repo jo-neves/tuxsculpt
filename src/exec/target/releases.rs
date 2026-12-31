@@ -20,9 +20,16 @@ const FOLDER: &str = "/var/lib/tuxsculpt";
 /// need.
 const DOWNLOAD: &str = "/var/lib/tuxsculpt/download";
 const PROGRAMS: &str = "/usr/local/bin";
+const LOCAL: &str = "/usr/local";
 /// Where Steam finds it as a compatibility tool, for every user. The name stays the same in every
 /// version, so that a newer one replaces it.
 const PROTON: &str = "/usr/share/steam/compatibilitytools.d/tuxsculpt-proton-ge";
+
+const NEOVIM: &str = "/usr/local/lib/neovim";
+const AIMP: &str = "/opt/aimp";
+/// Where packages add their menu entries. Apps are installed before the desktop, so nothing may have
+/// made it yet, and AIMP's package fails without it.
+const MENU: &str = "/usr/share/applications";
 
 /// What to do with a release.
 enum Layout {
@@ -32,15 +39,34 @@ enum Layout {
         /// Only this file, instead of everything.
         member: Option<&'static str>,
     },
+    /// Unpack it into a folder of its own, and link to its program in [`PROGRAMS`]. For programs that
+    /// find their other files next to themselves.
+    Linked {
+        folder: &'static str,
+        program: &'static str,
+    },
+    /// Unpack fonts, which aren't packed in a folder, into a folder of their own where every app finds
+    /// them.
+    Fonts(&'static str),
     /// Take programs out of it, by their paths in it, for every user.
     Programs(&'static [&'static str]),
-    /// Install it as a package with this name.
-    Package(&'static str),
+    /// Unpack it into [`LOCAL`], where it only has these paths.
+    Local(&'static [&'static str]),
+    /// Install it as a package.
+    Package {
+        name: &'static str,
+        /// Its folder, when everyone could change the programs in it.
+        writable: Option<&'static str>,
+    },
 }
 
 /// Returns the pinned release from the project at `homepage`, and what to do with it. `None` when it
 /// can't be installed yet.
 fn known(homepage: &str) -> Option<(&'static PinnedRelease, Layout)> {
+    let package = |name| Layout::Package {
+        name,
+        writable: None,
+    };
     let (path, release) = Catalog::get().pinned_from(homepage)?;
     let layout = match path {
         "boot.loader.limine" => Layout::Folder {
@@ -51,15 +77,35 @@ fn known(homepage: &str) -> Option<(&'static PinnedRelease, Layout)> {
             folder: PROTON,
             member: None,
         },
+        "apps.catalog.aimp" => Layout::Package {
+            name: "aimp",
+            writable: Some(AIMP),
+        },
+        "apps.catalog.deadbeef" => package("deadbeef-static"),
         "apps.catalog.lazydocker" => Layout::Programs(&["lazydocker"]),
         "apps.catalog.lazygit" => Layout::Programs(&["lazygit"]),
+        "apps.catalog.ollama" => Layout::Local(&["bin/ollama", "lib/ollama"]),
+        "apps.catalog.neovim" => Layout::Linked {
+            folder: NEOVIM,
+            program: "bin/nvim",
+        },
         "apps.catalog.yazi" => Layout::Programs(&[
             "yazi-x86_64-unknown-linux-musl/ya",
             "yazi-x86_64-unknown-linux-musl/yazi",
         ]),
         "apps.catalog.zellij" => Layout::Programs(&["zellij"]),
-        "apps.catalog.docker-desktop" => Layout::Package("docker-desktop"),
-        "desktop.file_managers.sigma-file-manager" => Layout::Package("sigma-file-manager"),
+        "apps.catalog.docker-desktop" => package("docker-desktop"),
+        "desktop.file_managers.sigma-file-manager" => package("sigma-file-manager"),
+        "fonts.families.cascadia-code-nerd" => {
+            Layout::Fonts("/usr/local/share/fonts/cascadia-code-nerd")
+        }
+        "fonts.families.fira-code-nerd" => Layout::Fonts("/usr/local/share/fonts/fira-code-nerd"),
+        "fonts.families.hack-nerd" => Layout::Fonts("/usr/local/share/fonts/hack-nerd"),
+        "fonts.families.jetbrains-mono-nerd" => {
+            Layout::Fonts("/usr/local/share/fonts/jetbrains-mono-nerd")
+        }
+        "fonts.families.meslo-nerd" => Layout::Fonts("/usr/local/share/fonts/meslo-nerd"),
+        "fonts.families.nerd-symbols" => Layout::Fonts("/usr/local/share/fonts/nerd-symbols"),
         _ => return None,
     };
     Some((release, layout))
@@ -80,11 +126,17 @@ pub(super) fn install(chroot: Chroot, distro: DistroName, homepage: &str) -> Res
     let path = format!("{DOWNLOAD}.{extension}");
     let installed = download(chroot, &url, &file.sha256, &path).and_then(|()| match layout {
         Layout::Folder { folder, member } => unpack(chroot, &path, folder, member),
+        Layout::Linked { folder, program } => unpack(chroot, &path, folder, None).and_then(|()| {
+            chroot.run("mkdir", ["--parents", "--", PROGRAMS])?;
+            let program_path = format!("{folder}/{program}");
+            let link = installed_at(program);
+            let args = ["--symbolic", "--force", "--", &program_path, &link];
+            chroot.run("ln", args).map(|_| ())
+        }),
+        Layout::Fonts(folder) => unpack_fonts(chroot, &path, folder),
         Layout::Programs(programs) => take_programs(chroot, &path, programs),
-        Layout::Package(_) if distro.uses_apt() => {
-            apt::install_packages(chroot, slice::from_ref(&path))
-        }
-        Layout::Package(_) => fedora::install_packages(chroot, slice::from_ref(&path)),
+        Layout::Local(paths) => unpack_local(chroot, &path, paths),
+        Layout::Package { writable, .. } => install_package(chroot, distro, &path, writable),
     });
     // Also after a failure, because it's large.
     let removed = chroot.run("rm", ["--force", "--", &path]);
@@ -102,9 +154,14 @@ pub(in crate::exec) fn remove(
         return Ok(());
     };
     match layout {
-        Layout::Folder { folder, .. } => chroot
+        Layout::Folder { folder, .. } | Layout::Fonts(folder) => chroot
             .run("rm", ["--recursive", "--force", "--", folder])
             .map(|_| ()),
+        Layout::Linked { folder, program } => {
+            let link = installed_at(program);
+            let args = ["--recursive", "--force", "--", folder, &link];
+            chroot.run("rm", args).map(|_| ())
+        }
         Layout::Programs(programs) => {
             let paths: Vec<_> = programs
                 .iter()
@@ -115,7 +172,8 @@ pub(in crate::exec) fn remove(
                 .run("rm", args.chain(paths.iter().map(String::as_str)))
                 .map(|_| ())
         }
-        Layout::Package(name) => {
+        Layout::Local(paths) => remove_local(chroot, paths),
+        Layout::Package { name, .. } => {
             inventory::remove(chroot, distro, &[name.to_owned()], &BTreeSet::new())
         }
     }
@@ -155,13 +213,64 @@ fn unpack(
     folder: &str,
     member: Option<&str>,
 ) -> Result<(), Failure> {
-    // An older version may have files that this one doesn't.
-    chroot.run("rm", ["--recursive", "--force", "--", folder])?;
-    chroot.run("mkdir", ["--parents", "--", folder])?;
+    empty(chroot, folder)?;
     // Short options, because Alpine's tar only knows those.
     let args = ["-xzf", archive, "-C", folder, "-o", "--strip-components=1"];
     chroot
         .run("tar", args.into_iter().chain(member))
+        .map(|_| ())
+}
+
+/// Unpacks fonts packed with xz.
+fn unpack_fonts(chroot: Chroot, archive: &str, folder: &str) -> Result<(), Failure> {
+    empty(chroot, folder)?;
+    chroot
+        .run("tar", ["-xJf", archive, "-C", folder, "-o"])
+        .map(|_| ())
+}
+
+/// Makes an empty folder, because an older version may have files that a newer one doesn't.
+fn empty(chroot: Chroot, folder: &str) -> Result<(), Failure> {
+    chroot.run("rm", ["--recursive", "--force", "--", folder])?;
+    chroot.run("mkdir", ["--parents", "--", folder]).map(|_| ())
+}
+
+/// Unpacks an archive packed with zstd into [`LOCAL`].
+fn unpack_local(chroot: Chroot, archive: &str, paths: &[&str]) -> Result<(), Failure> {
+    // An older version may have files that this one doesn't.
+    remove_local(chroot, paths)?;
+    let args = ["--zstd", "-xf", archive, "-C", LOCAL, "-o"];
+    chroot.run("tar", args).map(|_| ())
+}
+
+/// Removes what [`unpack_local`] unpacked.
+fn remove_local(chroot: Chroot, paths: &[&str]) -> Result<(), Failure> {
+    let paths: Vec<_> = paths.iter().map(|path| format!("{LOCAL}/{path}")).collect();
+    let args = ["--recursive", "--force", "--"].into_iter();
+    chroot
+        .run("rm", args.chain(paths.iter().map(String::as_str)))
+        .map(|_| ())
+}
+
+/// Installs a package file. Only root can change what's in the folder `writable` afterwards.
+fn install_package(
+    chroot: Chroot,
+    distro: DistroName,
+    file: &str,
+    writable: Option<&str>,
+) -> Result<(), Failure> {
+    chroot.run("mkdir", ["--parents", "--", MENU])?;
+    let file = file.to_owned();
+    if distro.uses_apt() {
+        apt::install_packages(chroot, slice::from_ref(&file))?;
+    } else {
+        fedora::install_packages(chroot, slice::from_ref(&file))?;
+    }
+    let Some(folder) = writable else {
+        return Ok(());
+    };
+    chroot
+        .run("chmod", ["--recursive", "go-w", "--", folder])
         .map(|_| ())
 }
 
@@ -256,6 +365,69 @@ mod tests {
         assert!(yazi.ends_with("/yazi -d /usr/local/bin"), "{yazi}");
         remove(chroot, DistroName::Fedora, "https://github.com/sxyazi/yazi").unwrap();
         runner.find("rm --force -- /usr/local/bin/ya /usr/local/bin/yazi");
+    }
+
+    #[test]
+    fn a_font_goes_where_every_app_finds_it() {
+        const FONT: &str =
+            "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/FiraCode";
+        const FOLDER: &str = "/usr/local/share/fonts/fira-code-nerd";
+        let runner = Recorder::default();
+        let chroot = Chroot { runner: &runner };
+        install(chroot, DistroName::Gentoo, FONT).unwrap();
+        // The archive has no folder to leave out.
+        let unpacked = runner.find("tar ").to_string();
+        let args = format!("tar -xJf {DOWNLOAD}.xz -C {FOLDER} -o");
+        assert!(unpacked.ends_with(&args), "{unpacked}");
+        remove(chroot, DistroName::Gentoo, FONT).unwrap();
+        let removed = runner.lines().pop().unwrap();
+        assert!(removed.ends_with(&format!("-- {FOLDER}")), "{removed}");
+    }
+
+    #[test]
+    fn neovim_stays_with_its_own_files() {
+        const HOMEPAGE: &str = "https://github.com/neovim/neovim";
+        let runner = Recorder::default();
+        let chroot = Chroot { runner: &runner };
+        install(chroot, DistroName::Debian, HOMEPAGE).unwrap();
+        runner.find(&format!(
+            "tar -xzf {DOWNLOAD}.gz -C {NEOVIM} -o --strip-components=1"
+        ));
+        runner.find(&format!(
+            "ln --symbolic --force -- {NEOVIM}/bin/nvim /usr/local/bin/nvim"
+        ));
+        remove(chroot, DistroName::Debian, HOMEPAGE).unwrap();
+        runner.find(&format!(
+            "rm --recursive --force -- {NEOVIM} /usr/local/bin/nvim"
+        ));
+    }
+
+    #[test]
+    fn ollama_goes_next_to_other_local_programs_and_goes_again() {
+        const OLLAMA: &str = "https://github.com/ollama/ollama";
+        const REMOVE: &str =
+            "rm --recursive --force -- /usr/local/bin/ollama /usr/local/lib/ollama";
+        let runner = Recorder::default();
+        install(Chroot { runner: &runner }, DistroName::Debian, OLLAMA).unwrap();
+        runner.find(REMOVE);
+        runner.find(&format!("tar --zstd -xf {DOWNLOAD}.zst -C /usr/local -o"));
+        let runner = Recorder::default();
+        remove(Chroot { runner: &runner }, DistroName::Debian, OLLAMA).unwrap();
+        runner.find(REMOVE);
+    }
+
+    #[test]
+    fn aimp_gets_the_menu_s_folder_and_only_root_can_change_it() {
+        for distro in [DistroName::Debian, DistroName::Fedora] {
+            let runner = Recorder::default();
+            let chroot = Chroot { runner: &runner };
+            install(chroot, distro, "https://www.aimp.ru/").unwrap();
+            let lines = runner.lines();
+            let at = |part: &str| lines.iter().position(|line| line.contains(part)).unwrap();
+            let installed = at(" install --");
+            assert!(at("mkdir --parents -- /usr/share/applications") < installed);
+            assert!(installed < at("chmod --recursive go-w -- /opt/aimp"));
+        }
     }
 
     #[test]

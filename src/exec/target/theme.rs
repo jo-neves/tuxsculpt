@@ -292,9 +292,14 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 
 /// Sets the defaults of GNOME, and of desktops that keep their settings in the same place.
 fn system_defaults(chroot: Chroot, settings: &str) -> Result<(), Failure> {
+    write_defaults(chroot, "/etc/dconf/db/local.d/10-tuxsculpt", settings)
+}
+
+/// Writes one file of the system's dconf settings, and uses it.
+pub(super) fn write_defaults(chroot: Chroot, path: &str, settings: &str) -> Result<(), Failure> {
     let profile = "user-db:user\nsystem-db:local\n";
     chroot.write("/etc/dconf/profile/user", "0644", profile)?;
-    chroot.write("/etc/dconf/db/local.d/10-tuxsculpt", "0644", settings)?;
+    chroot.write(path, "0644", settings)?;
     chroot.run("dconf", ["update"]).map(|_| ())
 }
 

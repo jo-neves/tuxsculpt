@@ -7,7 +7,6 @@ use crate::{
     catalog::Catalog,
     config::{
         hardware::NetworkManager,
-        software::GameLauncher,
         storage::{HomeEncryption, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, Kernel, KernelBase, Libc, SecureBoot},
     },
@@ -569,13 +568,5 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|desktop| desktop.environments.as_ref())
             .is_some_and(|environments| !environments.is_empty())
-    }
-
-    pub(super) fn launchers(&self) -> &[GameLauncher] {
-        self.config
-            .gaming
-            .as_ref()
-            .and_then(|gaming| gaming.launchers.as_deref())
-            .unwrap_or_default()
     }
 }

@@ -1324,3 +1324,29 @@ fn undoing_a_change_without_differences_is_still_recorded() {
     let undone = undo(&system, &system, Some(&running()), &none.0, &none.1, TODAY).unwrap();
     assert_eq!(ids(&undone.plan), ["state.write"]);
 }
+
+#[test]
+fn menu_entries_of_web_apps_follow_the_config() {
+    const STEP: &str = "configure.apps.catalog";
+    let setup = |apps: &[&str]| json!({ "apps": { "catalog": apps } });
+    let one = setup(&["firefox", "netflix"]);
+    let plan = changed("arch", &one, &setup(&["firefox", "netflix", "canva"]));
+    assert!(ids(&plan).contains(&STEP), "{:?}", ids(&plan));
+    let plan = changed("arch", &one, &setup(&["firefox", "netflix", "mpv"]));
+    assert!(!ids(&plan).contains(&STEP), "{:?}", ids(&plan));
+    let plan = changed("arch", &one, &setup(&["firefox"]));
+    assert!(ids(&plan).contains(&"settings.remove"), "{:?}", ids(&plan));
+}
+
+/// Each desktop keeps the font in its own settings.
+#[test]
+fn a_new_desktop_gets_the_chosen_font() {
+    let setup = |environments: &[&str]| {
+        json!({
+            "fonts": { "monospace": "fira-code-nerd" },
+            "desktop": { "environments": environments },
+        })
+    };
+    let plan = changed("arch", &setup(&["gnome"]), &setup(&["gnome", "kde"]));
+    assert!(ids(&plan).contains(&"configure.fonts"), "{:?}", ids(&plan));
+}

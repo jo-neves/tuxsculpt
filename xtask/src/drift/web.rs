@@ -110,7 +110,9 @@ fn page(source: &Source) -> Option<(&str, String)> {
             Some((tool, mise_page(name)))
         }
         Source::Recipe(recipe) => Some((recipe, recipe_page(recipe)?)),
-        Source::Script(url) | Source::Release(url) | Source::Git(url) => Some((url, url.clone())),
+        Source::Script(url) | Source::Release(url) | Source::Git(url) | Source::Web(url) => {
+            Some((url, url.clone()))
+        }
         Source::Package(_) | Source::Repo { .. } | Source::Aur(_) => None,
     }
 }

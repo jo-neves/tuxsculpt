@@ -7,8 +7,10 @@ mod graphics;
 mod secure_boot;
 mod selection;
 
+use serde::Serialize;
+
 use crate::{
-    catalog::{Availability, Entry, Source, Target},
+    catalog::{Availability, Catalog, Entry, Source, Target},
     config::{
         Config,
         desktop::DesktopEnvironment,
@@ -38,6 +40,9 @@ const UNKNOWN_MEMORY_SWAP_GIB: u64 = 4;
 /// The size of a swap file when the config doesn't say.
 pub(crate) const DEFAULT_SWAP_FILE_GIB: u64 = 4;
 
+/// The entry of Ollama, whose service depends on the distro.
+const OLLAMA: &str = "apps.catalog.ollama";
+
 /// Returns how many jobs compile a kernel at once: what the config says, or as many as the computer
 /// can do.
 pub(crate) fn kernel_jobs(kernel: &Kernel, threads: usize, memory_bytes: Option<u64>) -> usize {
@@ -51,6 +56,19 @@ pub(crate) fn jobs_in_memory(memory_bytes: u64) -> usize {
     // Firmware and graphics take a part of what's built in.
     let gibibytes = memory_bytes.div_ceil(GIB).max(1);
     usize::try_from(gibibytes).unwrap_or(usize::MAX)
+}
+
+/// A service without an app for the distro, which a menu entry opens in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WebApp {
+    /// Its ID in the catalog.
+    pub(crate) id: &'static str,
+    /// Its name.
+    pub(crate) name: &'static str,
+    /// What it is.
+    pub(crate) summary: &'static str,
+    /// Its address.
+    pub(crate) url: String,
 }
 
 /// A config with every choice made.
@@ -76,6 +94,56 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// Returns the chosen apps that open in the browser.
+    pub(crate) fn web_apps(&self) -> Vec<WebApp> {
+        let mut found = Vec::new();
+        for selection in &self.selections {
+            let Some((path, entry)) = Catalog::get().entry_with_path(&selection.key) else {
+                continue;
+            };
+            let Availability::Available(sources) = self.availability(selection, entry) else {
+                continue;
+            };
+            let id = path.rsplit('.').next().unwrap_or(path);
+            found.extend(sources.into_iter().filter_map(|source| match source {
+                Source::Web(url) => Some(WebApp {
+                    id,
+                    name: entry.name.as_deref().unwrap_or(id),
+                    summary: entry.summary.as_deref().unwrap_or_default(),
+                    url,
+                }),
+                _ => None,
+            }));
+        }
+        found
+    }
+
+    /// Returns whether Ollama is chosen on a distro whose package, or release, has no service.
+    pub(crate) fn needs_ollama_service(&self) -> bool {
+        let has_none = matches!(
+            self.target.distro,
+            DistroName::Debian | DistroName::Ubuntu | DistroName::Fedora
+        );
+        has_none && self.init == Init::Systemd && self.has(OLLAMA)
+    }
+
+    /// Returns whether a desktop reads the font of terminals from dconf instead of fontconfig.
+    pub(crate) fn has_font_in_dconf(&self) -> bool {
+        const READ_DCONF: [DesktopEnvironment; 3] = [
+            DesktopEnvironment::Gnome,
+            DesktopEnvironment::Cinnamon,
+            DesktopEnvironment::Budgie,
+        ];
+        let fonts = self.config.fonts.as_ref();
+        let desktop = self.config.desktop.as_ref();
+        let mut environments = desktop
+            .and_then(|desktop| desktop.environments.as_ref())
+            .into_iter()
+            .flatten();
+        fonts.is_some_and(|fonts| fonts.monospace.is_some())
+            && environments.any(|environment| READ_DCONF.contains(environment))
+    }
+
     /// Returns whether the target is a disk image instead of a disk.
     #[must_use]
     pub fn is_image(&self) -> bool {

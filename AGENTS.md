@@ -170,6 +170,10 @@ Codes about programming environments and Git:
 | `no_language_server` | 0 | A warning. A language has no language server on this distro. |
 | `tools_kept`, `ssh_key_kept` | 0 | Warnings for installed systems. Files in home folders are never removed. |
 
+**Apps in the browser:** some entries of `apps.catalog`, such as `netflix`, only add a menu entry that opens a site. When the config has no browser, the warning is `needs_browser`, with exit code 0.
+
+**Fonts:** `fonts.monospace` only accepts fonts whose letters all have the same width. For others, the code is `not_monospaced`, with exit code 2.
+
 **From an installed Linux** to another disk, add `--via direct`. It downloads the toolbox of this version, about 700 MB, and checks its signature. The toolbox has every program an install needs, so nothing is installed on this system. To use a file instead, add `--toolbox toolbox.squashfs`. Without `--via direct`, `apply` uses this system's own programs. Combine `--resume` with the same options.
 
 When one of these downloads fails, the exit code is 3 for `apply`, because no disk was changed, and 4 for `apple-silicon-prepare`:

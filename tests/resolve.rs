@@ -160,9 +160,18 @@ fn a_source_kernel_keeps_a_precompiled_one_as_a_fallback() {
 
 #[test]
 fn steam_turns_on_32_bit_graphics_libraries() {
-    let steam = json!({ "gaming": { "launchers": ["steam"] } });
-    let graphics = resolved("arch", &steam, &[]).config.graphics.unwrap();
-    assert_eq!(graphics.lib32, Some(true));
+    for steam in [
+        json!({ "gaming": { "launchers": ["steam"] } }),
+        json!({ "apps": { "catalog": ["steam"] } }),
+    ] {
+        let resolved = resolved("arch", &steam, &[]);
+        assert!(
+            keys(&resolved).contains(&"gaming.launchers.steam"),
+            "{steam}"
+        );
+        let graphics = resolved.config.graphics.unwrap();
+        assert_eq!(graphics.lib32, Some(true), "{steam}");
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@ use super::{
     text::Text,
 };
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, entries_for},
     config::{layers, system::DistroName},
     diagnostic::Diagnostic,
     plan::{AffectedPartition, PartitionFate},
@@ -82,8 +82,9 @@ fn listed(draft: &Draft, field: &Field) -> impl Iterator<Item = Offer> {
 
 /// Returns whether the chosen distro has a value, as far as the catalog knows.
 fn is_on_distro(draft: &Draft, field: &Field, value: &str) -> bool {
-    let path = format!("{}.{value}", form::help_path(field.path));
-    let Some(entry) = Catalog::get().entry(&path) else {
+    let option = form::help_path(field.path);
+    let parent = entries_for(&option);
+    let Some(entry) = Catalog::get().entry(&format!("{parent}.{value}")) else {
         return true;
     };
     let distro = draft.value("distro.name").and_then(Value::as_str);

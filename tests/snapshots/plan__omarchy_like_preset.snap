@@ -14,7 +14,7 @@ expression: steps(&plan)
   boot.packages: Install 2 packages [grub efibootmgr]
   boot.install: Install the bootloader
   users.me: Create the user me
-  packages.native: Install 19 packages [chromium ripgrep gcc lazygit btop pipewire wireplumber pipewire-pulse bluez bluez-utils power-profiles-daemon nftables mesa vulkan-radeon vulkan-intel intel-media-driver neovim git base-devel]
+  packages.native: Install 21 packages [chromium ripgrep gcc curl unzip lazygit btop pipewire wireplumber pipewire-pulse bluez bluez-utils power-profiles-daemon nftables mesa vulkan-radeon vulkan-intel intel-media-driver neovim git base-devel]
   packages.aur: Install 1 package from the Arch User Repository [yay]
   packages.repository.1: Copy the settings from https://github.com/LazyVim/starter
   configure.hardware: Set up devices

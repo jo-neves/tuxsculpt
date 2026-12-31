@@ -209,7 +209,7 @@ fn fill_in_graphics(config: &mut Config) {
         .as_ref()
         .and_then(|desktop| desktop.environments.as_ref())
         .is_some_and(|environments| !environments.is_empty());
-    let needs_lib32 = config.gaming.as_ref().is_some_and(needs_lib32);
+    let needs_lib32 = has_steam_app(config) || config.gaming.as_ref().is_some_and(needs_lib32);
     if config.graphics.is_none() && !has_desktop && !needs_lib32 {
         return;
     }
@@ -218,6 +218,14 @@ fn fill_in_graphics(config: &mut Config) {
     if needs_lib32 {
         graphics.lib32 = Some(true);
     }
+}
+
+/// Returns whether Steam is one of the apps, which is the same as choosing it in `gaming`.
+fn has_steam_app(config: &Config) -> bool {
+    let apps = config.apps.as_ref().and_then(|apps| apps.catalog.as_ref());
+    apps.into_iter()
+        .flatten()
+        .any(|app| app.as_str() == "steam")
 }
 
 /// Steam and Wine run 32-bit programs.

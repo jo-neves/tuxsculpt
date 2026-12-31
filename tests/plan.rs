@@ -1787,3 +1787,55 @@ fn a_theme_on_gentoo_leaves_out_what_plasma_refuses() {
         assert!(text.contains("gnome-base/librsvg"), "{text}");
     }
 }
+
+/// Debian and Ubuntu have an older Neovim than these setups need.
+#[test]
+fn neovim_setups_get_a_newer_neovim_and_a_font() {
+    let releases = |distro: &str, app: &str| -> Vec<String> {
+        let changes = json!({ "apps": { "catalog": [app] } });
+        let plan = plan_for(distro, &changes);
+        let releases = plan.steps.iter().filter_map(|step| match &step.action {
+            tuxsculpt::plan::Action::InstallRelease { url, version } => {
+                let name = url.rsplit('/').next().unwrap();
+                Some(format!("{name} {}", version.as_deref().unwrap()))
+            }
+            _ => None,
+        });
+        releases.collect()
+    };
+    for app in ["lazyvim", "nvchad", "astronvim"] {
+        for distro in ["debian", "ubuntu"] {
+            let found = releases(distro, app);
+            assert!(
+                found.iter().any(|name| name.starts_with("neovim ")),
+                "{found:?}"
+            );
+            assert!(
+                found.iter().any(|name| name.starts_with("JetBrainsMono ")),
+                "{found:?}"
+            );
+            assert_eq!(found.len(), 2, "{found:?}");
+        }
+        assert_eq!(releases("fedora", app).len(), 1);
+    }
+    assert_eq!(releases("debian", "neovim"), [""; 0]);
+}
+
+/// `dconf update` fails without it, and Debian's Cinnamon doesn't need it by itself.
+#[test]
+fn a_font_for_a_desktop_with_dconf_brings_its_program() {
+    let has_dconf = |distro: &str, environment: &str, name: &str| {
+        let changes = json!({
+            "desktop": { "environments": [environment] },
+            "fonts": { "monospace": "jetbrains-mono" },
+        });
+        let plan = plan_for(distro, &changes);
+        packages(&plan).iter().any(|(_, package)| package == name)
+    };
+    for distro in ["debian", "ubuntu"] {
+        assert!(has_dconf(distro, "cinnamon", "dconf-cli"), "{distro}");
+        assert!(!has_dconf(distro, "xfce", "dconf-cli"), "{distro}");
+    }
+    assert!(has_dconf("fedora", "budgie", "dconf"));
+    assert!(has_dconf("arch", "gnome", "dconf"));
+}

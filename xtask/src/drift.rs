@@ -260,13 +260,17 @@ fn wanted(target: &Target) -> Wanted {
         }
         let mut sources = every_source(entry, target);
         // The file of a pinned release, where the release is what gets installed.
-        let pinned = Catalog::get().pinned(path);
-        if let Some(pinned) = pinned
-            && sources.contains(&Source::Release(pinned.homepage.clone()))
-        {
-            let file = pinned.file(target.distro);
-            sources.extend(file.map(|file| Source::Release(pinned.url(file))));
-        }
+        let files: Vec<_> = sources
+            .iter()
+            .filter_map(|source| {
+                let Source::Release(homepage) = source else {
+                    return None;
+                };
+                let (_, pinned) = Catalog::get().pinned_from(homepage)?;
+                Some(Source::Release(pinned.url(pinned.file(target.distro)?)))
+            })
+            .collect();
+        sources.extend(files);
         for source in sources {
             wanted.entry(source).or_default().insert(path);
         }
@@ -477,6 +481,16 @@ mod tests {
         };
         assert!(has_file(&target(DistroName::Debian, "13")));
         assert!(!has_file(&target(DistroName::Arch, "")));
+        // Another entry pins it.
+        let neovim = |target: &Target| {
+            let wanted = wanted(target);
+            let is_file = |source: &Source| matches!(source, Source::Release(url) if url.ends_with("/nvim-linux-x86_64.tar.gz"));
+            wanted
+                .iter()
+                .any(|(source, paths)| is_file(source) && paths.contains("apps.catalog.lazyvim"))
+        };
+        assert!(neovim(&target(DistroName::Debian, "13")));
+        assert!(!neovim(&target(DistroName::Fedora, "45")));
     }
 
     #[test]

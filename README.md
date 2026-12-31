@@ -293,7 +293,7 @@ Not possible yet: repairing what changed outside tuxsculpt, undoing a change wit
 
 `config_management` sets up tools that keep managing the system after the install. For example, `"ansible": { "install": true, "scaffold": true }` or `"nix": { "install": true, "home_manager": true }`.
 
-- **Ansible:** `scaffold` writes a playbook with your packages, apps and services to `~/ansible`, for each administrator. AUR packages and commands from `post_install` aren't in it.
+- **Ansible:** `scaffold` writes a playbook with your packages, apps and services to `~/ansible`, for each administrator. AUR packages, downloaded releases and commands from `post_install` aren't in it.
 - **Nix:** every user can install packages with it. `home_manager` also gives each of them a starter `~/.config/home-manager/home.nix`, and applies it. This downloads about 1 GB.
 - **They're yours to change.** tuxsculpt doesn't update or remove these files later, and only writes the ones that aren't there yet. If a change to the system touches something that Ansible or Home Manager also manages, `plan` warns you, so that you can change it there too.
 - Nix needs systemd, and Home Manager doesn't work on Debian 12, because its Nix is too old. Ansible works on all 6 distros.
@@ -333,7 +333,7 @@ Minimal config:
 }
 ```
 
-This one can be checked and planned, but not installed yet: TPM2 and LazyVim's font on Fedora aren't supported so far.
+This one can be checked and planned, but not installed yet: TPM2 isn't supported so far.
 
 Passwords never go in the config. This one names a secret, `my_password`. Installing reads it from the `tuxsculpt_my_password` environment variable, or from `--secrets-file`.
 
@@ -393,6 +393,35 @@ Gentoo lets you decide what your system is made of. Start from the `build-your-o
 - **`language_servers`** adds a language server for each language that has one.
 - **They're installed for each user,** in their home folder and never as `root`. A user that you add later gets them too.
 - **Removing a language** from the config of an installed system removes what mise installed. Files from the other tools stay in home folders, and the plan says which.
+
+### Apps
+
+```json
+{ "apps": { "catalog": ["firefox", "thunderbird", "slack", "steam", "netflix"] } }
+```
+
+`tuxsculpt catalog search <word> --distro <distro>` finds apps, and `tuxsculpt explain apps.catalog.<app>` says more about one.
+
+- **Where they come from:** mostly the distro's packages, the vendor's own repo, or Flathub. AIMP (on Debian, Ubuntu and Fedora), DeaDBeeF and Ollama (on Debian and Ubuntu) are downloads with a known checksum. Updates of the system don't update those.
+- **Neovim setups:** `lazyvim`, `nvchad` and `astronvim` come with the JetBrains Mono Nerd Font. Set [`fonts.monospace`](#fonts) to use it in your terminal. On Debian and Ubuntu they also get a newer Neovim than the distro has. Both are downloads with a known checksum, except where the distro has the font. Alpine 3.22 has a Neovim that's too old for LazyVim and AstroNvim, and 3.23 one that's too old for AstroNvim.
+- **Rufus** only runs on Windows. `impression` writes disk images to USB sticks instead.
+- **Without an app for Linux:** Netflix, Canva, CapCut, Figma, Google Meet, Google Gemini and DeepSeek get a menu entry that opens them in your browser, and so does ChatGPT on Alpine and Gentoo. Add a browser too. Netflix needs Firefox or Chrome.
+- **Unofficial apps:** `whatsapp` is ZapZap, and `teams` is Portal for Teams.
+- **`steam`** is the same as `steam` in `gaming.launchers`. On Fedora, it and DeaDBeeF need RPM Fusion.
+- **`aimp`** is the test version for Linux on Arch, and the Windows version with Wine on Debian, Ubuntu and Fedora.
+- **`ollama`** starts with the system, except on Alpine and on Debian without systemd: run `ollama serve` there. On Gentoo, it needs `sci-ml/ollama` in `gentoo.testing_packages`.
+- **Not everywhere:** PDFsam is only on Arch, Debian and Ubuntu, and AIMP isn't on Alpine or Gentoo. Slack, Spotify, Discord, Zoom, Plex, Steam and AIMP don't run on Macs with Apple's own processor.
+
+### Fonts
+
+```json
+{ "fonts": { "families": ["noto", "noto-emoji"], "monospace": "fira-code-nerd" } }
+```
+
+- **`families`** lists the fonts to install. `tuxsculpt explain fonts.families` shows all of them.
+- **`monospace`** installs a font and makes it the default in terminals and editors, for every user. GNOME, Cinnamon, Budgie and KDE get it in their own settings too. An app with a font setting of its own keeps that one.
+- **Nerd Fonts** add the icons that tools like Yazi and Neovim setups use: `jetbrains-mono-nerd`, `fira-code-nerd`, `cascadia-code-nerd`, `hack-nerd` and `meslo-nerd`. `nerd-symbols` only has the icons, to go with any other font. On Debian, Ubuntu, Fedora and Gentoo they're downloads with a known checksum, so updates of the system don't update them.
+- **`fira-code`** is available everywhere except Alpine, which only has `fira-code-nerd`.
 
 ### Git
 

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     Step,
@@ -27,6 +27,8 @@ use crate::{
 
 /// The settings for Git, which get a step of their own.
 const GIT_SECTION: &str = "apps.git";
+/// What apps need besides their packages, which gets a step of its own.
+const APPS_SECTION: &str = "apps.catalog";
 /// Sections that only need their settings written, with the phase they belong to.
 const SECTIONS: [(&str, Phase, &str); 15] = [
     (
@@ -651,6 +653,7 @@ impl Builder<'_> {
             self.user(account);
         }
         self.packages(Phase::Packages, "packages");
+        self.app_files();
         self.sections(Phase::Packages);
         let wants_flathub = self
             .resolved
@@ -671,6 +674,22 @@ impl Builder<'_> {
             let description = format!("Set up Git for {}", user.as_str());
             self.configure(Phase::Packages, GIT_SECTION, &description);
         }
+    }
+
+    /// Adds the step for menu entries and services that no package brings. Its settings list them, so
+    /// that a change runs it again only when they're different.
+    fn app_files(&mut self) {
+        let web_apps = self.resolved.web_apps();
+        let ollama_service = self.resolved.needs_ollama_service();
+        if web_apps.is_empty() && !ollama_service {
+            return;
+        }
+        let action = Action::Configure {
+            section: APPS_SECTION.to_owned(),
+            settings: json!({ "web_apps": web_apps, "ollama_service": ollama_service }),
+        };
+        let id = format!("configure.{APPS_SECTION}");
+        self.add(Phase::Packages, &id, "Set up apps", action);
     }
 
     fn user(&mut self, account: &Account) {

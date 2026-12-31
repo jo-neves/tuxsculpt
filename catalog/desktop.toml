@@ -293,6 +293,7 @@ install.gentoo = ["media-fonts/noto-emoji"]
 
 ["fonts.families.jetbrains-mono"]
 summary = "A clear monospaced font for code."
+monospace = "JetBrains Mono"
 install.arch = ["ttf-jetbrains-mono"]
 install.debian = ["fonts-jetbrains-mono"]
 install.ubuntu = ["fonts-jetbrains-mono"]
@@ -300,15 +301,102 @@ install.fedora = ["jetbrains-mono-fonts"]
 install.alpine = ["font-jetbrains-mono"]
 install.gentoo = ["media-fonts/jetbrains-mono"]
 
+["fonts.families.fira-code"]
+summary = "A monospaced font for code. It joins signs like != and => into one."
+monospace = "Fira Code"
+install.arch = ["ttf-fira-code"]
+install.debian = ["fonts-firacode"]
+install.ubuntu = ["fonts-firacode"]
+install.fedora = ["fira-code-fonts"]
+install.gentoo = ["media-fonts/fira-code"]
+unsupported.alpine = "Alpine only packages Fira Code as \"fira-code-nerd\"."
+
+# --- Nerd Fonts: they're all one project, so each one has its own page there as "homepage" ---
 ["fonts.families.jetbrains-mono-nerd"]
 summary = "JetBrains Mono with extra icons, used by many terminal tools."
 pick_if = "You use Starship, Yazi or a Neovim distribution."
+monospace = "JetBrainsMono Nerd Font"
 install.arch = ["ttf-jetbrains-mono-nerd"]
-install.debian = ["release:https://github.com/ryanoasis/nerd-fonts"]
-install.ubuntu = ["release:https://github.com/ryanoasis/nerd-fonts"]
-install.fedora = ["release:https://github.com/ryanoasis/nerd-fonts"]
+install.debian = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/JetBrainsMono"]
+install.ubuntu = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/JetBrainsMono"]
+install.fedora = ["xz", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/JetBrainsMono"]
 install.alpine = ["font-jetbrains-mono-nerd"]
-install.gentoo = ["release:https://github.com/ryanoasis/nerd-fonts"]
+install.gentoo = ["app-arch/xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/JetBrainsMono"]
+pinned.homepage = "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/JetBrainsMono"
+pinned.version = "3.5.1"
+pinned.folder = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+pinned.files.any = { name = "JetBrainsMono.tar.xz", sha256 = "04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf" }
+
+["fonts.families.fira-code-nerd"]
+summary = "Fira Code with extra icons."
+monospace = "FiraCode Nerd Font"
+install.arch = ["ttf-firacode-nerd"]
+install.debian = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/FiraCode"]
+install.ubuntu = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/FiraCode"]
+install.fedora = ["xz", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/FiraCode"]
+install.alpine = ["font-fira-code-nerd"]
+install.gentoo = ["app-arch/xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/FiraCode"]
+pinned.homepage = "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/FiraCode"
+pinned.version = "3.5.1"
+pinned.folder = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+pinned.files.any = { name = "FiraCode.tar.xz", sha256 = "68e3bd6164864b8b514605bc34e3a87ac401c8c48682fcce6478c70263340207" }
+
+["fonts.families.cascadia-code-nerd"]
+summary = "Cascadia Code, the font of Windows Terminal, with extra icons."
+monospace = "CaskaydiaCove Nerd Font"
+install.arch = ["ttf-cascadia-code-nerd"]
+install.debian = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/CascadiaCode"]
+install.ubuntu = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/CascadiaCode"]
+install.fedora = ["xz", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/CascadiaCode"]
+install.alpine = ["font-cascadia-code-nerd"]
+install.gentoo = ["app-arch/xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/CascadiaCode"]
+pinned.homepage = "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/CascadiaCode"
+pinned.version = "3.5.1"
+pinned.folder = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+pinned.files.any = { name = "CascadiaCode.tar.xz", sha256 = "ae598e9401e2846aa3ee364513715de0490b844a4b54f0768991f45f23aa8369" }
+
+["fonts.families.hack-nerd"]
+summary = "Hack, a plain font for code, with extra icons."
+monospace = "Hack Nerd Font"
+install.arch = ["ttf-hack-nerd"]
+install.debian = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Hack"]
+install.ubuntu = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Hack"]
+install.fedora = ["xz", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Hack"]
+install.alpine = ["font-hack-nerd"]
+install.gentoo = ["app-arch/xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Hack"]
+pinned.homepage = "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Hack"
+pinned.version = "3.5.1"
+pinned.folder = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+pinned.files.any = { name = "Hack.tar.xz", sha256 = "cdd389472e10e2261520140ff1b382b4f8a226af5fd0b2735b975d31151d9c3c" }
+
+["fonts.families.meslo-nerd"]
+summary = "Meslo, based on the font of older Macs, with extra icons."
+pick_if = "You use Powerlevel10k, which recommends it."
+monospace = "MesloLGS Nerd Font"
+install.arch = ["ttf-meslo-nerd"]
+install.debian = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Meslo"]
+install.ubuntu = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Meslo"]
+install.fedora = ["xz", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Meslo"]
+install.alpine = ["font-meslo-nerd"]
+install.gentoo = ["app-arch/xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Meslo"]
+pinned.homepage = "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/Meslo"
+pinned.version = "3.5.1"
+pinned.folder = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+pinned.files.any = { name = "Meslo.tar.xz", sha256 = "6b6624632dc6873dfb7681c3f818e7c01ab601ab707690b6440933bbe57e2b11" }
+
+["fonts.families.nerd-symbols"]
+summary = "Only the extra icons, for apps to use together with any other font."
+pick_if = "You like another font, but want the icons."
+install.arch = ["ttf-nerd-fonts-symbols"]
+install.debian = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly"]
+install.ubuntu = ["xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly"]
+install.fedora = ["xz", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly"]
+install.alpine = ["font-nerd-fonts-symbols"]
+install.gentoo = ["app-arch/xz-utils", "release:https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly"]
+pinned.homepage = "https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly"
+pinned.version = "3.5.1"
+pinned.folder = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+pinned.files.any = { name = "NerdFontsSymbolsOnly.tar.xz", sha256 = "01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996" }
 
 ["fonts.families.inter"]
 summary = "A clean font for menus and text."

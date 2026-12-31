@@ -686,3 +686,42 @@ fn an_entry_for_some_releases_lists_their_distro() {
         assert!(distros.contains(&distro), "{distros:?}");
     }
 }
+
+/// Their menu entries show it, and a line break would add another setting to them.
+#[test]
+fn web_apps_have_a_name_and_a_secure_address() {
+    let mut count = 0;
+    for (path, entry) in Catalog::get().entries() {
+        for distro in DistroName::ALL {
+            let Availability::Available(sources) = entry.availability(&target(distro)) else {
+                continue;
+            };
+            for source in sources {
+                let Source::Web(url) = source else { continue };
+                count += 1;
+                assert!(url.starts_with("https://") && !url.contains('"'), "{path}");
+                for text in [&entry.name, &entry.summary] {
+                    let text = text.as_deref().unwrap_or_default();
+                    assert!(!text.is_empty() && !text.contains(['\n', '\\']), "{path}");
+                }
+            }
+        }
+    }
+    assert!(count > 0);
+}
+
+#[test]
+fn ollama_only_starts_with_systemd_on_debian() {
+    let ollama = Catalog::get().entry("apps.catalog.ollama").unwrap();
+    let services = |init| ollama.services(DistroName::Debian, init);
+    assert_eq!(services(Init::Systemd), ["ollama"]);
+    assert_eq!(services(Init::Openrc), [""; 0]);
+}
+
+#[test]
+fn only_monospaced_fonts_are_offered_for_terminals() {
+    let values = explain("fonts.monospace").unwrap().values;
+    let offers = |id: &str| values.iter().any(|value| value.value == id);
+    assert!(offers("fira-code") && offers("fira-code-nerd"));
+    assert!(!offers("noto") && !offers("nerd-symbols"));
+}

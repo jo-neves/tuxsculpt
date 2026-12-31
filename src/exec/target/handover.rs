@@ -63,7 +63,7 @@ fn write_playbook(
     if ansible.scaffold != Some(true) {
         return Ok(());
     }
-    let playbook = playbook(plan, resolved.target.distro);
+    let playbook = playbook(plan, resolved);
     for account in home::accounts(resolved).filter(|account| account.admin == Some(true)) {
         let user = account.name.as_str();
         let home = Home { chroot, user };
@@ -74,7 +74,8 @@ fn write_playbook(
 }
 
 /// Returns a playbook with the packages, apps and services of `plan`.
-fn playbook(plan: &Plan, distro: DistroName) -> String {
+fn playbook(plan: &Plan, resolved: &Resolved) -> String {
+    let distro = resolved.target.distro;
     let actions = || plan.steps.iter().map(|step| &step.action);
     let packages = |wanted: Manager| -> Vec<&str> {
         let lists = actions().filter_map(|action| match action {
@@ -83,7 +84,7 @@ fn playbook(plan: &Plan, distro: DistroName) -> String {
         });
         unique(lists.flatten())
     };
-    let services = unique(
+    let mut services = unique(
         actions()
             .filter_map(|action| match action {
                 Action::EnableServices { services } => Some(services),
@@ -91,12 +92,20 @@ fn playbook(plan: &Plan, distro: DistroName) -> String {
             })
             .flatten(),
     );
+    if resolved.needs_ollama_service() {
+        // tuxsculpt wrote its unit, which the playbook doesn't have.
+        services.retain(|service| *service != "ollama");
+    }
+    let releases = actions().filter_map(|action| match action {
+        Action::InstallRelease { url, .. } => Some(url),
+        _ => None,
+    });
     // apt's "package/release" is the only kind of name that Ansible doesn't know. Every name on
     // Gentoo has a "/", after its category.
     let (others, native): (Vec<_>, Vec<_>) = packages(Manager::Native)
         .into_iter()
         .partition(|name| distro != DistroName::Gentoo && name.contains('/'));
-    let left_out = [others, packages(Manager::Aur)].concat();
+    let left_out = [others, packages(Manager::Aur), unique(releases)].concat();
 
     let mut text = PLAYBOOK_START.to_owned();
     if !left_out.is_empty() {
@@ -255,12 +264,26 @@ mod tests {
     #[test]
     fn names_with_a_release_are_left_out_of_the_playbook() {
         let config = json!({ "distro": { "name": "debian" }, "kernel": { "source": "backports" } });
-        let playbook = playbook(&plan_for(&config), DistroName::Debian);
+        let playbook = playbook(&plan_for(&config), &resolved(&config));
         assert!(!playbook.contains("- \"linux-image-amd64/"), "{playbook}");
         assert!(
             playbook.contains("by itself: linux-image-amd64/trixie-backports"),
             "{playbook}"
         );
+    }
+
+    #[test]
+    fn downloads_and_their_services_are_left_out_of_the_playbook() {
+        let config = json!({ "distro": { "name": "debian" }, "apps": { "catalog": ["ollama", "deadbeef"] } });
+        let playbook = playbook(&plan_for(&config), &resolved(&config));
+        assert!(!playbook.contains("- \"ollama\""), "{playbook}");
+        for url in [
+            "https://github.com/ollama/ollama",
+            "https://deadbeef.sourceforge.io/",
+        ] {
+            let left_out = playbook.lines().find(|line| line.contains("Not included"));
+            assert!(left_out.unwrap().contains(url), "{playbook}");
+        }
     }
 
     #[test]
@@ -270,7 +293,7 @@ mod tests {
             "gentoo": { "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] },
             "apps": { "catalog": ["neovim"] },
         });
-        let playbook = playbook(&plan_for(&config), DistroName::Gentoo);
+        let playbook = playbook(&plan_for(&config), &resolved(&config));
         assert!(
             playbook.contains("- \"app-editors/neovim\"\n"),
             "{playbook}"

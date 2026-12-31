@@ -99,6 +99,16 @@ keys = ["DBA36B5181D0C816F630E889D980A17457F6FB06"]
 sources.debian = [{ url = "https://updates.signal.org/desktop/apt", suite = "xenial", components = ["main"], key = "https://updates.signal.org/desktop/apt/keys.asc" }]
 sources.ubuntu = [{ url = "https://updates.signal.org/desktop/apt", suite = "xenial", components = ["main"], key = "https://updates.signal.org/desktop/apt/keys.asc" }]
 
+[chatgpt]
+name = "ChatGPT"
+owner = "vendor"
+homepage = "https://chatgpt.com/download"
+# OpenAI only publishes the key inside its packages. The key server has the same one.
+keys = ["3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"]
+sources.debian = [{ url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb", suite = "stable", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4" }]
+sources.ubuntu = [{ url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb", suite = "stable", components = ["main"], key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4" }]
+sources.fedora = [{ url = "https://persistent.oaistatic.com/codex-app-prod/linux/rpm/$basearch", key = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4" }]
+
 [pop-os]
 name = "Pop!_OS"
 owner = "vendor"

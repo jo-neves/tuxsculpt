@@ -303,6 +303,23 @@ fn an_app_is_replaced_and_comes_back() {
 }
 
 #[test]
+fn a_menu_entry_goes_with_its_web_app_and_comes_back() {
+    let entry = |computer: &Computer, app: &str| {
+        let path = format!("usr/local/share/applications/tuxsculpt-{app}.desktop");
+        computer.root.path().join(path).exists()
+    };
+    let computer = Computer::new(&apps(&["firefox"]));
+    computer.apply(&apps(&["firefox", "netflix", "canva"]));
+    assert!(entry(&computer, "netflix") && entry(&computer, "canva"));
+    computer.apply(&apps(&["firefox", "canva"]));
+    assert!(!entry(&computer, "netflix") && entry(&computer, "canva"));
+    computer.undo(None).unwrap();
+    assert!(entry(&computer, "netflix"));
+    computer.apply(&apps(&["firefox"]));
+    assert!(!entry(&computer, "netflix") && !entry(&computer, "canva"));
+}
+
+#[test]
 fn the_same_config_changes_nothing_and_needs_no_consent() {
     let computer = Computer::new(&apps(&["vlc"]));
     let config = config(&apps(&["vlc"]));

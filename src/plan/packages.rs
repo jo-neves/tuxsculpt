@@ -105,6 +105,8 @@ impl Group {
             Source::Script(url) => (&mut self.installers, url),
             Source::Release(url) => return self.add_release(url, None),
             Source::Git(url) => (&mut self.repositories, url),
+            // Only a menu entry, which has a step of its own.
+            Source::Web(_) => return,
         };
         if !list.contains(&item) {
             list.push(item);
@@ -134,7 +136,8 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
             match source {
                 Source::Release(url) => {
                     let version = pinned_version(&resolved.config, &selection.key);
-                    group.add_release(url, version.or_else(|| catalog_version(&selection.key)));
+                    let version = version.or_else(|| catalog_version(&url));
+                    group.add_release(url, version);
                 }
                 source => group.add(source),
             }
@@ -150,8 +153,21 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
             apps.add(Source::Package(named(resolved, category, tool)));
         }
     }
+    if !resolved.web_apps().is_empty() {
+        // Opens the browser from their menu entries.
+        apps.add(Source::Package(named(resolved, "x11-misc", "xdg-utils")));
+    }
     add_managers(apps, resolved);
     add_custom(apps, &resolved.config);
+    if resolved.has_font_in_dconf() {
+        // Compiles the settings with the font. Debian's Cinnamon doesn't bring it.
+        let desktop = groups.entry(Phase::Desktop).or_default();
+        desktop.add(Source::Package(if resolved.target.distro.uses_apt() {
+            "dconf-cli".to_owned()
+        } else {
+            named(resolved, "gnome-base", "dconf")
+        }));
+    }
     for group in groups.values_mut() {
         if group.packages.contains_key(&Manager::Aur) {
             for tool in AUR_BUILD_TOOLS {
@@ -261,9 +277,9 @@ fn pinned_version(config: &Config, key: &str) -> Option<String> {
     kernel.version.clone().filter(|_| is_chosen_kernel)
 }
 
-/// Returns the version of a download that the catalog pins.
-fn catalog_version(key: &str) -> Option<String> {
-    let pinned = Catalog::get().pinned(key)?;
+/// Returns the version that the catalog pins of the project at `homepage`.
+fn catalog_version(homepage: &str) -> Option<String> {
+    let (_, pinned) = Catalog::get().pinned_from(homepage)?;
     Some(pinned.version.clone())
 }
 

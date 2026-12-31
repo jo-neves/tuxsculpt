@@ -1761,6 +1761,17 @@
             "null"
           ]
         },
+        "monospace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The font that terminals and editors use, unless they have a setting of their own. It's installed\ntoo, so it doesn't have to be in `families`."
+        },
         "rendering": {
           "anyOf": [
             {
