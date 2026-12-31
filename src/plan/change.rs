@@ -52,6 +52,7 @@ const READS: [(&str, &[&str]); 13] = [
     (
         "configure.gentoo",
         &[
+            "audio.server",
             "boot.loader",
             "desktop.environments",
             "distro.mirrors",

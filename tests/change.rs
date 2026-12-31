@@ -713,6 +713,18 @@ fn a_new_name_leaves_the_wired_connection_alone() {
 }
 
 #[test]
+fn another_sound_server_on_gentoo_changes_the_flags_before_the_packages() {
+    let setup = |server: &str| {
+        json!({
+            "gentoo": { "accept_licenses": ["linux-fw-redistributable"] },
+            "audio": { "server": server },
+        })
+    };
+    let plan = changed("gentoo", &setup("pipewire"), &setup("pulseaudio"));
+    assert!(position(&plan, "configure.gentoo") < position(&plan, "packages.native"));
+}
+
+#[test]
 fn undoing_turns_on_what_was_turned_off() {
     let before = installed("arch", &json!({}));
     let after = installed(

@@ -33,6 +33,8 @@ const COMPILING: &str = "/var/lib/tuxsculpt/compiling";
 /// Where Portage keeps the packages that it compiled here.
 const OWN_PACKAGES: &str = "/var/cache/binpkgs";
 const BOOT: &str = "boot";
+const PIPEWIRE: &str = "media-video/pipewire";
+const PULSEAUDIO: &str = "media-sound/pulseaudio-daemon";
 /// Lets Portage turn on what packages need from each other. What only the user can decide, such as
 /// licenses and testing versions, stays off.
 const EMERGE_OPTIONS: [&str; 8] = [
@@ -489,6 +491,11 @@ fn package_flags(resolved: &Resolved) -> String {
         ),
         // Its own config shows one, and an error without it.
         (has(DesktopEnvironment::Sway), "gui-wm/sway wallpapers"),
+        // Gentoo's desktops turn it on, and PulseAudio refuses it. They still need PipeWire itself.
+        (
+            resolved.has("audio.server.pulseaudio"),
+            "media-video/pipewire -pipewire-alsa -sound-server",
+        ),
         (
             resolved.target.is_musl || resolved.is_hardened(),
             "net-wireless/wpa_supplicant dbus",
@@ -519,9 +526,33 @@ pub(super) fn install_packages(chroot: Chroot, packages: &[String]) -> Result<()
     if packages.is_empty() {
         return Ok(());
     }
+    replace_sound_server(chroot, packages)?;
     let names = packages.iter().map(String::as_str);
     let options = EMERGE_OPTIONS.into_iter().chain(["--noreplace", "--"]);
     chroot.run("emerge", options.chain(names)).map(|_| ())
+}
+
+/// Builds an installed `PipeWire` again when one of `packages` decides whether it plays sound. Portage
+/// only looks at new flags of the packages that it's told to install, and the 2 sound servers have to
+/// change places at once.
+fn replace_sound_server(chroot: Chroot, packages: &[String]) -> Result<(), Failure> {
+    let has = |package: &str| packages.iter().any(|name| name == package);
+    if !has(PIPEWIRE) && !has(PULSEAUDIO) {
+        return Ok(());
+    }
+    let find = [
+        "/var/db/pkg",
+        "-path",
+        "*/media-video/pipewire-[0-9]*",
+        "-prune",
+    ];
+    if chroot.run("find", find)?.trim().is_empty() {
+        return Ok(());
+    }
+    let options = ["--oneshot", "--noreplace", "--changed-use", "--", PIPEWIRE];
+    let options = EMERGE_OPTIONS.into_iter().chain(options);
+    let options = options.chain(has(PULSEAUDIO).then_some(PULSEAUDIO));
+    chroot.run("emerge", options).map(|_| ())
 }
 
 /// Gets the newest recipes, and installs the updates of every package. Old kernels stay, because one
@@ -886,6 +917,40 @@ mod tests {
             assert!(has_line(environment), "{environment}");
             assert!(!has_line("xfce"), "{environment}");
         }
+    }
+
+    #[test]
+    fn pipewire_leaves_sound_to_pulseaudio() {
+        // Desktops need PipeWire for sharing the screen, whatever plays sound.
+        let is_silent = |server: &str| {
+            let changes = json!({ "audio": { "server": server } });
+            configured(&changes)
+                .find("/etc/portage/package.use/tuxsculpt")
+                .has_input("media-video/pipewire -pipewire-alsa -sound-server\n")
+        };
+        assert!(is_silent("pulseaudio"));
+        assert!(!is_silent("pipewire"));
+    }
+
+    #[test]
+    fn another_sound_server_builds_pipewire_again_when_it_is_there() {
+        let installed = "/var/db/pkg/media-video/pipewire-1.6.12\n";
+        let rebuilt = |found: &str, package: &str| {
+            let runner = Recorder::default().answer("find /var/db/pkg", found);
+            let chroot = Chroot { runner: &runner };
+            install_packages(chroot, &[package.to_owned()]).unwrap();
+            let lines = runner.lines();
+            let line = lines.iter().find(|line| line.contains("--changed-use"));
+            line.map(|line| line.rsplit(" -- ").next().unwrap().to_owned())
+        };
+        // Both at once, because each refuses the other as it was.
+        let both = "media-video/pipewire media-sound/pulseaudio-daemon";
+        let names = rebuilt(installed, "media-sound/pulseaudio-daemon").unwrap();
+        assert!(names.starts_with(both), "{names}");
+        let names = rebuilt(installed, "media-video/pipewire").unwrap();
+        assert!(!names.contains("pulseaudio"), "{names}");
+        assert_eq!(rebuilt("", "media-sound/pulseaudio-daemon"), None);
+        assert_eq!(rebuilt(installed, "app-editors/neovim"), None);
     }
 
     #[test]
