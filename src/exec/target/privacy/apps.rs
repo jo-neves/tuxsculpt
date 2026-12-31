@@ -123,7 +123,7 @@ fn files_of(chroot: Chroot, distro: DistroName, package: &str) -> Result<String,
         DistroName::Debian | DistroName::Ubuntu => ("dpkg", &["--listfiles"]),
         DistroName::Fedora => ("rpm", &["--query", "--list"]),
         // Refused before the first step.
-        DistroName::Alpine => ("apk", &["info", "--contents"]),
+        DistroName::Alpine | DistroName::Gentoo => ("apk", &["info", "--contents"]),
     };
     let args = options.iter().copied().chain(["--", package]);
     chroot.run(program, args)

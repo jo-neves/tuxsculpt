@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::{GraphicsDriver, apple};
+use super::{DEFAULT_NETWORK, GraphicsDriver, apple};
 use crate::{
     catalog::{Availability, Catalog, Route, Target},
     config::{
@@ -79,6 +79,7 @@ pub(super) fn select(
         selector.apple(config);
     }
     selector.unlocking(config, distro);
+    selector.default_network(config, distro);
     selector.input_engines(config);
     selector.git_tools(config);
     selector.version_managers(config);
@@ -130,6 +131,15 @@ impl Selector {
             .find(|found| ENCRYPTED.contains(&found.key.as_str()));
         if let Some(field) = encrypted.map(|found| found.field.clone()) {
             self.add("encryption.at_start", &field);
+        }
+    }
+
+    /// Adds what connects the system when no network manager does, on the distros that have it.
+    fn default_network(&mut self, config: &Config, distro: DistroName) {
+        let network = config.network.as_ref();
+        let has_manager = network.is_some_and(|network| network.manager.is_some());
+        if !has_manager && is_available(DEFAULT_NETWORK, distro) {
+            self.add(DEFAULT_NETWORK, "network.manager");
         }
     }
 
@@ -469,6 +479,9 @@ fn any_target(distro: DistroName) -> Target {
         x86_level: None,
         // Checked with the rest of the config.
         is_apple_silicon: false,
+        // Checked with the rest of the config.
+        init: Init::Systemd,
+        is_musl: false,
     }
 }
 

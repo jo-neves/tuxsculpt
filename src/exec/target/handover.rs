@@ -63,7 +63,7 @@ fn write_playbook(
     if ansible.scaffold != Some(true) {
         return Ok(());
     }
-    let playbook = playbook(plan);
+    let playbook = playbook(plan, resolved.target.distro);
     for account in home::accounts(resolved).filter(|account| account.admin == Some(true)) {
         let user = account.name.as_str();
         let home = Home { chroot, user };
@@ -74,7 +74,7 @@ fn write_playbook(
 }
 
 /// Returns a playbook with the packages, apps and services of `plan`.
-fn playbook(plan: &Plan) -> String {
+fn playbook(plan: &Plan, distro: DistroName) -> String {
     let actions = || plan.steps.iter().map(|step| &step.action);
     let packages = |wanted: Manager| -> Vec<&str> {
         let lists = actions().filter_map(|action| match action {
@@ -91,10 +91,11 @@ fn playbook(plan: &Plan) -> String {
             })
             .flatten(),
     );
-    // apt's "package/release" is the only kind of name that Ansible doesn't know.
+    // apt's "package/release" is the only kind of name that Ansible doesn't know. Every name on
+    // Gentoo has a "/", after its category.
     let (others, native): (Vec<_>, Vec<_>) = packages(Manager::Native)
         .into_iter()
-        .partition(|name| name.contains('/'));
+        .partition(|name| distro != DistroName::Gentoo && name.contains('/'));
     let left_out = [others, packages(Manager::Aur)].concat();
 
     let mut text = PLAYBOOK_START.to_owned();
@@ -254,12 +255,27 @@ mod tests {
     #[test]
     fn names_with_a_release_are_left_out_of_the_playbook() {
         let config = json!({ "distro": { "name": "debian" }, "kernel": { "source": "backports" } });
-        let playbook = playbook(&plan_for(&config));
+        let playbook = playbook(&plan_for(&config), DistroName::Debian);
         assert!(!playbook.contains("- \"linux-image-amd64/"), "{playbook}");
         assert!(
             playbook.contains("by itself: linux-image-amd64/trixie-backports"),
             "{playbook}"
         );
+    }
+
+    #[test]
+    fn the_playbook_has_gentoo_s_packages_with_their_category() {
+        let config = json!({
+            "distro": { "name": "gentoo" },
+            "gentoo": { "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] },
+            "apps": { "catalog": ["neovim"] },
+        });
+        let playbook = playbook(&plan_for(&config), DistroName::Gentoo);
+        assert!(
+            playbook.contains("- \"app-editors/neovim\"\n"),
+            "{playbook}"
+        );
+        assert!(!playbook.contains("Not included"), "{playbook}");
     }
 
     #[test]

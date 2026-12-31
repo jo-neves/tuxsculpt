@@ -33,6 +33,9 @@ const SECURE_FIRMWARE: [&str; 2] = [
 /// Opens a shell on the serial console of a live system that doesn't use it by itself.
 const SERIAL_LOGIN: &str = "type=11,value=io.systemd.credential:getty.ttys.serial=ttyS0";
 const PROCESSORS: &str = "4";
+/// How systems ask for the passphrase of their disk: Debian and Ubuntu, and then systemd, which Fedora
+/// uses, and cryptsetup, which Gentoo uses with `OpenRC`.
+const UNLOCK_PROMPTS: [&str; 2] = ["unlock disk", "nter passphrase"];
 /// Printed by the shell after each command, before its exit code.
 const DONE: &str = "e2e-exit-code:";
 const PROMPT: &str = "e2e-ready>";
@@ -196,6 +199,14 @@ impl Vm {
         })
     }
 
+    /// Unlocks the system's disk when it asks for the passphrase.
+    pub(crate) fn unlock(&mut self, passphrase: &str, timeout: Duration) -> Result<(), String> {
+        self.expect(&UNLOCK_PROMPTS, timeout)?;
+        // cryptsetup asks first, and then throws away what was typed until it hides the input.
+        thread::sleep(Duration::from_secs(1));
+        self.send(&format!("{passphrase}\n"))
+    }
+
     /// Waits until one of `texts` is on the console. Returns its position and everything before it.
     pub(crate) fn expect(
         &mut self,
@@ -288,6 +299,17 @@ impl Vm {
     /// Runs a command that has to work, and returns its output.
     pub(crate) fn run(&mut self, command: &str) -> Result<String, String> {
         self.run_with_code(command, 0)
+    }
+
+    /// Runs a command that has to succeed and can take up to `limit`, such as an install that
+    /// compiles packages. Returns its output.
+    pub(crate) fn run_within(&mut self, command: &str, limit: Duration) -> Result<String, String> {
+        self.begin(command)?;
+        let (code, output) = self.finish(limit)?;
+        if code != 0 {
+            return Err(format!("\"{command}\" returned {code}:\n{output}"));
+        }
+        Ok(output)
     }
 
     /// Runs a command that has to end with `code`, and returns its output.

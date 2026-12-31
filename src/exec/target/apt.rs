@@ -272,8 +272,7 @@ fn add_serial_consoles(chroot: Chroot, resolved: &Resolved) -> Result<(), Failur
     for (index, port) in system::serial_ports(resolved).enumerate() {
         let getty = format!("/sbin/getty --keep-baud 115200,57600,38400,9600 {port} vt100");
         if !is_runit {
-            // sysvinit only takes 4 characters.
-            let id = port.trim_start_matches("tty");
+            let id = system::sysvinit_id(port);
             system::set_inittab_line(chroot, id, &format!("{id}:2345:respawn:{getty}"))?;
             continue;
         }

@@ -250,7 +250,7 @@ fn checked_keys(
 }
 
 /// Returns gpg with `args`, using only the keys in `home`.
-fn gpg(home: &str, args: &[&str]) -> Cmd {
+pub(super) fn gpg(home: &str, args: &[&str]) -> Cmd {
     let options = ["--homedir", home, "--batch", "--quiet"];
     Cmd::new("gpg", options.into_iter().chain(args.iter().copied()))
 }

@@ -78,6 +78,9 @@ pub(crate) struct Changed {
     pub(crate) kept: Vec<String>,
     /// The repos that an upgrade turned off, because they have nothing for the new release.
     pub(crate) turned_off_repos: Vec<String>,
+    /// What going back couldn't do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) warnings: Vec<Diagnostic>,
     /// The Git setup, when the change set it up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) git: Option<GitSetup>,
@@ -613,6 +616,7 @@ impl Managed<'_> {
         let recorded = Recorded {
             services: self.turned_off(&target, last)?,
             files: files.keys().cloned().collect(),
+            updated_packages: self.updated_packages(first, last)?,
         };
         let after = half_done
             .as_ref()
@@ -670,6 +674,17 @@ impl Managed<'_> {
         let numbers: Vec<_> = (first..=last).collect();
         originals(&self.root, &numbers)
             .map_err(|error| Stop::not_ready(unreadable(first, &error).into_diagnostic()))
+    }
+
+    /// Returns whether one of the changes from `first` to `last` updated every package.
+    fn updated_packages(&self, first: u32, last: u32) -> Result<bool, Stop> {
+        for number in first..=last {
+            let steps = self.record(number)?.steps;
+            if steps.iter().any(|step| step.action == Action::UpdateSystem) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns the services that were on before the change `target`, and that it or a later one
@@ -796,6 +811,7 @@ impl Managed<'_> {
                 change: None,
                 kept: Vec::new(),
                 turned_off_repos: Vec::new(),
+                warnings: Vec::new(),
                 git: None,
                 reboot_required: false,
                 log: None,
@@ -866,6 +882,11 @@ impl Managed<'_> {
             plan_id: plan.plan_id.clone(),
             change: Some(done.record.number),
             kept: done.record.kept,
+            warnings: if done.record.undoes.is_some() {
+                plan.warnings.clone()
+            } else {
+                Vec::new()
+            },
             turned_off_repos: done.record.turned_off_repos,
             git: done.installer.into_git_setup(),
             reboot_required: until_restart.is_some(),

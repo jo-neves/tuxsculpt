@@ -52,7 +52,7 @@ const IP_PATTERN: &str = concat!(
 macro_rules! pattern_string {
     ($(#[$doc:meta])* $name:ident, $pattern:expr, $error:literal) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
         #[serde(into = "String")]
         #[schemars(!into)]
         pub struct $name(#[schemars(regex(pattern = $pattern))] String);
@@ -225,6 +225,31 @@ pattern_string!(
     ItemName,
     r"^[^-\s][^\s]*$",
     "Use a name with no spaces that doesn't start with \"-\"."
+);
+pattern_string!(
+    /// The name of a Gentoo package with its category, such as `app-editors/neovim`.
+    PortageName,
+    r"^[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_-]*$",
+    "Use a package name with its category, like \"app-editors/neovim\"."
+);
+pattern_string!(
+    /// A USE flag, such as `wayland`, or `-X` to turn one off.
+    UseFlag,
+    r"^-?[A-Za-z0-9][A-Za-z0-9+_@-]*$",
+    "Use the name of a USE flag, like \"wayland\", or \"-wayland\" to turn it off."
+);
+pattern_string!(
+    /// A license or a group of them in Gentoo, such as `linux-fw-redistributable`.
+    LicenseName,
+    r"^@?[A-Za-z0-9_][A-Za-z0-9+_.-]*$",
+    "Use the name of a license, like \"linux-fw-redistributable\"."
+);
+pattern_string!(
+    /// Options for a compiler.
+    CompilerFlags,
+    // Portage reads its settings like a shell script.
+    r"^-[A-Za-z0-9=_,.+-]+( -[A-Za-z0-9=_,.+-]+)*$",
+    "Use compiler options separated by single spaces, like \"-O2 -pipe -march=native\"."
 );
 pattern_string!(
     /// An IPv4 or IPv6 address.

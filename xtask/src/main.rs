@@ -41,7 +41,7 @@ const USAGE: &str = "Usage:
   cargo xtask e2e <iso>       Install in virtual machines, using the Arch ISO at <iso>
   cargo xtask e2e --check     Only start the systems that the last run installed
   cargo xtask desktops <iso> [name...]  The same for desktops and graphics drivers
-  cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora and Alpine
+  cargo xtask distros <iso> [name...]   The same for Debian, Ubuntu, Fedora, Alpine and Gentoo
   cargo xtask kernels <iso> [name...]   Install with a kernel compiled from source, which takes long
   cargo xtask kernels --check [name...] Only check what the last run installed
   cargo xtask dual-boot <iso> <windows-iso> [name...]  The same next to Windows

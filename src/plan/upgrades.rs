@@ -111,7 +111,7 @@ fn is_reachable(distro: DistroName, current: &str, next: &str, releases: &Releas
         }
         DistroName::Fedora => to.0.saturating_sub(from.0) <= 2,
         DistroName::Alpine => from < to,
-        DistroName::Arch => false,
+        DistroName::Arch | DistroName::Gentoo => false,
     }
 }
 

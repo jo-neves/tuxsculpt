@@ -59,6 +59,9 @@ fn a_small_config_is_fine_on_every_distro() {
     for distro in ["arch", "debian", "ubuntu", "fedora", "alpine"] {
         assert_fine(distro, &json!({}));
     }
+    // The firmware of most computers isn't free software, so Gentoo asks about its license.
+    let accepted = json!({ "gentoo": { "accept_licenses": ["linux-fw-redistributable"] } });
+    assert_fine("gentoo", &accepted);
 }
 
 #[test]
@@ -696,6 +699,23 @@ fn warns_about_little_memory() {
     hardware.memory_bytes = Some(GIB);
     let found = check_on("arch", &json!({}), Some(&hardware));
     assert!(found.iter().any(|problem| problem.code == "low_memory"));
+}
+
+#[test]
+fn gentoo_needs_more_memory_because_it_compiles() {
+    let mut hardware = computer(&[]);
+    let mut warning = |distro: &str, gibibytes: u64| {
+        hardware.memory_bytes = Some(gibibytes * GIB);
+        let found = check_on(distro, &json!({}), Some(&hardware));
+        let warning = found
+            .into_iter()
+            .find(|problem| problem.code == "low_memory");
+        warning.map(|problem| problem.message)
+    };
+    let message = "Compiling packages for Gentoo needs 4 GB of memory, and this computer has less.";
+    assert_eq!(warning("gentoo", 2).as_deref(), Some(message));
+    assert_eq!(warning("gentoo", 4), None);
+    assert_eq!(warning("arch", 2), None);
 }
 
 #[test]
@@ -1847,6 +1867,24 @@ fn a_random_hardware_address_needs_a_network_manager() {
 }
 
 #[test]
+fn gentoo_with_systemd_brings_what_sets_a_random_hardware_address() {
+    let changes = |init: &str| {
+        json!({
+            "gentoo": { "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] },
+            "init": init,
+            "privacy": { "randomize_mac": true },
+        })
+    };
+    assert_fine("gentoo", &changes("systemd"));
+    assert_error(
+        "gentoo",
+        &changes("openrc"),
+        "missing_field",
+        "network.manager",
+    );
+}
+
+#[test]
 fn forgetting_swap_fits_the_swap_there_is() {
     let config = |forgets: &str, swap: &str, encryption: Value| json!({ "disk": { "swap": { "type": swap } }, "encryption": encryption, "privacy": { "amnesic": { "swap": forgets } } });
     let path = "privacy.amnesic.swap";
@@ -2074,8 +2112,10 @@ fn codes(found: &[Diagnostic], severity: Severity) -> Vec<&'static str> {
 #[test]
 fn macs_with_a_t2_chip_need_a_repo_with_their_kernel() {
     let hardware = t2_mac();
-    let found = check_on("alpine", &json!({}), Some(&hardware));
-    assert_has(&found, Severity::Error, "no_t2_support", "distro.name");
+    for distro in ["alpine", "gentoo"] {
+        let found = check_on(distro, &json!({}), Some(&hardware));
+        assert_has(&found, Severity::Error, "no_t2_support", "distro.name");
+    }
     for (distro, repo) in T2_REPOS {
         let found = check_on(distro, &json!({}), Some(&hardware));
         assert_eq!(
@@ -2938,4 +2978,142 @@ fn dotfiles_also_replace_files_in_the_kept_folder_of_1_user() {
             .iter()
             .any(|problem| problem.code == "dotfiles_replace_files")
     );
+}
+
+// --- Gentoo ---
+
+/// Returns the problems of a Gentoo config whose licenses are accepted.
+fn gentoo_problems(changes: &Value) -> Vec<(String, Option<String>)> {
+    let mut changes = changes.clone();
+    changes["gentoo"]["accept_licenses"] = json!(["@BINARY-REDISTRIBUTABLE"]);
+    let found = check("gentoo", &changes);
+    let problems = found.into_iter();
+    problems
+        .map(|problem| (problem.code.to_owned(), problem.path))
+        .collect()
+}
+
+#[test]
+fn gentoo_lets_you_choose_its_main_parts() {
+    for changes in [
+        json!({}),
+        json!({ "init": "openrc" }),
+        json!({ "init": "systemd" }),
+        json!({ "system_libs": { "libc": "glibc" } }),
+        json!({ "gentoo": { "packages": "prebuilt", "hardened": false } }),
+    ] {
+        assert_eq!(gentoo_problems(&changes), [], "{changes}");
+    }
+}
+
+#[test]
+fn gentoo_only_has_openrc_and_systemd() {
+    for init in ["runit", "s6", "dinit"] {
+        let found = check("gentoo", &json!({ "init": init }));
+        assert_has(&found, Severity::Error, "unavailable", "init");
+        let problem = found.iter().find(|problem| problem.code == "unavailable");
+        let message = &problem.unwrap().message;
+        assert!(message.contains("service files"), "{message}");
+    }
+}
+
+#[test]
+fn gentoo_s_options_are_only_for_gentoo() {
+    let changes = json!({ "gentoo": { "hardened": true } });
+    assert_error("arch", &changes, "only_on_gentoo", "gentoo");
+}
+
+#[test]
+fn features_that_need_systemd_are_refused_with_openrc_on_gentoo() {
+    for (changes, path) in [
+        (
+            json!({ "boot": { "loader": "systemd-boot" } }),
+            "boot.loader",
+        ),
+        (
+            json!({ "network": { "manager": "systemd-networkd" } }),
+            "network.manager",
+        ),
+        (
+            json!({ "encryption": { "luks": true, "unlock": ["tpm2"] } }),
+            "encryption.unlock",
+        ),
+    ] {
+        assert_error("gentoo", &changes, "needs_systemd", path);
+    }
+}
+
+#[test]
+fn programs_for_glibc_are_refused_with_musl() {
+    let with_musl = |mut changes: Value| {
+        changes["system_libs"] = json!({ "libc": "musl" });
+        changes
+    };
+    let chrome = json!({ "apps": { "catalog": ["chrome"] } });
+    assert_error(
+        "gentoo",
+        &with_musl(chrome),
+        "needs_glibc",
+        "apps.catalog[0]",
+    );
+    let nvidia = with_musl(json!({ "graphics": { "policy": "proprietary" } }));
+    let found = check_on("gentoo", &nvidia, Some(&computer(&["10de:2684"])));
+    assert!(
+        found.iter().any(|problem| problem.code == "needs_glibc"),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn compiling_on_gentoo_is_announced() {
+    for (changes, path) in [
+        (
+            json!({ "gentoo": { "packages": "compile" } }),
+            "gentoo.packages",
+        ),
+        (json!({ "gentoo": { "hardened": true } }), "gentoo.hardened"),
+        (json!({ "gentoo": { "use": ["-X"] } }), "gentoo.use"),
+        (
+            json!({ "system_libs": { "libc": "musl" } }),
+            "system_libs.libc",
+        ),
+    ] {
+        assert_warning("gentoo", &changes, "compiles_packages", path);
+    }
+}
+
+#[test]
+fn compiler_options_do_not_change_ready_made_packages() {
+    let mut changes = json!({ "gentoo": { "cflags": "-O2 -march=native" } });
+    assert_warning("gentoo", &changes, "cflags_not_for_all", "gentoo.cflags");
+    changes["gentoo"]["packages"] = json!("compile");
+    let found = gentoo_problems(&changes);
+    assert!(found.iter().all(|(code, _)| code != "cflags_not_for_all"));
+}
+
+#[test]
+fn packages_that_gentoo_still_tests_have_to_be_allowed() {
+    let limine = json!({ "boot": { "loader": "limine" } });
+    assert_error("gentoo", &limine, "needs_testing_version", "boot.loader");
+    for gentoo in [
+        json!({ "testing_packages": ["sys-boot/limine"] }),
+        json!({ "testing": true }),
+    ] {
+        let mut allowed = limine.clone();
+        allowed["gentoo"] = gentoo;
+        assert_eq!(gentoo_problems(&allowed), [], "{allowed}");
+    }
+}
+
+#[test]
+fn gentoo_licenses_have_to_be_accepted() {
+    // Every computer gets firmware, unless it's a virtual machine.
+    let license = "license_not_accepted";
+    assert_error("gentoo", &json!({}), license, "gentoo.accept_licenses");
+    for accepted in ["linux-fw-redistributable", "@BINARY-REDISTRIBUTABLE"] {
+        assert_fine(
+            "gentoo",
+            &json!({ "gentoo": { "accept_licenses": [accepted] } }),
+        );
+    }
 }

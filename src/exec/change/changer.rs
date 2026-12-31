@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 
 use super::record::{Originals, Record};
 use crate::{
-    config::{Config, system::DistroName},
+    config::{
+        Config,
+        system::{DistroName, Init},
+    },
     exec::{
         Failure,
         command::{Cmd, Runner as _},
@@ -23,7 +26,7 @@ use crate::{
         target::{
             self, Installer, apple, apt,
             chroot::Chroot,
-            fedora,
+            desktop, fedora,
             graphics::NVIDIA_FILES,
             init::{self, is_enabled},
             inventory, kernel, snapshots, theme, upgrade, users,
@@ -139,6 +142,14 @@ impl Changer<'_> {
         // Each distro has 1 of them.
         let services = ["systemd-timesyncd", "chronyd", "chrony"].map(str::to_owned);
         self.turn_off(&services)
+    }
+
+    /// Returns whether removing `packages` leaves units turned on that `tuxsculpt` turned on itself.
+    /// Other distros' packages turn them off again.
+    fn stops_pipewire(&self, packages: &[String]) -> bool {
+        self.distro() == DistroName::Gentoo
+            && self.change.resolved.init == Init::Systemd
+            && packages.iter().any(|name| name == "media-video/pipewire")
     }
 
     /// Removes the settings of drivers that nothing needs anymore: NVIDIA's once it's gone, and the
@@ -554,6 +565,9 @@ impl Work for Changer<'_> {
             Action::RemovePackages { manager, packages } => {
                 if *manager == Manager::Flatpak {
                     return inventory::remove_flatpaks(self.chroot(), packages);
+                }
+                if self.stops_pipewire(packages) {
+                    desktop::stop_pipewire(self.chroot())?;
                 }
                 let wanted = self.installer.wanted_packages();
                 let is_compiled = |name: &&String| *name == COMPILED_KERNEL;

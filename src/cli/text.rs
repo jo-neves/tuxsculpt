@@ -268,8 +268,8 @@ pub(super) fn undone(changed: &Changed) -> String {
     if !changed.did_change {
         return "There was nothing to change back.\n".to_owned();
     }
-    let kept = kept_files(changed);
-    format!("Went back to how the system was before. {RESTART}\n{kept}")
+    let (kept, limits) = (kept_files(changed), problems(&changed.warnings));
+    format!("Went back to how the system was before. {RESTART}\n{kept}{limits}")
 }
 
 /// Says what to know after a change.
@@ -855,6 +855,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn going_back_says_what_stays() {
+        let message = "Packages stay new.".to_owned();
+        let found = Changed {
+            did_change: true,
+            plan_id: "a".to_owned(),
+            change: Some(4),
+            kept: Vec::new(),
+            turned_off_repos: Vec::new(),
+            warnings: vec![Diagnostic {
+                severity: Severity::Warning,
+                ..Diagnostic::general("packages_stay_new", message)
+            }],
+            git: None,
+            reboot_required: false,
+            log: None,
+        };
+        let text = undone(&found);
+        assert!(text.contains("Warning: Packages stay new."), "{text}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn an_upgrade_that_needs_a_restart_says_how_to_finish() {
         let mut found = Changed {
             did_change: true,
@@ -862,6 +884,7 @@ mod tests {
             change: Some(3),
             kept: Vec::new(),
             turned_off_repos: vec!["docker".to_owned()],
+            warnings: Vec::new(),
             git: None,
             reboot_required: true,
             log: None,

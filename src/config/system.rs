@@ -1,12 +1,17 @@
 //! The base system: distro, kernel, init, boot, language, services and post-install steps.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_with::skip_serializing_none;
 
 use super::check::Check;
-use super::text::{AbsolutePath, CatalogId, FileMode, HttpsUrl, ItemName, UserName};
+use super::text::{
+    AbsolutePath, CatalogId, CompilerFlags, FileMode, HttpsUrl, ItemName, LicenseName, PortageName,
+    UseFlag, UserName,
+};
 
 /// The base distro. Can't be changed after install.
 #[skip_serializing_none]
@@ -15,7 +20,7 @@ use super::text::{AbsolutePath, CatalogId, FileMode, HttpsUrl, ItemName, UserNam
 pub struct Distro {
     /// The distro to install.
     pub name: Option<DistroName>,
-    /// Release or channel, such as `13` or `26.04`. Arch has none.
+    /// Release or channel, such as `13` or `26.04`. Arch and Gentoo have none.
     pub release: Option<String>,
     /// Package mirrors to use instead of the default ones.
     pub mirrors: Option<Vec<HttpsUrl>>,
@@ -38,16 +43,19 @@ pub enum DistroName {
     Fedora,
     /// Alpine Linux.
     Alpine,
+    /// Gentoo, to choose every part of the system yourself.
+    Gentoo,
 }
 
 impl DistroName {
     /// Every supported distro.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Arch,
         Self::Debian,
         Self::Ubuntu,
         Self::Fedora,
         Self::Alpine,
+        Self::Gentoo,
     ];
 
     /// Returns whether its packages come from apt.
@@ -71,8 +79,48 @@ impl std::fmt::Display for DistroName {
             Self::Ubuntu => "Ubuntu",
             Self::Fedora => "Fedora",
             Self::Alpine => "Alpine",
+            Self::Gentoo => "Gentoo",
         })
     }
+}
+
+/// Options for Gentoo's package manager, Portage. Only for Gentoo.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gentoo {
+    /// Build every package with extra protection against attacks. Can't be changed after install.
+    pub hardened: Option<bool>,
+    /// Where packages come from. `prebuilt` when no config sets it.
+    pub packages: Option<GentooPackages>,
+    /// Use package versions that Gentoo is still testing, for the whole system.
+    pub testing: Option<bool>,
+    /// Packages to use testing versions of, such as `app-editors/neovim`.
+    pub testing_packages: Option<Vec<PortageName>>,
+    /// USE flags for the whole system, which turn features of packages on, or off with a `-` first.
+    #[serde(rename = "use")]
+    pub use_flags: Option<Vec<UseFlag>>,
+    /// USE flags for single packages, by the package's name, such as `media-video/mpv`.
+    pub package_use: Option<BTreeMap<PortageName, Vec<UseFlag>>>,
+    /// Options for the C and C++ compilers.
+    pub cflags: Option<CompilerFlags>,
+    /// Number of parallel build jobs. As many as the processor and the memory allow when no config
+    /// sets it.
+    #[schemars(range(min = 1))]
+    pub jobs: Option<std::num::NonZeroU16>,
+    /// Licenses you accept, besides the ones of free software. Some packages need one, such as
+    /// firmware.
+    pub accept_licenses: Option<Vec<LicenseName>>,
+}
+
+/// Where Gentoo's packages come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum GentooPackages {
+    /// Download the packages that Gentoo compiled where they fit, and compile the rest.
+    Prebuilt,
+    /// Compile every package on this computer. It can take many hours.
+    Compile,
 }
 
 /// The kernel. `build` selects which other fields are allowed.
@@ -229,9 +277,9 @@ pub struct KernelConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Init {
-    /// systemd. The default everywhere except Alpine.
+    /// systemd. The default everywhere except Alpine and Gentoo.
     Systemd,
-    /// `OpenRC`. The default on Alpine.
+    /// `OpenRC`. The default on Alpine and Gentoo.
     Openrc,
     /// runit.
     Runit,
@@ -246,7 +294,8 @@ pub enum Init {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SystemLibs {
-    /// The C library. Fixed by the distro: musl on Alpine, glibc elsewhere.
+    /// The C library. A choice on Gentoo, where it's glibc when no config sets it. Fixed by the
+    /// other distros: musl on Alpine, glibc elsewhere.
     pub libc: Option<Libc>,
     /// More libraries to install.
     pub extra: Option<Vec<CatalogId>>,

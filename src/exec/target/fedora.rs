@@ -244,9 +244,7 @@ pub(super) fn configure_locale(chroot: Chroot, init: Init, locale: &Locale) -> R
     if let Some(timezone) = &locale.timezone {
         system::set_timezone(chroot, timezone)?;
     }
-    if let Some(layouts) = &locale.keyboard_layouts {
-        system::configure_keyboard(chroot, locale, &layouts.join(","))?;
-    }
+    system::configure_keyboard(chroot, locale)?;
     if locale.ntp == Some(true) {
         enable_systemd_only(chroot, init, &["chronyd"])?;
     }

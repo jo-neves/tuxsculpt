@@ -508,6 +508,11 @@
         }
       ]
     },
+    "CompilerFlags": {
+      "description": "Options for a compiler.",
+      "pattern": "^-[A-Za-z0-9=_,.+-]+( -[A-Za-z0-9=_,.+-]+)*$",
+      "type": "string"
+    },
     "ComputePlatform": {
       "description": "A GPU computing platform.",
       "oneOf": [
@@ -1205,7 +1210,7 @@
           "description": "The distro to install."
         },
         "release": {
-          "description": "Release or channel, such as `13` or `26.04`. Arch has none.",
+          "description": "Release or channel, such as `13` or `26.04`. Arch and Gentoo have none.",
           "type": [
             "string",
             "null"
@@ -1240,6 +1245,11 @@
         {
           "const": "alpine",
           "description": "Alpine Linux.",
+          "type": "string"
+        },
+        {
+          "const": "gentoo",
+          "description": "Gentoo, to choose every part of the system yourself.",
           "type": "string"
         }
       ]
@@ -1842,6 +1852,120 @@
       },
       "type": "object"
     },
+    "Gentoo": {
+      "additionalProperties": false,
+      "description": "Options for Gentoo's package manager, Portage. Only for Gentoo.",
+      "properties": {
+        "accept_licenses": {
+          "description": "Licenses you accept, besides the ones of free software. Some packages need one, such as\nfirmware.",
+          "items": {
+            "$ref": "#/$defs/LicenseName"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "cflags": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompilerFlags"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Options for the C and C++ compilers."
+        },
+        "hardened": {
+          "description": "Build every package with extra protection against attacks. Can't be changed after install.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "jobs": {
+          "description": "Number of parallel build jobs. As many as the processor and the memory allow when no config\nsets it.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "package_use": {
+          "additionalProperties": false,
+          "description": "USE flags for single packages, by the package's name, such as `media-video/mpv`.",
+          "patternProperties": {
+            "^[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_-]*$": {
+              "items": {
+                "$ref": "#/$defs/UseFlag"
+              },
+              "type": "array"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "packages": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GentooPackages"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where packages come from. `prebuilt` when no config sets it."
+        },
+        "testing": {
+          "description": "Use package versions that Gentoo is still testing, for the whole system.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "testing_packages": {
+          "description": "Packages to use testing versions of, such as `app-editors/neovim`.",
+          "items": {
+            "$ref": "#/$defs/PortageName"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "use": {
+          "description": "USE flags for the whole system, which turn features of packages on, or off with a `-` first.",
+          "items": {
+            "$ref": "#/$defs/UseFlag"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GentooPackages": {
+      "description": "Where Gentoo's packages come from.",
+      "oneOf": [
+        {
+          "const": "prebuilt",
+          "description": "Download the packages that Gentoo compiled where they fit, and compile the rest.",
+          "type": "string"
+        },
+        {
+          "const": "compile",
+          "description": "Compile every package on this computer. It can take many hours.",
+          "type": "string"
+        }
+      ]
+    },
     "Git": {
       "additionalProperties": false,
       "description": "Git setup for 1 user.",
@@ -2310,12 +2434,12 @@
       "oneOf": [
         {
           "const": "systemd",
-          "description": "systemd. The default everywhere except Alpine.",
+          "description": "systemd. The default everywhere except Alpine and Gentoo.",
           "type": "string"
         },
         {
           "const": "openrc",
-          "description": "`OpenRC`. The default on Alpine.",
+          "description": "`OpenRC`. The default on Alpine and Gentoo.",
           "type": "string"
         },
         {
@@ -2592,6 +2716,11 @@
           "type": "string"
         }
       ]
+    },
+    "LicenseName": {
+      "description": "A license or a group of them in Gentoo, such as `linux-fw-redistributable`.",
+      "pattern": "^@?[A-Za-z0-9_][A-Za-z0-9+_.-]*$",
+      "type": "string"
     },
     "Locale": {
       "additionalProperties": false,
@@ -3027,6 +3156,11 @@
           "type": "string"
         },
         {
+          "const": "portage",
+          "description": "Gentoo. Package names need their category, such as `app-editors/nano`.",
+          "type": "string"
+        },
+        {
           "const": "flatpak",
           "description": "Flatpak.",
           "type": "string"
@@ -3167,6 +3301,11 @@
     "PasswordHash": {
       "description": "A hashed password in crypt format. Plain-text passwords are rejected.",
       "pattern": "^\\$(y|gy|7|2[aby]|5|6)\\$[./A-Za-z0-9$=,]{20,}$",
+      "type": "string"
+    },
+    "PortageName": {
+      "description": "The name of a Gentoo package with its category, such as `app-editors/neovim`.",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_-]*$",
       "type": "string"
     },
     "Position": {
@@ -3995,7 +4134,7 @@
               "type": "null"
             }
           ],
-          "description": "The C library. Fixed by the distro: musl on Alpine, glibc elsewhere."
+          "description": "The C library. A choice on Gentoo, where it's glibc when no config sets it. Fixed by the\nother distros: musl on Alpine, glibc elsewhere."
         }
       },
       "type": "object"
@@ -4194,6 +4333,11 @@
           "type": "string"
         }
       ]
+    },
+    "UseFlag": {
+      "description": "A USE flag, such as `wayland`, or `-X` to turn one off.",
+      "pattern": "^-?[A-Za-z0-9][A-Za-z0-9+_@-]*$",
+      "type": "string"
     },
     "UserName": {
       "description": "A Linux user or group name.",
@@ -4496,6 +4640,17 @@
         }
       ],
       "description": "Gaming."
+    },
+    "gentoo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Gentoo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Options for Gentoo."
     },
     "graphics": {
       "anyOf": [

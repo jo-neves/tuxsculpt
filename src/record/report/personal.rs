@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     /// Text fields that say nothing about the user, or whose values are found by their form.
-    const NOT_PERSONAL: [&str; 67] = [
+    const NOT_PERSONAL: [&str; 72] = [
         "$schema",
         "apps.catalog.*",
         "apps.custom.*.*",
@@ -192,6 +192,11 @@ mod tests {
         "extends.sha256",
         "extends.url",
         "fonts.families.*",
+        "gentoo.accept_licenses.*",
+        "gentoo.cflags",
+        "gentoo.package_use.*.*",
+        "gentoo.testing_packages.*",
+        "gentoo.use.*",
         "graphics.gpus.*.branch",
         "graphics.gpus.*.match",
         "hardware.monitors.*.name",
@@ -255,6 +260,14 @@ mod tests {
         let inside = |name: &str| format!("{path}.{name}").trim_start_matches('.').to_owned();
         for (name, field) in schema["properties"].as_object().into_iter().flatten() {
             text_fields(root, field, &inside(name), found);
+        }
+        // Maps whose keys have rules of their own.
+        for (_, field) in schema["patternProperties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            text_fields(root, field, &inside("*"), found);
         }
         for (key, name) in [("items", "*"), ("additionalProperties", "*")] {
             if schema[key].is_object() {

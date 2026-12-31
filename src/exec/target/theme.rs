@@ -9,6 +9,7 @@ use crate::{
         system::DistroName,
     },
     exec::{Failure, succeeded},
+    plan::is_named,
     resolve::Resolved,
 };
 
@@ -217,19 +218,20 @@ pub(in crate::exec) fn configure(
             chroot.write(ENVIRONMENT, "0644", with_qt_theme(&current))?;
         }
     }
+    let has_app = |name: &str| installed.iter().any(|package| is_named(package, name));
     for home in home::homes(chroot, resolved) {
         let folder = home.path();
         let write = |path: &str, template: &str| home.write(path, fill_in(template, &folder));
         for (package, path, template) in APPS {
-            if installed.contains(package) {
+            if has_app(package) {
                 write(path, template)?;
             }
         }
-        if installed.contains("foot") && !succeeded(home.run("foot", &["--check-config"]))? {
+        if has_app("foot") && !succeeded(home.run("foot", &["--check-config"]))? {
             let (new, old) = FOOT_COLORS;
             write(FOOT_SETTINGS, &FOOT.replace(new, old))?;
         }
-        if installed.contains("alacritty") && has_old_alacritty(resolved) {
+        if has_app("alacritty") && has_old_alacritty(resolved) {
             write(".config/alacritty/alacritty.yml", ALACRITTY_YAML)?;
         }
         if environments.is_empty() {
@@ -260,10 +262,10 @@ fn has_old_alacritty(resolved: &Resolved) -> bool {
         && matches!(resolved.target.release.as_str(), "11" | "12")
 }
 
-/// Returns the GTK 3 theme that looks like GTK 4 apps. Debian doesn't package adw-gtk3, so it gets
-/// GTK's own theme.
+/// Returns the GTK 3 theme that looks like GTK 4 apps. Debian and Gentoo don't package adw-gtk3, so
+/// they get GTK's own theme.
 fn gtk_theme(distro: DistroName, is_dark: bool) -> &'static str {
-    match (distro.uses_apt(), is_dark) {
+    match (distro.uses_apt() || distro == DistroName::Gentoo, is_dark) {
         (true, true) => "Adwaita-dark",
         (true, false) => "Adwaita",
         (false, true) => "adw-gtk3-dark",
@@ -389,6 +391,23 @@ mod tests {
                 assert!(!command.has_input("{{"), "{themes:?}: {command}");
             }
         }
+    }
+
+    #[test]
+    fn gentoo_s_names_and_themes_are_known() {
+        let sway = json!({
+            "distro": { "name": "gentoo" },
+            "themes": { "theme": "nord" },
+            "desktop": { "environments": ["sway"] },
+        });
+        let runner = run(&sway, &["app-editors/neovim", "x11-terms/kitty:0"]);
+        runner.find(".local/share/nvim/site/plugin/tuxsculpt.lua");
+        runner.find(".config/kitty/kitty.conf");
+        assert!(
+            runner
+                .find("gtk-3.0/settings.ini")
+                .has_input("Adwaita-dark")
+        );
     }
 
     #[test]

@@ -18,8 +18,16 @@ const HOMEBREW_INSTALLER: &str =
     "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
 /// `makepkg` expects these to be installed.
 const AUR_BUILD_TOOLS: [&str; 2] = ["base-devel", "git"];
-/// What install scripts and recipes for users expect to be there. The same names on every distro.
-const USER_TOOLS: [&str; 6] = ["bash", "ca-certificates", "curl", "git", "tar", "unzip"];
+/// What install scripts and recipes for users expect to be there, with its category on Gentoo. The
+/// other distros use the same names.
+const USER_TOOLS: [(&str, &str); 6] = [
+    ("app-shells", "bash"),
+    ("app-misc", "ca-certificates"),
+    ("net-misc", "curl"),
+    ("dev-vcs", "git"),
+    ("app-arch", "tar"),
+    ("app-arch", "unzip"),
+];
 const RUST: &str = "dev_envs.envs.rust";
 /// Brings a kernel of its own.
 const SURFACE_KERNEL: &str = "hardware.surface";
@@ -138,8 +146,8 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
         .iter()
         .all(|list| list.is_empty());
     if !has_none {
-        for tool in USER_TOOLS {
-            apps.add(Source::Package(tool.to_owned()));
+        for (category, tool) in USER_TOOLS {
+            apps.add(Source::Package(named(resolved, category, tool)));
         }
     }
     add_managers(apps, resolved);
@@ -152,6 +160,14 @@ pub(super) fn groups(resolved: &Resolved) -> BTreeMap<Phase, Group> {
         }
     }
     groups
+}
+
+/// Returns the name of a package that only Gentoo puts in a category.
+fn named(resolved: &Resolved, category: &str, name: &str) -> String {
+    if resolved.target.distro == DistroName::Gentoo {
+        return format!("{category}/{name}");
+    }
+    name.to_owned()
 }
 
 /// Leaves out the tools that are also in the list with a version. Several languages need any Java, but
@@ -303,7 +319,7 @@ fn add_managers(group: &mut Group, resolved: &Resolved) {
         || group.packages.contains_key(&Manager::Flatpak)
         || custom(PackageManager::Flatpak);
     if needs_flatpak {
-        group.add(Source::Package("flatpak".to_owned()));
+        group.add(Source::Package(named(resolved, "sys-apps", "flatpak")));
     }
     let needs_snap = options.is_some_and(|options| options.snap == Some(true))
         || group.packages.contains_key(&Manager::Snap)
@@ -336,7 +352,8 @@ fn add_custom(group: &mut Group, config: &Config) {
             PackageManager::Pacman
             | PackageManager::Apt
             | PackageManager::Dnf
-            | PackageManager::Apk => Manager::Native,
+            | PackageManager::Apk
+            | PackageManager::Portage => Manager::Native,
             PackageManager::Aur => Manager::Aur,
             PackageManager::Flatpak => Manager::Flatpak,
             PackageManager::Snap => Manager::Snap,

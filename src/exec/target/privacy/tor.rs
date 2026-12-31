@@ -47,7 +47,7 @@ fn daemon(distro: DistroName) -> Daemon {
     let user = match distro {
         DistroName::Debian | DistroName::Ubuntu => "debian-tor",
         DistroName::Fedora => "toranon",
-        DistroName::Arch | DistroName::Alpine => "tor",
+        DistroName::Arch | DistroName::Alpine | DistroName::Gentoo => "tor",
     };
     // SELinux only lets Tor use some ports on Fedora, and AppArmor none below 1024 on Debian.
     let (connections, names) = if distro == DistroName::Fedora {
@@ -192,7 +192,7 @@ pub(super) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failu
     }
     chroot.write(SETTINGS, "0644", settings(resolved))?;
     if level.filters_traffic() {
-        require_firewall(chroot, resolved.init)?;
+        require_firewall(chroot, resolved.target.distro, resolved.init)?;
     }
     if level == TorLevel::TorSystem {
         chroot.write(BROWSER_SETTINGS, "0644", BROWSER_VARIABLES)?;
@@ -205,7 +205,10 @@ fn settings(resolved: &Resolved) -> String {
     let distro = resolved.target.distro;
     let mut settings = "# Written by tuxsculpt.\n".to_owned();
     // The packages of the others set these outside this file.
-    if matches!(distro, DistroName::Arch | DistroName::Alpine) {
+    if matches!(
+        distro,
+        DistroName::Arch | DistroName::Alpine | DistroName::Gentoo
+    ) {
         settings.push_str("User tor\nDataDirectory /var/lib/tor\nLog notice syslog\n");
     }
     if resolved.tor_level().filters_traffic() {
@@ -254,22 +257,33 @@ fn bridge_program(transport: TorTransport, distro: DistroName) -> &'static str {
 }
 
 /// Keeps the computer offline when the rules can't be loaded.
-fn require_firewall(chroot: Chroot, init: Init) -> Result<(), Failure> {
+fn require_firewall(chroot: Chroot, distro: DistroName, init: Init) -> Result<(), Failure> {
+    let is_gentoo = distro == DistroName::Gentoo;
     if init != Init::Systemd {
         let settings = "# Written by tuxsculpt.\nrc_need=\"nftables\"\n";
-        for service in ["networking", "networkmanager"] {
+        let services = if is_gentoo {
+            ["dhcpcd", "NetworkManager"]
+        } else {
+            ["networking", "networkmanager"]
+        };
+        for service in services {
             chroot.write(&format!("/etc/conf.d/{service}"), "0644", settings)?;
         }
         return Ok(());
     }
-    let network = "[Unit]\nRequires=nftables.service\nAfter=nftables.service\n";
+    let loader = if is_gentoo {
+        "nftables-load"
+    } else {
+        "nftables"
+    };
+    let network = format!("[Unit]\nRequires={loader}.service\nAfter={loader}.service\n");
     // Restarting it, as an update does, would remove the rules for a moment. Loading them again
     // replaces the old ones at once.
     let firewall = "[Service]\nExecStop=\n";
     for (service, settings) in [
-        ("NetworkManager", network),
-        ("systemd-networkd", network),
-        ("nftables", firewall),
+        ("NetworkManager", network.as_str()),
+        ("systemd-networkd", network.as_str()),
+        (loader, firewall),
     ] {
         let path = format!("/etc/systemd/system/{service}.service.d/tuxsculpt-tor.conf");
         chroot.write(
@@ -411,6 +425,7 @@ mod tests {
         for (distro, sets_user) in [
             ("arch", true),
             ("alpine", true),
+            ("gentoo", true),
             ("debian", false),
             ("ubuntu", false),
             ("fedora", false),
@@ -482,6 +497,23 @@ mod tests {
 
         let runner = run("debian", &json!({ "privacy": { "tor": "tor-available" } }));
         assert_eq!(runner.lines().len(), 1);
+    }
+
+    #[test]
+    fn gentoo_s_network_waits_for_its_own_firewall_service() {
+        let runner = run("gentoo", &json!({}));
+        for service in ["dhcpcd", "NetworkManager"] {
+            let settings = runner.find(&format!("/etc/conf.d/{service}"));
+            assert!(settings.has_input("rc_need=\"nftables\"\n"));
+        }
+        let runner = run("gentoo", &json!({ "init": "systemd" }));
+        for service in ["NetworkManager", "systemd-networkd"] {
+            let path = format!("/etc/systemd/system/{service}.service.d/tuxsculpt-tor.conf");
+            let settings = runner.find(&path);
+            assert!(settings.has_input("Requires=nftables-load.service\n"));
+        }
+        let firewall = "/etc/systemd/system/nftables-load.service.d/tuxsculpt-tor.conf";
+        assert!(runner.find(firewall).has_input("[Service]\nExecStop=\n"));
     }
 
     #[test]

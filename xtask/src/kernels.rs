@@ -66,7 +66,7 @@ struct System {
     changes: bool,
 }
 
-const SYSTEMS: [System; 5] = [
+const SYSTEMS: [System; 7] = [
     System {
         name: "kernel-arch",
         distro: "arch",
@@ -117,14 +117,46 @@ const SYSTEMS: [System; 5] = [
         fallback: "vmlinuz-lts ",
         changes: false,
     },
+    System {
+        name: "kernel-gentoo",
+        distro: "gentoo",
+        base: "localmodconfig",
+        filesystem: "ext4",
+        loader: "grub",
+        menu: "/boot/grub/grub.cfg",
+        fallback: "vmlinuz-[^ ]*-gentoo-dist-bin ",
+        changes: true,
+    },
+    System {
+        name: "kernel-gentoo-boot",
+        distro: "gentoo",
+        base: "localmodconfig",
+        filesystem: "ext4",
+        loader: "systemd-boot",
+        menu: "/boot/efi/loader/entries",
+        fallback: "linux .*-gentoo-dist-bin/",
+        changes: true,
+    },
 ];
 
 impl System {
+    /// Returns the distro's own kernel to go back to, and a part of its name.
+    fn own_kernel(&self) -> (Value, &'static str) {
+        if self.distro == "gentoo" {
+            return (json!({ "build": "precompiled" }), "gentoo-dist");
+        }
+        (json!({ "build": "precompiled", "variant": "lts" }), "lts")
+    }
+
     fn config(&self) -> Value {
         // Alpine's own shell doesn't tell the console when it's ready.
         let shell = (self.distro == "alpine").then_some("bash");
         json!({
             "distro": { "name": self.distro },
+            "init": (self.name == "kernel-gentoo-boot").then_some("systemd"),
+            "gentoo": (self.distro == "gentoo").then(|| json!({
+                "accept_licenses": ["@BINARY-REDISTRIBUTABLE"],
+            })),
             "disk": {
                 "target": format!("/dev/disk/by-id/virtio-{}", self.name),
                 "filesystem": self.filesystem,
@@ -328,23 +360,28 @@ fn starts(root: &Path, shared: &Path, system: &System) -> Result<(), String> {
     vm.power_off()?;
     let mut vm = signs_in(root, shared, system)?;
     runs(&mut vm, OTHER_VERSION)?;
-    vm.run(&format!("test ! -e /lib/modules/{VERSION}-tuxsculpt"))?;
+    // systemd-boot's copies are in a folder with this name.
+    vm.run(&format!(
+        "test -z \"$(sudo find /boot /lib/modules -name '*{VERSION}-tuxsculpt*')\""
+    ))?;
 
     step(&format!(
         "Going back to the distro's kernel: {}",
         system.name
     ));
     // What the repair "fallback-kernel" does.
-    vm.run(
+    let (kernel, name) = system.own_kernel();
+    vm.run(&format!(
         "sudo python3 -c \"import json; config = json.load(open('status.json'))['config']; \
-         config['kernel'] = {'build': 'precompiled', 'variant': 'lts'}; print(json.dumps(config))\" > fallback.json",
-    )?;
+         config['kernel'] = json.loads('{}'); print(json.dumps(config))\" > fallback.json",
+        kernel.to_string().replace('"', "\\\"")
+    ))?;
     vm.run(&format!(
         "{tuxsculpt} apply --mode manage -c fallback.json --yes --allow-risky-changes"
     ))?;
     vm.power_off()?;
     let mut vm = signs_in(root, shared, system)?;
-    vm.run("uname -r | grep lts")?;
+    vm.run(&format!("uname -r | grep {name}"))?;
     vm.run("test -z \"$(sudo find /boot /lib/modules -name '*tuxsculpt*')\"")?;
     vm.power_off()
 }

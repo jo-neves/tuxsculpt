@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use crate::{
     distros::WHAT_WENT_WRONG,
     drift::listing::output,
-    e2e::{AGREE, LABEL, PASSWORD, USER, contains, folder, is_unmounted, new_disk, step, write},
+    e2e::{
+        AGREE, INSTALL_LIMIT, LABEL, PASSWORD, USER, contains, folder, is_unmounted, new_disk,
+        step, write,
+    },
     manage::build_static,
     vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
@@ -118,7 +121,7 @@ struct System {
     is_signed: bool,
 }
 
-const SYSTEMS: [System; 5] = [
+const SYSTEMS: [System; 6] = [
     System {
         name: "iso-debian",
         distro: "debian",
@@ -159,6 +162,14 @@ const SYSTEMS: [System; 5] = [
         encrypted: false,
         is_signed: false,
     },
+    System {
+        name: "iso-gentoo",
+        distro: "gentoo",
+        loader: "grub",
+        filesystem: "btrfs",
+        encrypted: true,
+        is_signed: false,
+    },
 ];
 
 /// Installed by [`direct`], from the first system.
@@ -179,6 +190,15 @@ impl System {
         self.distro == "alpine"
     }
 
+    fn is_gentoo(&self) -> bool {
+        self.distro == "gentoo"
+    }
+
+    /// Returns whether `OpenRC` starts it.
+    fn has_openrc(&self) -> bool {
+        self.is_alpine() || self.is_gentoo()
+    }
+
     fn firmware(&self) -> Firmware {
         if self.is_signed {
             Firmware::SecureBoot
@@ -193,7 +213,10 @@ impl System {
             .then(|| json!({ "luks": true, "passphrase": { "secret": "disk_passphrase" } }));
         json!({
             "distro": { "name": self.distro },
-            "init": self.is_alpine().then_some("openrc"),
+            "init": self.has_openrc().then_some("openrc"),
+            "gentoo": self.is_gentoo().then(|| json!({
+                "accept_licenses": ["@BINARY-REDISTRIBUTABLE"],
+            })),
             "disk": {
                 "target": format!("/dev/disk/by-id/virtio-{}", self.name),
                 "filesystem": self.filesystem,
@@ -454,7 +477,7 @@ fn install() -> Result<(), String> {
             secrets(),
             system.name
         );
-        let result = live.run(&apply);
+        let result = live.run_within(&apply, INSTALL_LIMIT);
         explained(&mut live, result)?;
         is_unmounted(&mut live)?;
     }
@@ -483,8 +506,7 @@ fn starts(system: &System, prefix: &str, more: Option<(&[PathBuf], &Path)>) -> R
     };
     let mut vm = Vm::start(&folder(), &setup)?;
     if system.encrypted {
-        vm.expect(&["unlock disk", "nter passphrase"], Duration::from_mins(3))?;
-        vm.send(&format!("{PASSPHRASE}\n"))?;
+        vm.unlock(PASSPHRASE, Duration::from_mins(3))?;
     }
     vm.log_in(USER, Some(PASSWORD))?;
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))?;
@@ -498,7 +520,7 @@ fn starts(system: &System, prefix: &str, more: Option<(&[PathBuf], &Path)>) -> R
             SECURE_BOOT_IS_ON.replace("' '", "\" \"")
         ))?;
     }
-    if !system.is_alpine() {
+    if !system.has_openrc() {
         let state = vm.run("sudo systemctl is-system-running --wait || systemctl --failed")?;
         contains(&state, "running")?;
     }

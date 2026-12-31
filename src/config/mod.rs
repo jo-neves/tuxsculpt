@@ -42,6 +42,8 @@ pub struct Config {
     pub kernel: Option<system::Kernel>,
     /// The init system.
     pub init: Option<system::Init>,
+    /// Options for Gentoo.
+    pub gentoo: Option<system::Gentoo>,
     /// Core system libraries.
     pub system_libs: Option<system::SystemLibs>,
     /// Where and how to install.

@@ -8,14 +8,15 @@ mod secure_boot;
 mod selection;
 
 use crate::{
-    catalog::{Availability, Entry, Target},
+    catalog::{Availability, Entry, Source, Target},
     config::{
         Config,
+        desktop::DesktopEnvironment,
         hardware::NetworkManager,
         security::TorLevel,
         software::DevEnv,
         storage::{Filesystem, OtherSystem, SwapKind},
-        system::{Bootloader, DistroName, Init, Kernel, SecureBoot},
+        system::{Bootloader, DistroName, Init, Kernel, Libc, SecureBoot},
         text::Size,
     },
     detect::Hardware,
@@ -27,6 +28,10 @@ pub(crate) use self::secure_boot::Unsigned;
 pub use self::selection::Selection;
 
 const GIB: u64 = 1 << 30;
+/// Gentoo's package for the settings of Qt apps, which can't be installed next to Plasma's.
+const REFUSED_BY_PLASMA: &str = "gui-apps/qt6ct";
+/// What connects a system without a network manager in the config.
+pub(crate) const DEFAULT_NETWORK: &str = "network.default";
 /// Swap never needs more than this unless memory is saved to it.
 const MAX_SWAP_GIB: u64 = 8;
 const UNKNOWN_MEMORY_SWAP_GIB: u64 = 4;
@@ -189,7 +194,24 @@ impl Resolved {
     /// Returns where a selection is installed from, or why it isn't available.
     #[must_use]
     pub fn availability(&self, selection: &Selection, entry: &Entry) -> Availability {
-        entry.availability_by(&self.target, selection::route(&self.config, selection))
+        let route = selection::route(&self.config, selection);
+        match entry.availability_by(&self.target, route) {
+            Availability::Available(mut sources) if self.has_plasma_on_gentoo() => {
+                sources.retain(
+                    |source| !matches!(source, Source::Package(name) if name == REFUSED_BY_PLASMA),
+                );
+                Availability::Available(sources)
+            }
+            availability => availability,
+        }
+    }
+
+    /// Plasma sets the colors of Qt apps itself.
+    fn has_plasma_on_gentoo(&self) -> bool {
+        let desktop = self.config.desktop.as_ref();
+        let environments = desktop.and_then(|desktop| desktop.environments.as_ref());
+        self.target.distro == DistroName::Gentoo
+            && environments.is_some_and(|all| all.contains(&DesktopEnvironment::Kde))
     }
 
     /// Returns the version of its language that a language server needs, when the config asks for an
@@ -217,6 +239,39 @@ impl Resolved {
     pub fn uses_kernel_install(&self) -> bool {
         matches!(self.loader, Bootloader::SystemdBoot | Bootloader::Limine)
             && !matches!(self.target.distro, DistroName::Arch | DistroName::Alpine)
+    }
+
+    /// Returns whether Gentoo builds every package with extra protection.
+    pub(crate) fn is_hardened(&self) -> bool {
+        let gentoo = self.config.gentoo.as_ref();
+        gentoo.is_some_and(|gentoo| gentoo.hardened == Some(true))
+    }
+
+    /// Returns the name of the Gentoo profile that fits the config, which decides what packages
+    /// can do.
+    pub(crate) fn gentoo_profile(&self) -> String {
+        let desktop = self.config.desktop.as_ref();
+        let environments = desktop.and_then(|desktop| desktop.environments.as_deref());
+        let environments = environments.unwrap_or_default();
+        let has = |environment| environments.contains(&environment);
+        let kind = if environments.is_empty() {
+            ""
+        } else if has(DesktopEnvironment::Kde) {
+            "/desktop/plasma"
+        } else if has(DesktopEnvironment::Gnome) {
+            "/desktop/gnome"
+        } else {
+            "/desktop"
+        };
+        let parts = [
+            (self.target.is_musl, "/musl"),
+            (true, kind),
+            (self.is_hardened(), "/hardened"),
+            (self.init == Init::Systemd, "/systemd"),
+        ];
+        let parts = parts.into_iter().filter(|(is_chosen, _)| *is_chosen);
+        let parts: String = parts.map(|(_, part)| part).collect();
+        format!("default/linux/amd64/23.0{parts}")
     }
 }
 
@@ -252,6 +307,8 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
             .as_ref()
             .and_then(|hardware| hardware.cpu.x86_level),
         is_apple_silicon: hardware.as_ref().is_some_and(Hardware::is_apple_silicon),
+        init: defaults.init,
+        is_musl: is_musl(&defaults.config, distro),
     };
     Some(Resolved {
         selections: selection::select(&defaults.config, &target, &graphics, hardware.as_ref()),
@@ -263,6 +320,12 @@ pub fn resolve(config: &Config, hardware: Option<&Hardware>) -> Option<Resolved>
         filesystem: defaults.filesystem,
         graphics,
     })
+}
+
+/// Returns whether the system's C library is musl. Only Gentoo has a choice.
+fn is_musl(config: &Config, distro: DistroName) -> bool {
+    let libc = config.system_libs.as_ref().and_then(|libs| libs.libc);
+    distro == DistroName::Alpine || (distro == DistroName::Gentoo && libc == Some(Libc::Musl))
 }
 
 fn is_image(config: &Config) -> bool {

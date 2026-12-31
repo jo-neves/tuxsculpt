@@ -48,7 +48,7 @@ pub(in crate::exec) fn backend(
 ) -> Result<&'static dyn InitBackend, Failure> {
     match (distro, init) {
         (_, Init::Systemd) => Ok(&Systemd),
-        (DistroName::Alpine, Init::Openrc) => Ok(&Openrc),
+        (DistroName::Alpine | DistroName::Gentoo, Init::Openrc) => Ok(&Openrc),
         (DistroName::Debian, Init::Openrc) => Ok(&InitScripts),
         (DistroName::Debian, Init::Runit) => Ok(&Runit),
         // Another init changes the plan, so the install can't be continued with `--resume`.
@@ -102,11 +102,13 @@ impl InitBackend for Systemd {
     }
 }
 
-/// Turns services on and off with `rc-update`, in the default runlevel.
+/// Turns services on and off with `rc-update`, in the runlevel where each one belongs.
 pub(in crate::exec) struct Openrc;
 
 /// The runlevel of services that start once the system is up.
 const DEFAULT_RUNLEVEL: &str = "default";
+/// Alpine's own service for wired connections, which it starts together with the system.
+const WIRED: &str = "networking";
 
 impl Openrc {
     /// Starts services in a runlevel other than the default one, such as those that the rest of the
@@ -125,7 +127,14 @@ impl Openrc {
 
 impl InitBackend for Openrc {
     fn enable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
-        Self::enable_in(chroot, DEFAULT_RUNLEVEL, services)
+        services.iter().try_for_each(|&service| {
+            let runlevel = if service == WIRED {
+                "boot"
+            } else {
+                DEFAULT_RUNLEVEL
+            };
+            Self::enable_in(chroot, runlevel, &[service])
+        })
     }
 
     fn disable(&self, chroot: Chroot, services: &[&str]) -> Result<(), Failure> {
@@ -274,6 +283,17 @@ mod tests {
             .unwrap();
         runner.find("rc-update add sshd default");
         runner.find("rc-update add chronyd default");
+    }
+
+    #[test]
+    fn openrc_connects_before_the_services_that_need_it() {
+        let runner = Recorder::default();
+        let openrc = backend(DistroName::Alpine, Init::Openrc).unwrap();
+        openrc
+            .enable(chroot(&runner), &["networking", "sshd"])
+            .unwrap();
+        runner.find("rc-update add networking boot");
+        runner.find("rc-update add sshd default");
     }
 
     #[test]

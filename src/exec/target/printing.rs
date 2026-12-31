@@ -23,7 +23,10 @@ pub(super) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failu
         return Ok(());
     }
     // The packages of the others do it themselves.
-    if resolved.target.distro == DistroName::Arch {
+    if matches!(
+        resolved.target.distro,
+        DistroName::Arch | DistroName::Gentoo
+    ) {
         let current = chroot.run("cat", ["--", NAMES])?;
         if let Some(changed) = with_local_names(&current) {
             chroot.write(NAMES, "0644", changed)?;
@@ -76,9 +79,11 @@ mod tests {
     }
 
     #[test]
-    fn only_arch_needs_the_names_set() {
+    fn arch_and_gentoo_need_the_names_set() {
         let discovery = json!({ "cups": true, "discovery": true });
         run(&json!({ "printing": discovery })).find("/dev/stdin /etc/nsswitch.conf");
+        let gentoo = json!({ "distro": { "name": "gentoo" }, "printing": discovery });
+        run(&gentoo).find("/dev/stdin /etc/nsswitch.conf");
         let debian = json!({ "distro": { "name": "debian" }, "printing": discovery });
         assert_eq!(run(&debian).lines(), [""; 0]);
         assert_eq!(

@@ -30,6 +30,7 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         DistroName::Debian => configure_debian(chroot),
         DistroName::Ubuntu => configure_ubuntu(chroot),
         DistroName::Fedora => configure_fedora(chroot, resolved),
+        DistroName::Gentoo => configure_gentoo(chroot, resolved),
         // Refused before the first step.
         DistroName::Alpine => Ok(()),
     }
@@ -74,18 +75,29 @@ fn configure_debian(chroot: Chroot) -> Result<(), Failure> {
 fn configure_fedora(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let versions = kernel_versions(chroot, DistroName::Fedora)?;
     compile_for_fedora(chroot, &versions)?;
+    use_nvidia(chroot, resolved, &versions)
+}
+
+/// Portage compiles the modules with the package, and again for each new kernel.
+fn configure_gentoo(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let versions = kernel_versions(chroot, DistroName::Gentoo)?;
+    use_nvidia(chroot, resolved, &versions)
+}
+
+/// Loads NVIDIA's modules instead of Nouveau on a distro with dracut.
+fn use_nvidia(chroot: Chroot, resolved: &Resolved, versions: &[String]) -> Result<(), Failure> {
     chroot.write(MODULE_SETTINGS, "0644", MODULE_SETTINGS_TEXT)?;
-    // NVIDIA's modules stay out of the initramfs, as RPM Fusion wants: akmods rebuilds them after
+    // NVIDIA's modules stay out of the initramfs, as RPM Fusion wants: they're compiled again after
     // each update, and a copy in the initramfs would be older than the driver's libraries.
     chroot.write(DRACUT_SETTINGS, "0644", "omit_drivers+=\" nouveau \"\n")?;
-    check_modules(chroot, &versions, "nvidia")?;
+    check_modules(chroot, versions, "nvidia")?;
     if !resolved.uses_kernel_install() {
         return chroot
             .run("dracut", ["--force", "--regenerate-all"])
             .map(|_| ());
     }
     // systemd-boot starts the copy on the EFI partition, which dracut alone wouldn't replace.
-    for version in &versions {
+    for version in versions {
         let kernel = format!("/usr/lib/modules/{version}/vmlinuz");
         chroot.run("kernel-install", ["add", version, &kernel])?;
     }
@@ -114,7 +126,7 @@ pub(super) fn kernel_versions(chroot: Chroot, distro: DistroName) -> Result<Vec<
     let marker = match distro {
         DistroName::Debian | DistroName::Ubuntu => return boot_kernels(chroot),
         DistroName::Arch => "pkgbase",
-        DistroName::Fedora | DistroName::Alpine => "vmlinuz",
+        DistroName::Fedora | DistroName::Alpine | DistroName::Gentoo => "vmlinuz",
     };
     let folders = chroot.run("find", find_kernels(marker))?;
     Ok(folder_versions(&folders))
@@ -328,8 +340,22 @@ mod tests {
     }
 
     #[test]
+    fn gentoo_loads_nvidia_after_checking_the_module_that_portage_compiled() {
+        let runner = Recorder::default().answer("find", "/usr/lib/modules/7.3.9-gentoo\n");
+        configure(Chroot { runner: &runner }, &on("gentoo", "nvidia-open")).unwrap();
+        let lines = runner.lines();
+        let at = |text: &str| lines.iter().position(|line| line.contains(text));
+        let check = at("modinfo").expect("the module is checked");
+        assert!(
+            check < at("dracut --force").expect("the initramfs is built again"),
+            "{lines:#?}"
+        );
+        assert!(at("akmods").is_none());
+    }
+
+    #[test]
     fn no_kernel_found_stops_the_install_on_every_distro() {
-        for distro in ["arch", "debian", "ubuntu", "fedora"] {
+        for distro in ["arch", "debian", "ubuntu", "fedora", "gentoo"] {
             let driver = if distro == "debian" {
                 "nvidia-proprietary"
             } else {

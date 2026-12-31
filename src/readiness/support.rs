@@ -14,7 +14,7 @@ use crate::{
     },
     diagnostic::Diagnostic,
     plan::{Action, Manager, Mode, Plan, USE_UPGRADE},
-    resolve::Resolved,
+    resolve::{GraphicsDriver, Resolved},
 };
 
 /// The entries whose pinned release can be unpacked.
@@ -29,7 +29,7 @@ const RELEASES: [&str; 8] = [
     "gaming.proton_ge",
 ];
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 88] = [
+const SUPPORTED: [&str; 89] = [
     "apple.broadcom_wifi",
     "apple.experimental",
     "apple.facetime_camera",
@@ -113,6 +113,7 @@ const SUPPORTED: [&str; 88] = [
     "security.firewall",
     "security.ssh",
     "gaming",
+    "gentoo",
     "config_management.ansible",
     "config_management.nix",
     "services.cloud_init",
@@ -136,8 +137,24 @@ const NOT_ON_ALPINE: [&str; 6] = [
     "services.cloud_init",
 ];
 
-/// The desktops that Alpine's own setup tool installs. Nothing says that the others work there.
-const ALPINE_DESKTOPS: [DesktopEnvironment; 6] = [
+/// The fields of [`SUPPORTED`] that don't work on Gentoo yet.
+const NOT_ON_GENTOO: [&str; 11] = [
+    "apple.broadcom_wifi",
+    "apple.facetime_camera",
+    "apple.fan_control",
+    "apple.wifi_firmware",
+    "config_management.nix",
+    "privacy.amnesic",
+    "privacy.randomize_hostname",
+    "privacy.tor_apps",
+    "security.access_control",
+    "services.cloud_init",
+    "snapshots.tool",
+];
+
+/// The desktops that Alpine's own setup tool installs. On Gentoo, Portage finds packages that fit
+/// together for them. Nothing says that the others work there.
+const KNOWN_DESKTOPS: [DesktopEnvironment; 6] = [
     DesktopEnvironment::Kde,
     DesktopEnvironment::Gnome,
     DesktopEnvironment::Xfce,
@@ -171,6 +188,7 @@ fn is_supported_field(path: &str, distro: DistroName, init: Init) -> bool {
     SUPPORTED.contains(&path)
         && (distro == DistroName::Arch || !ARCH_ONLY.contains(&path))
         && (distro != DistroName::Alpine || !NOT_ON_ALPINE.contains(&path))
+        && (distro != DistroName::Gentoo || !NOT_ON_GENTOO.contains(&path))
         && (!is_debian_without_systemd || !NOT_WITHOUT_SYSTEMD.contains(&path))
 }
 
@@ -296,7 +314,6 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .locale
         .as_ref()
         .and_then(|locale| locale.console_keymap.as_ref());
-    let is_alpine = resolved.target.distro == DistroName::Alpine;
     let kernel = config.kernel.as_ref();
     let checks = [
         (
@@ -305,9 +322,17 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "A precompiled kernel can't be kept at a version yet.",
         ),
         (
-            !is_alpine || !has_new_hash(resolved),
+            // Portage compiles NVIDIA's driver for one kernel, and Gentoo's own stays as a fallback.
+            resolved.target.distro != DistroName::Gentoo
+                || resolved.compiled_kernel().is_none()
+                || !resolved.graphics.iter().any(GraphicsDriver::is_nvidia),
+            "kernel.build",
+            "NVIDIA's driver doesn't work with a kernel compiled from source on Gentoo yet. Use Gentoo's own kernel, or the open-source driver.",
+        ),
+        (
+            !resolved.target.is_musl || !has_new_hash(resolved),
             "users.accounts.password_hash",
-            "Alpine can't check this type of password hash, so nobody could sign in with it. Create one with \"openssl passwd -6\".",
+            "A system with musl can't check this type of password hash, so nobody could sign in with it. Create one with \"openssl passwd -6\".",
         ),
         (
             !uses_volumes(resolved),
@@ -426,7 +451,7 @@ fn security_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 
             firewall != Some(Firewall::Ufw)
                 || (resolved.init == Init::Systemd && resolved.target.distro != DistroName::Fedora),
             "security.firewall",
-            "ufw can only be set up on Arch, Debian and Ubuntu with systemd so far.",
+            "ufw can only be set up on Arch, Debian, Ubuntu and Gentoo with systemd so far.",
         ),
         (
             match access_control {
@@ -481,8 +506,21 @@ fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 
 }
 
 /// Checks the bootloader, like [`distro_values`].
-fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 5] {
+fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 7] {
+    let is_gentoo = resolved.target.distro == DistroName::Gentoo;
     [
+        (
+            !is_gentoo || resolved.loader != Bootloader::Limine,
+            "boot.loader",
+            "Limine can't be installed on Gentoo yet. Use GRUB.",
+        ),
+        (
+            !is_gentoo
+                || resolved.loader != Bootloader::SystemdBoot
+                || resolved.init == Init::Systemd,
+            "boot.loader",
+            "systemd-boot needs systemd on Gentoo so far. Use GRUB.",
+        ),
         (
             resolved.secure_boot() != Some(SecureBoot::Sbctl),
             "boot.secure_boot",
@@ -526,7 +564,7 @@ fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 5]
 
 /// Checks the init system, and what depends on it or on the distro. Returns whether each value is
 /// supported, its field, and what to say when it isn't.
-fn distro_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3] {
+fn distro_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 5] {
     let distro = resolved.target.distro;
     let swap = resolved
         .config
@@ -536,21 +574,34 @@ fn distro_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3]
     let has_zram = swap.is_some_and(|swap| swap.kind == Some(SwapKind::Zram));
     let is_debian_without_systemd = distro == DistroName::Debian && resolved.init != Init::Systemd;
     let desktop = resolved.config.desktop.as_ref();
-    let mut environments = desktop
-        .and_then(|desktop| desktop.environments.as_ref())
-        .into_iter()
-        .flatten();
+    let environments = desktop.and_then(|desktop| desktop.environments.as_deref());
+    let environments = environments.unwrap_or_default();
+    let has_known_desktops = environments
+        .iter()
+        .all(|environment| KNOWN_DESKTOPS.contains(environment));
+    let is_gentoo = distro == DistroName::Gentoo;
     [
         (
-            distro != DistroName::Alpine
-                || environments.all(|environment| ALPINE_DESKTOPS.contains(environment)),
+            distro != DistroName::Alpine || has_known_desktops,
             "desktop.environments",
             "Only KDE, GNOME, Xfce, LXQt, MATE and Sway can be installed on Alpine so far.",
         ),
         (
+            !is_gentoo || has_known_desktops,
+            "desktop.environments",
+            "Only KDE, GNOME, Xfce, LXQt, MATE and Sway can be installed on Gentoo so far.",
+        ),
+        (
+            !is_gentoo
+                || environments.is_empty()
+                || !(resolved.target.is_musl || resolved.is_hardened()),
+            "desktop.environments",
+            "Gentoo has no desktop profile for musl or hardened systems.",
+        ),
+        (
             is_supported_init(distro, resolved.init),
             "init",
-            "Only systemd, OpenRC on Alpine and Debian, and runit on Debian can be installed so far.",
+            "Only systemd, OpenRC on Alpine, Debian and Gentoo, and runit on Debian can be installed so far.",
         ),
         (
             !(is_debian_without_systemd && has_zram),
@@ -564,6 +615,7 @@ fn distro_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3]
 fn is_supported_init(distro: DistroName, init: Init) -> bool {
     match distro {
         DistroName::Alpine => init == Init::Openrc,
+        DistroName::Gentoo => matches!(init, Init::Openrc | Init::Systemd),
         DistroName::Debian => matches!(init, Init::Systemd | Init::Openrc | Init::Runit),
         DistroName::Arch | DistroName::Ubuntu | DistroName::Fedora => init == Init::Systemd,
     }
@@ -712,10 +764,12 @@ fn is_supported(action: &Action, target: &Target) -> bool {
                     | "disk.swap"
                     | "dual_boot"
                     | "fonts"
+                    | "gentoo"
                     | "graphics"
                     | "hardware"
                     | "locale"
                     | "network"
+                    | "network.default"
                     | "package_management"
                     | "printing"
                     | "privacy"
@@ -962,7 +1016,11 @@ mod tests {
     #[test]
     fn every_preset_can_be_installed() {
         for name in preset_names() {
-            let preset: Value = serde_json::from_str(preset(name).unwrap()).unwrap();
+            let mut preset: Value = serde_json::from_str(preset(name).unwrap()).unwrap();
+            if preset.get("gentoo").is_some() {
+                // Only the user can accept them.
+                preset["gentoo"]["accept_licenses"] = json!(["@BINARY-REDISTRIBUTABLE"]);
+            }
             assert_eq!(paths(&preset), [""; 0], "{name}");
         }
     }
@@ -1439,6 +1497,108 @@ mod tests {
                 "apps": { "catalog": ["neovim", "docker"], "custom": { "apk": ["htop"] } },
             });
             assert_eq!(on_alpine(server), [""; 0], "{swap}");
+        }
+    }
+
+    /// Returns the refused fields of a Gentoo config with `changes`.
+    fn on_gentoo(changes: Value) -> Vec<String> {
+        let mut changes = changes;
+        changes["distro"] = json!({ "name": "gentoo" });
+        // What's refused for other reasons is tested where it's checked.
+        changes["gentoo"]["accept_licenses"] = json!(["@BINARY-REDISTRIBUTABLE", "NVIDIA-2025"]);
+        paths(&changes)
+    }
+
+    #[test]
+    fn a_gentoo_server_is_supported() {
+        for (init, loader) in [
+            ("openrc", "grub"),
+            ("systemd", "grub"),
+            ("systemd", "systemd-boot"),
+        ] {
+            for swap in ["file", "zram", "partition"] {
+                let server = json!({
+                    "init": init,
+                    "boot": { "loader": loader },
+                    "disk": { "filesystem": "btrfs", "swap": { "type": swap } },
+                    "encryption": { "luks": true, "passphrase": { "secret": "disk" } },
+                    "locale": { "language": "en_US", "timezone": "UTC", "console_keymap": "pt-latin1", "keyboard_layouts": ["pt"], "ntp": true },
+                    "network": { "hostname": "web-1", "manager": "networkmanager", "dns": ["9.9.9.9"] },
+                    "security": { "firewall": "nftables", "ssh": { "enable": true, "port": 2222 } },
+                    "users": { "privilege_tool": "doas" },
+                    "apps": { "catalog": ["neovim", "docker"], "custom": { "portage": ["sys-process/htop"] } },
+                    "gentoo": { "use": ["-X"], "jobs": 4 },
+                });
+                assert_eq!(on_gentoo(server), [""; 0], "{init} {loader} {swap}");
+            }
+        }
+    }
+
+    #[test]
+    fn gentoo_can_have_the_same_desktops_as_alpine() {
+        for init in ["openrc", "systemd"] {
+            for environment in ["kde", "gnome", "xfce", "lxqt", "mate", "sway"] {
+                let desktop = json!({
+                    "init": init,
+                    "network": { "manager": "networkmanager" },
+                    "audio": { "server": "pipewire" },
+                    "desktop": { "environments": [environment] },
+                    "themes": { "theme": "nord" },
+                    "apps": { "catalog": ["neovim"] },
+                });
+                assert_eq!(on_gentoo(desktop), [""; 0], "{init} {environment}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_gentoo_cannot_install_yet_is_refused() {
+        for (changes, path) in [
+            (
+                json!({ "desktop": { "environments": ["i3"] } }),
+                "desktop.environments",
+            ),
+            (
+                json!({ "gentoo": { "hardened": true }, "desktop": { "environments": ["sway"] } }),
+                "desktop.environments",
+            ),
+            (
+                json!({ "system_libs": { "libc": "musl" }, "desktop": { "environments": ["sway"] } }),
+                "desktop.environments",
+            ),
+            (
+                json!({
+                    "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] },
+                    "kernel": { "build": "source", "version": "7.3.11" },
+                }),
+                "kernel.build",
+            ),
+            (
+                json!({ "gentoo": { "testing": true }, "boot": { "loader": "limine" } }),
+                "boot.loader",
+            ),
+            (
+                json!({ "services": { "cloud_init": true } }),
+                "services.cloud_init",
+            ),
+            (
+                json!({ "privacy": { "randomize_hostname": true } }),
+                "privacy.randomize_hostname",
+            ),
+            (
+                json!({ "init": "systemd", "disk": { "filesystem": "btrfs" }, "snapshots": { "tool": "snapper" } }),
+                "snapshots.tool",
+            ),
+            (
+                json!({ "system_libs": { "libc": "musl" }, "users": { "accounts": [{ "name": "ana", "password_hash": "$y$abcdefgh$0123456789012345678901234567890" }] } }),
+                "users.accounts.password_hash",
+            ),
+        ] {
+            let found = on_gentoo(changes);
+            assert!(
+                found.iter().any(|found| found.starts_with(path)),
+                "{path}: {found:?}"
+            );
         }
     }
 

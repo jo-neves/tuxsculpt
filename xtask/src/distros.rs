@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::{
     dev_envs,
     e2e::{
-        AGREE, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted, new_disk,
-        prepare, secrets, share_login, step, write,
+        AGREE, INSTALL_LIMIT, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted,
+        new_disk, prepare, secrets, share_login, step, write,
     },
     vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
@@ -21,7 +21,7 @@ const LIVE: &str = "live-distros";
 const HOSTNAME: &str = "planted-host";
 const PASSPHRASE: &str = "planted-passphrase-2";
 const DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-const DEV_DISK_BYTES: u64 = 48 * 1024 * 1024 * 1024;
+const LARGE_DISK_BYTES: u64 = 48 * 1024 * 1024 * 1024;
 const MEMORY: &str = "4G";
 /// Shows the end of the log, and what still uses the new system's disk.
 pub(crate) const WHAT_WENT_WRONG: &str = "tail -c 6000 /run/tuxsculpt/tuxsculpt.log; dmsetup info; lsblk; \
@@ -29,6 +29,19 @@ pub(crate) const WHAT_WENT_WRONG: &str = "tail -c 6000 /run/tuxsculpt/tuxsculpt.
      echo \"$mounts $(tr '\\0' ' ' < ${mounts%mountinfo}cmdline)\"; done";
 /// The disk that images are built on.
 const IMAGES: &str = "distro-images";
+
+/// The system whose install is cancelled while Portage compiles. Gentoo has few ready-made packages
+/// for it.
+const CANCELLED: &str = "gentoo-hardened";
+/// The system that compiles every package. It takes hours, so it only runs when it's named.
+const COMPILED: &str = "gentoo-compiled";
+const COMPILED_LIMIT: Duration = Duration::from_hours(12);
+/// Fails if Portage installed a package that Gentoo compiled, or left one from the base system.
+const NOTHING_READY_MADE: &str = "sudo cat /var/log/emerge.log > log.txt; ! grep ') Merging Binary ' log.txt && \
+     test \"$(find /var/db/pkg -mindepth 2 -maxdepth 2 -type d | wc -l)\" -le \"$(grep -c ') Compiling/' log.txt)\"";
+/// Fails if Portage finished the same version of a package twice.
+const COMPILED_ONCE: &str = "test -z \"$(sudo sed -n 's/.*::: completed emerge ([^)]*) \\([^ ]*\\) .*/\\1/p' \
+     /var/log/emerge.log | sort | uniq -d | tee /dev/stderr)\"";
 
 /// A system to install and start.
 struct System {
@@ -58,7 +71,7 @@ struct System {
     dev_envs: Option<&'static str>,
 }
 
-const SYSTEMS: [System; 20] = [
+const SYSTEMS: [System; 25] = [
     System {
         name: "fedora-limine",
         distro: "fedora",
@@ -408,24 +421,118 @@ const SYSTEMS: [System; 20] = [
         preset: None,
         dev_envs: Some("none"),
     },
+    System {
+        name: "gentoo",
+        distro: "gentoo",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: Some("build-your-own"),
+        dev_envs: None,
+    },
+    System {
+        name: "gentoo-systemd",
+        distro: "gentoo",
+        init: Some("systemd"),
+        firmware: Firmware::Uefi,
+        encrypted: true,
+        filesystem: "btrfs",
+        swap: "zram",
+        network: Some("systemd-networkd"),
+        loader: "systemd-boot",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: None,
+        dev_envs: None,
+    },
+    System {
+        name: "gentoo-musl",
+        distro: "gentoo",
+        init: None,
+        firmware: Firmware::Bios,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "partition",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: None,
+        dev_envs: None,
+    },
+    System {
+        name: "gentoo-hardened",
+        distro: "gentoo",
+        init: None,
+        firmware: Firmware::Bios,
+        encrypted: true,
+        filesystem: "btrfs",
+        swap: "partition",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: None,
+        dev_envs: None,
+    },
+    System {
+        name: COMPILED,
+        distro: "gentoo",
+        init: None,
+        firmware: Firmware::Uefi,
+        encrypted: false,
+        filesystem: "ext4",
+        swap: "file",
+        network: None,
+        loader: "grub",
+        apps: &[],
+        kernel: None,
+        kernel_mark: "",
+        is_image: false,
+        preset: None,
+        dev_envs: None,
+    },
 ];
 
 impl System {
     /// Returns whether it starts from a preset for servers.
     fn is_server(&self) -> bool {
-        self.preset.is_some() && self.dev_envs.is_none()
+        self.preset.is_some() && self.dev_envs.is_none() && !self.is_gentoo()
     }
 
-    /// Programming environments need more room.
+    /// Programming environments need more room, and so does compiling a compiler.
     fn disk_bytes(&self) -> u64 {
-        if self.dev_envs.is_some() {
-            return DEV_DISK_BYTES;
+        if self.dev_envs.is_some() || self.name == COMPILED {
+            return LARGE_DISK_BYTES;
         }
         DISK_BYTES
     }
 
     fn is_alpine(&self) -> bool {
         self.distro == "alpine"
+    }
+
+    fn is_gentoo(&self) -> bool {
+        self.distro == "gentoo"
+    }
+
+    /// Returns whether `OpenRC` starts it.
+    fn has_openrc(&self) -> bool {
+        self.is_alpine() || (self.is_gentoo() && self.init.is_none())
     }
 }
 
@@ -454,8 +561,9 @@ fn config(system: &System) -> Value {
     let image = system
         .is_image
         .then(|| json!({ "path": image(system), "format": "raw", "size": "14G" }));
-    // The virtual card gets Mesa. Alpine's is checked with its desktops.
-    let graphics = (!system.is_alpine()).then(|| json!({ "video_acceleration": true }));
+    // The virtual card gets Mesa. Alpine's and Gentoo's are checked with their desktops.
+    let graphics =
+        (!system.is_alpine() && !system.is_gentoo()).then(|| json!({ "video_acceleration": true }));
     // Alpine's own shell doesn't tell the console when it's ready. Its keymaps have other names.
     let shell = system.is_alpine().then_some("bash");
     let keymap = system.is_alpine().then_some("pt");
@@ -471,7 +579,7 @@ fn config(system: &System) -> Value {
     json!({
         "extends": system.preset,
         "distro": { "name": system.distro },
-        "init": system.init.or(system.is_alpine().then_some("openrc")),
+        "init": system.init.or(system.has_openrc().then_some("openrc")),
         "kernel": kernel,
         "package_management": repos,
         "disk": {
@@ -500,6 +608,12 @@ fn config(system: &System) -> Value {
         "dev_envs": system.dev_envs.map(|manager| dev_envs::config(system.distro, manager)),
         "security": security,
         "config_management": tools,
+        "system_libs": (system.name == "gentoo-musl").then(|| json!({ "libc": "musl" })),
+        "gentoo": system.is_gentoo().then(|| json!({
+            "hardened": system.name == "gentoo-hardened",
+            "packages": (system.name == COMPILED).then_some("compile"),
+            "accept_licenses": ["@BINARY-REDISTRIBUTABLE"],
+        })),
     })
 }
 
@@ -511,7 +625,10 @@ fn chosen(names: &[&str]) -> Result<Vec<&'static System>, String> {
     }
     Ok(SYSTEMS
         .iter()
-        .filter(|system| names.is_empty() || names.contains(&system.name))
+        .filter(|system| match names {
+            [] => system.name != COMPILED,
+            names => names.contains(&system.name),
+        })
         .collect())
 }
 
@@ -576,10 +693,20 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         let name = system.name;
         step(&format!("Installing: {name}"));
         // A BIOS system is installed from this UEFI one too. Its disk has its own bootloader.
-        let result = live.run(&format!(
+        let command = format!(
             "{} tuxsculpt apply -c {name}.json {AGREE} --auto-install-tools",
             secrets()
-        ));
+        );
+        let result = if system.name == CANCELLED {
+            cancels_and_continues(&mut live, &command)
+        } else {
+            let limit = if name == COMPILED {
+                COMPILED_LIMIT
+            } else {
+                INSTALL_LIMIT
+            };
+            live.run_within(&command, limit).map(|_| ())
+        };
         // The folder is a read-only copy, so this goes to the console's log instead.
         if result.is_err() {
             // Keeps the install's own error if the log can't be read either.
@@ -602,6 +729,28 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
     }
     live.power_off()?;
     check(names)
+}
+
+/// Cancels an install while Portage compiles a package, and continues it.
+fn cancels_and_continues(live: &mut Vm, install: &str) -> Result<(), String> {
+    live.run(&format!(
+        "{{ {install} > /tmp/cancelled.txt 2>&1 & }} 2> /dev/null"
+    ))?;
+    let compiles = "until pgrep -x 'cc1|cc1plus' > /dev/null; do kill -0 %1 || break; sleep 1; done; pgrep -x 'cc1|cc1plus' > /dev/null";
+    let started = live.run_within(compiles, INSTALL_LIMIT);
+    if started.is_err() {
+        return started.map(|_| ());
+    }
+    step("Cancelling while a package is compiled");
+    // The second signal also stops the step.
+    live.run_with_code(
+        "kill -TERM %1; sleep 1; kill -TERM %1; wait %1 2> /dev/null",
+        8,
+    )?;
+    live.run("! pgrep -x 'emerge|cc1|cc1plus'")?;
+    is_unmounted(live)?;
+    live.run_within(&format!("{install} --resume"), INSTALL_LIMIT)
+        .map(|_| ())
 }
 
 /// Starts the systems that the last run installed, and checks them.
@@ -650,9 +799,7 @@ fn signs_in(
     };
     let mut vm = Vm::start(root, &setup)?;
     if system.encrypted {
-        // Debian's and Ubuntu's words, then the ones of systemd, which Fedora uses.
-        vm.expect(&["unlock disk", "nter passphrase"], Duration::from_mins(3))?;
-        vm.send(&format!("{PASSPHRASE}\n"))?;
+        vm.unlock(PASSPHRASE, Duration::from_mins(3))?;
     }
     vm.log_in(USER, Some(PASSWORD))?;
     // Turning the machine off needs it too.
@@ -667,6 +814,10 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
     // An image is for other computers, so their firmware doesn't know it.
     let computer = (system.firmware == Firmware::Uefi && !system.is_image).then_some(LIVE);
     let mut vm = signs_in(root, system, "start", computer)?;
+    if system.is_gentoo() {
+        gentoo_works(&mut vm, system)?;
+        return vm.power_off();
+    }
     if system.is_alpine() {
         alpine_works(&mut vm, system)?;
         return vm.power_off();
@@ -793,6 +944,86 @@ fn alpine_works(vm: &mut Vm, system: &System) -> Result<(), String> {
     }
     for check in app_checks(system).into_iter().chain(preset_checks(system)) {
         vm.run(&check)?;
+    }
+    Ok(())
+}
+
+/// Checks an installed Gentoo, with `OpenRC` or systemd.
+fn gentoo_works(vm: &mut Vm, system: &System) -> Result<(), String> {
+    let has_openrc = system.has_openrc();
+    let is_musl = system.name == "gentoo-musl";
+    let running = if has_openrc {
+        // Signing in is only possible once every service was started.
+        "for level in sysinit boot default; do rc-status $level; done > services.txt; cat services.txt; ! grep -E 'stopped|crashed|inactive' services.txt"
+    } else {
+        "sudo systemctl is-system-running --wait || { systemctl --failed; false; }"
+    };
+    let is_active = |openrc: &str, systemd: &str| {
+        if has_openrc {
+            format!("rc-service {openrc} status")
+        } else {
+            format!("systemctl is-active {systemd}")
+        }
+    };
+    let swap = match system.swap {
+        "zram" => "zram0",
+        "partition" if system.encrypted => "dm-",
+        "partition" => "vda",
+        _ => "/swapfile",
+    };
+    for check in [
+        running,
+        ". /etc/os-release && test \"$ID\" = gentoo",
+        &format!("test \"$(uname -n)\" = {HOSTNAME} && getent hosts {HOSTNAME}"),
+        "test \"$(readlink -f /etc/localtime)\" = /usr/share/zoneinfo/Europe/Lisbon",
+        "test \"$LANG\" = en_US.UTF-8",
+        "nvim --version",
+        &is_active("sshd", "sshd"),
+        &is_active(
+            if system.network.is_none() {
+                "dhcpcd"
+            } else {
+                "NetworkManager"
+            },
+            "systemd-networkd",
+        ),
+        &format!("grep {swap} /proc/swaps"),
+        "sudo nft list ruleset | grep 'tcp dport 22'",
+        LOOKS_UP_NAMES,
+        "sudo sshd -T | grep -i 'permitrootlogin no'",
+        "test \"$(sudo stat -c %a /var/lib/tuxsculpt/state.json)\" = 600",
+        "test -s /etc/machine-id",
+        // Nobody can sign in as root.
+        "sudo grep '^root:!' /etc/shadow",
+        // Every package that something needs is there, and nothing waits for an update. gettext may be
+        // installed again: Portage leaves the base system's alone until GRUB needs it to run.
+        "emerge --pretend --quiet --update --deep --changed-use @world > left.txt 2>&1; cat left.txt; ! grep -E '^\\[(ebuild|binary|blocks)' left.txt | grep -vE '^\\[binary +Rg +\\] sys-devel/gettext-'",
+    ] {
+        vm.run(check)?;
+    }
+    if system.name == CANCELLED {
+        vm.run(COMPILED_ONCE)?;
+    }
+    if system.name == COMPILED {
+        vm.run(NOTHING_READY_MADE)?;
+    }
+    if !is_musl {
+        vm.run("locale -a | grep -qix en_US.utf8")?;
+    }
+    let profile = match system.name {
+        "gentoo-musl" => "/musl",
+        "gentoo-hardened" => "/hardened",
+        "gentoo-systemd" => "/systemd",
+        _ => "/23.0",
+    };
+    vm.run(&format!(
+        "readlink /etc/portage/make.profile | grep '{profile}$'"
+    ))?;
+    if system.encrypted {
+        vm.run("lsblk --noheadings --output TYPE | grep crypt")?;
+    }
+    if system.loader == "systemd-boot" {
+        vm.run("sudo bootctl status | grep -i 'product: systemd-boot'")?;
     }
     Ok(())
 }
@@ -936,7 +1167,8 @@ mod tests {
     #[test]
     fn a_misspelled_name_is_refused() {
         assert_eq!(chosen(&["debian"]).unwrap().len(), 1);
-        assert_eq!(chosen(&[]).unwrap().len(), SYSTEMS.len());
+        assert_eq!(chosen(&[]).unwrap().len(), SYSTEMS.len() - 1);
+        assert_eq!(chosen(&[COMPILED]).unwrap().len(), 1);
         assert!(chosen(&["debain"]).is_err());
     }
 

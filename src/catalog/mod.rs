@@ -136,7 +136,7 @@ impl Catalog {
         self.repos.iter().map(|(id, repo)| (id.as_str(), repo))
     }
 
-    /// Returns a distro's releases. Arch has none.
+    /// Returns a distro's releases. Arch and Gentoo have none.
     #[must_use]
     pub fn releases(&self, distro: DistroName) -> Option<&Releases> {
         self.releases.get(&distro.to_string().to_lowercase())
@@ -146,6 +146,10 @@ impl Catalog {
 /// One option: how to install it and how to explain it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a line of the catalog that is either there or not"
+)]
 pub struct Entry {
     /// Group shown in lists.
     pub category: Option<String>,
@@ -178,21 +182,33 @@ pub struct Entry {
     pinned: Option<PinnedRelease>,
     #[serde(default)]
     unsupported: PerDistro<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     install: PerDistro<Vec<String>>,
     /// For programming environments: what to install when mise manages the language. An empty list
     /// says that mise doesn't work well there, so the next way is used.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     mise: PerDistro<Vec<String>>,
     /// For programming environments: what to install when the language's own tool manages it. An
     /// empty list says that the distro's packages are better there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     native: PerDistro<Vec<String>>,
     /// Whether it gives editors code completion, so `dev_envs.language_servers` adds it.
     #[serde(default)]
     pub language_server: bool,
-    /// What to install instead on BIOS computers.
+    /// What to install instead without systemd.
+    #[serde(default, deserialize_with = "package_lists")]
+    without_systemd: PerDistro<Vec<String>>,
+    /// Its programs only exist for glibc.
     #[serde(default)]
+    pub needs_glibc: bool,
+    /// For Gentoo: the packages that only have versions it's still testing.
+    #[serde(default)]
+    pub testing: Vec<String>,
+    /// For Gentoo: the licenses of its packages that aren't for free software.
+    #[serde(default)]
+    pub licenses: Vec<String>,
+    /// What to install instead on BIOS computers.
+    #[serde(default, deserialize_with = "package_lists")]
     install_bios: PerDistro<Vec<String>>,
     /// For drivers: what to install instead on kernels that the distro has a compiled module for,
     /// by the kernel's path.
@@ -203,19 +219,19 @@ pub struct Entry {
     /// The services without systemd, on distros that also have it, when they have other names.
     #[serde(default)]
     init_scripts: PerDistro<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     headers: PerDistro<Vec<String>>,
     /// For graphics drivers: what `graphics.video_acceleration` adds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     video_acceleration: PerDistro<Vec<String>>,
     /// For graphics drivers: what `graphics.lib32` adds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     lib32: PerDistro<Vec<String>>,
     /// For graphics drivers: what setting `graphics.hybrid` to `offload` adds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     offload: PerDistro<Vec<String>>,
     /// For graphics drivers: what CUDA needs from this driver's series.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_lists")]
     cuda: PerDistro<Vec<String>>,
 }
 
@@ -302,7 +318,14 @@ impl Entry {
             .install_bios
             .for_target(target)
             .filter(|_| target.firmware == Firmware::Bios);
-        let Some(sources) = for_bios.or_else(|| self.install.for_target(target)) else {
+        let without_systemd = self
+            .without_systemd
+            .for_target(target)
+            .filter(|_| target.init != Init::Systemd);
+        let sources = for_bios
+            .or(without_systemd)
+            .or_else(|| self.install.for_target(target));
+        let Some(sources) = sources else {
             return Availability::Unavailable(None);
         };
         Availability::Available(
@@ -322,7 +345,15 @@ impl Entry {
             Route::Native => &[&self.native],
             Route::Distro => &[],
         };
-        let mut lists = routes.iter().filter_map(|route| route.for_target(target));
+        // An empty list for Alpine says that there's no version for musl.
+        let is_for_glibc = |route: &PerDistro<Vec<String>>| {
+            let alpine = route.for_distro(DistroName::Alpine);
+            alpine.is_some_and(Vec::is_empty)
+        };
+        let mut lists = routes
+            .iter()
+            .filter(|route| !(target.is_musl && is_for_glibc(route)))
+            .filter_map(|route| route.for_target(target));
         let Some(sources) = lists.find(|sources| !sources.is_empty()) else {
             return self.availability(target);
         };
@@ -457,7 +488,7 @@ pub enum Route {
 pub struct Target {
     /// The distro.
     pub distro: DistroName,
-    /// Its release. Empty on Arch.
+    /// Its release. Empty on Arch and Gentoo.
     pub release: String,
     /// NVIDIA driver series, for distros that package several.
     pub nvidia_branch: String,
@@ -467,6 +498,10 @@ pub struct Target {
     pub x86_level: Option<u8>,
     /// Whether it's a Mac with Apple's own processor, which runs other packages.
     pub is_apple_silicon: bool,
+    /// The init system.
+    pub init: Init,
+    /// Whether its C library is musl instead of glibc.
+    pub is_musl: bool,
 }
 
 impl Target {
@@ -680,6 +715,7 @@ struct PerDistro<T> {
     ubuntu: Option<T>,
     fedora: Option<T>,
     alpine: Option<T>,
+    gentoo: Option<T>,
     releases: Vec<ForRelease<T>>,
 }
 
@@ -701,6 +737,7 @@ impl<T> Default for PerDistro<T> {
             ubuntu: None,
             fedora: None,
             alpine: None,
+            gentoo: None,
             releases: Vec::new(),
         }
     }
@@ -740,6 +777,33 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PerDistro<T> {
     }
 }
 
+/// Reads lists of packages. A list for `any` distro only counts for Gentoo when nothing in it comes
+/// from the distro, because Gentoo's packages have other names.
+fn package_lists<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PerDistro<Vec<String>>, D::Error> {
+    const FOR_EVERY_DISTRO: [&str; 7] = [
+        "flatpak:", "git:", "mise:", "npm:", "recipe:", "release:", "script:",
+    ];
+    let mut lists = PerDistro::<Vec<String>>::deserialize(deserializer)?;
+    let is_shared = |source: &String| FOR_EVERY_DISTRO.iter().any(|kind| source.starts_with(kind));
+    if lists
+        .any
+        .as_ref()
+        .is_none_or(|sources| sources.iter().all(is_shared))
+    {
+        return Ok(lists);
+    }
+    let any = lists.any.take();
+    for distro in DistroName::ALL {
+        let own = lists.own_mut(distro);
+        if distro != DistroName::Gentoo && own.is_none() {
+            own.clone_from(&any);
+        }
+    }
+    Ok(lists)
+}
+
 impl<T> PerDistro<T> {
     fn own(&self, distro: DistroName) -> Option<&T> {
         match distro {
@@ -748,6 +812,7 @@ impl<T> PerDistro<T> {
             DistroName::Ubuntu => self.ubuntu.as_ref(),
             DistroName::Fedora => self.fedora.as_ref(),
             DistroName::Alpine => self.alpine.as_ref(),
+            DistroName::Gentoo => self.gentoo.as_ref(),
         }
     }
 
@@ -758,6 +823,7 @@ impl<T> PerDistro<T> {
             DistroName::Ubuntu => &mut self.ubuntu,
             DistroName::Fedora => &mut self.fedora,
             DistroName::Alpine => &mut self.alpine,
+            DistroName::Gentoo => &mut self.gentoo,
         }
     }
 

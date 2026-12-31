@@ -14,10 +14,14 @@ use sha2::{Digest, Sha256};
 use super::{Config, Extends, text::CatalogId};
 use crate::diagnostic::Diagnostic;
 
-const PRESETS: [(&str, &str); 17] = [
+const PRESETS: [(&str, &str); 18] = [
     (
         "alpine-server",
         include_str!("../../presets/alpine-server.json"),
+    ),
+    (
+        "build-your-own",
+        include_str!("../../presets/build-your-own.json"),
     ),
     (
         "cachyos-like",

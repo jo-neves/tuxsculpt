@@ -5,6 +5,7 @@ mod apple;
 pub(crate) use apple::is_set_by_asahi;
 mod base;
 mod dev_envs;
+mod gentoo;
 mod graphics;
 mod partitions;
 mod privacy;
@@ -40,6 +41,7 @@ pub fn validate(config: &Config, hardware: Option<&Hardware>, today: Date) -> Ve
     };
     checker.distro();
     checker.init();
+    checker.gentoo();
     checker.kernel();
     checker.storage(hardware);
     checker.encryption();
@@ -62,7 +64,7 @@ fn required_fields(config: &Config) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let distro = config.distro.as_ref();
     if distro.and_then(|distro| distro.name).is_none() {
-        let names = DistroName::ALL.map(|name| format!("\"{}\"", name.to_string().to_lowercase()));
+        let names = DistroName::ALL.map(|name| name.to_string().to_lowercase());
         found.push(
             missing(
                 "distro.name",

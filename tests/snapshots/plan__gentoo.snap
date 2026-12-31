@@ -1,0 +1,19 @@
+---
+source: tests/plan.rs
+expression: "steps(&plan_for(distro, &changes))"
+---
+  preflight.check: Check the computer, the tools, and the network
+  disk.partition: Create 2 partitions on /dev/disk/by-id/nvme-Example
+  disk.format: Format 2 partitions
+  disk.mount: Mount the new system
+  system.bootstrap: Install the Gentoo base system
+  configure.gentoo: Set up Portage and update the base system
+  system.packages: Install 6 packages [sys-kernel/gentoo-kernel-bin sys-kernel/linux-firmware sys-fs/e2fsprogs sys-apps/openrc app-admin/sudo net-misc/dhcpcd]
+  boot.packages: Install 2 packages [sys-boot/grub sys-boot/efibootmgr]
+  boot.install: Install the bootloader
+  users.me: Create the user me
+  packages.native: Install 2 packages [net-firewall/nftables net-misc/openssh]
+  configure.security: Set up security
+  services.enable: Turn on 3 services: nftables, sshd, dhcpcd
+  state.write: Record what was installed
+  disk.unmount: Unmount the new system

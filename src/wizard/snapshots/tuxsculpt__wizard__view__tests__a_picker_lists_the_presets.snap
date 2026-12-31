@@ -5,15 +5,15 @@ expression: "screen(&mut app, 80, 24)"
 ╭tuxsculpt─────────────╮╭╭Start from──────────────────────────────────────────╮╮
 │● Preset              │││Start from scratch                                  ││
 │○ Distro              │││alpine-server  Alpine server with SSH and a firewall││
-│○ Disk                │││cachyos-like  Arch with KDE Plasma and games, tuned ││
-│○ Encryption          │││debian-server  Debian server with SSH, a firewall an││
-│○ Dual-boot           │││debian-xfce  Debian with Xfce, and little else      ││
-│○ Kernel and init     │││dev-workstation  Neovim, VS Code, Docker and languag││
-│○ Boot                │││endeavouros-like  Arch with KDE Plasma and a few ext││
-│○ Language            │││fedora-kde  Fedora with KDE Plasma                  ││
-│○ Graphics            │││fedora-workstation  Fedora with GNOME               ││
-│○ Hardware            │││gaming  Steam and tools for games, to add to another││
-│○ Network and sound   │││kubuntu-like  Ubuntu with KDE Plasma                ││
+│○ Disk                │││build-your-own  Gentoo that starts small, to build y││
+│○ Encryption          │││cachyos-like  Arch with KDE Plasma and games, tuned ││
+│○ Dual-boot           │││debian-server  Debian server with SSH, a firewall an││
+│○ Kernel and init     │││debian-xfce  Debian with Xfce, and little else      ││
+│○ Boot                │││dev-workstation  Neovim, VS Code, Docker and languag││
+│○ Language            │││endeavouros-like  Arch with KDE Plasma and a few ext││
+│○ Graphics            │││fedora-kde  Fedora with KDE Plasma                  ││
+│○ Hardware            │││fedora-workstation  Fedora with GNOME               ││
+│○ Network and sound   │││gaming  Steam and tools for games, to add to another││
 │○ Desktop             │╰╰────────────────────────────────────────────────────╯╯
 │○ Shell               │╭Help──────────────────────────────────────────────────╮
 │○ Fonts and themes    ││A preset, file or web address to start from. This     │
@@ -24,5 +24,5 @@ expression: "screen(&mut app, 80, 24)"
 │○ Gaming              ││                                                      │
 ╰──────────────────────╯╰──────────────────────────────────────────────────────╯
 ! 2 to fix: distro.name: The config doesn't say which distro to install. Set it 
-to "arch", "debian", "ubuntu", "fedora", or "alpine", or start from a preset.   
+to arch, debian, ubuntu, fedora, alpine, or gentoo, or start from a preset.     
 Type to search  ↑↓ move  Enter choose  Esc cancel

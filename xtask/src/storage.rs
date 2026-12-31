@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::{
     e2e::{
-        AGREE, LABEL, PASSPHRASE, PASSWORD, USER, build, folder, is_unmounted, new_disk, prepare,
-        secrets, share_login, step, write,
+        AGREE, INSTALL_LIMIT, LABEL, PASSPHRASE, PASSWORD, USER, build, folder, is_unmounted,
+        new_disk, prepare, secrets, share_login, step, write,
     },
     kernels::unlock_sudo,
     vm::{CONSOLE_PARAMETERS, Firmware, Setup, Vm},
@@ -20,6 +20,8 @@ use crate::{
 
 const DISK_BYTES: u64 = 16 << 30;
 const MEMORY: &str = "2G";
+/// Compiling a large Rust program, such as Starship, takes more than others need to install.
+const GENTOO_MEMORY: &str = "4G";
 /// Someone who had an account before, and whose ID comes before that of [`USER`].
 const FIRST: &str = "plantedfirst";
 /// Someone who's new on the reinstalled system.
@@ -81,19 +83,33 @@ const fn mirror(
     }
 }
 
-const SYSTEMS: [System; 9] = [
+const SYSTEMS: [System; 11] = [
     keep("keep-subvolume", ["arch", "arch"], false, false),
     keep("keep-subvolume-luks", ["fedora", "debian"], false, true),
     keep("keep-partition", ["debian", "arch"], true, true),
     keep("keep-home-alpine", ["arch", "alpine"], true, true),
+    keep("keep-home-gentoo", ["arch", "gentoo"], true, true),
     mirror("mirror-arch", "arch", Firmware::Uefi, true),
     mirror("mirror-arch-bios", "arch", Firmware::Bios, false),
     mirror("mirror-debian", "debian", Firmware::Uefi, false),
     mirror("mirror-fedora", "fedora", Firmware::Uefi, false),
     mirror("mirror-alpine", "alpine", Firmware::Uefi, false),
+    mirror("mirror-gentoo", "gentoo", Firmware::Uefi, true),
 ];
 
 impl System {
+    fn memory(&self) -> &'static str {
+        let distro = match self.test {
+            Test::Keep { then, .. } => then,
+            Test::Mirror { .. } => self.distro,
+        };
+        if distro == "gentoo" {
+            GENTOO_MEMORY
+        } else {
+            MEMORY
+        }
+    }
+
     fn is_encrypted(&self) -> bool {
         match self.test {
             Test::Keep { encrypted, .. } | Test::Mirror { encrypted } => encrypted,
@@ -161,7 +177,8 @@ impl System {
                     "keep": ["/home"],
                     "filesystem": filesystem,
                 },
-                "shell": { "profile": "modern-zsh" },
+                // Gentoo doesn't package every part of the one for zsh.
+                "shell": { "profile": if then == "gentoo" { "fish-friendly" } else { "modern-zsh" } },
             }),
         );
         Some(config)
@@ -190,6 +207,9 @@ impl System {
         };
         json!({
             "distro": { "name": distro },
+            "gentoo": (distro == "gentoo").then(|| json!({
+                "accept_licenses": ["@BINARY-REDISTRIBUTABLE"],
+            })),
             "disk": { "swap": { "type": "zram" } },
             "encryption": encryption,
             "boot": {
@@ -323,7 +343,7 @@ fn machine(
             disks,
             has_graphics: false,
             saves_traffic: false,
-            memory: MEMORY,
+            memory: system.memory(),
         },
     )
 }
@@ -348,9 +368,8 @@ fn install(
     live.run(&format!(
         "{secrets} tuxsculpt plan -c {config} | tee plan.txt; grep -F '{expected}' plan.txt"
     ))?;
-    let result = live.run(&format!(
-        "{secrets} tuxsculpt apply -c {config} {AGREE} --auto-install-tools"
-    ));
+    let command = format!("{secrets} tuxsculpt apply -c {config} {AGREE} --auto-install-tools");
+    let result = live.run_within(&command, INSTALL_LIMIT);
     if result.is_err()
         && let Ok(log) = live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log")
     {
@@ -369,8 +388,7 @@ fn install(
 fn signs_in(root: &Path, shared: &Path, system: &System, disks: &[PathBuf]) -> Result<Vm, String> {
     let mut vm = machine(root, shared, system, None, disks)?;
     if system.is_encrypted() {
-        vm.expect(&["nter passphrase", "unlock disk"], Duration::from_mins(5))?;
-        vm.send(&format!("{PASSPHRASE}\n"))?;
+        vm.unlock(PASSPHRASE, Duration::from_mins(5))?;
     }
     vm.log_in(USER, Some(PASSWORD))?;
     unlock_sudo(&mut vm)?;
@@ -457,6 +475,8 @@ fn starts_with_either_disk(
         ));
         let mut vm = signs_in(root, shared, system, std::slice::from_ref(disk))?;
         vm.run("grep -E '\\[(U_|_U)\\]' /proc/mdstat")?;
+        // Without its own array, updates of the kernel would end up in the root filesystem.
+        vm.run("! grep -q ' /boot ' /etc/fstab || mountpoint /boot")?;
         vm.run("sudo touch /planted /boot/planted")?;
         vm.power_off()?;
     }
@@ -477,7 +497,7 @@ mod tests {
     #[test]
     fn the_disks_are_deleted_after_use() {
         let folder = tempfile::tempdir().unwrap();
-        let mut files = Files::new(folder.path(), &SYSTEMS[4]).unwrap();
+        let mut files = Files::new(folder.path(), &SYSTEMS[5]).unwrap();
         let shared = folder.path().join("shared");
         fs::create_dir(&shared).unwrap();
         fs::write(shared.join("tuxsculpt"), "").unwrap();

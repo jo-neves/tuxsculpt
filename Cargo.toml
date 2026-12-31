@@ -1,6 +1,6 @@
 [package]
 name = "tuxsculpt"
-description = "Installs the Linux system you describe on Arch, Debian, Ubuntu, Fedora or Alpine"
+description = "Installs the Linux system you describe on Arch, Debian, Ubuntu, Fedora, Alpine or Gentoo"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

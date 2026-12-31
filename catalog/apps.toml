@@ -9,6 +9,7 @@ install.any = ["firefox"]
 install.debian = ["firefox-esr"]
 # Ubuntu's own package only installs the Snap.
 install.ubuntu = ["flatpak:org.mozilla.firefox"]
+install.gentoo = ["www-client/firefox"]
 
 ["apps.catalog.chrome"]
 category = "Browsers"
@@ -18,12 +19,16 @@ install.debian = ["repo:google-chrome/google-chrome-stable"]
 install.ubuntu = ["repo:google-chrome/google-chrome-stable"]
 install.fedora = ["repo:google-chrome/google-chrome-stable"]
 install.alpine = ["flatpak:com.google.Chrome"]
+install.gentoo = ["www-client/google-chrome"]
+licenses = ["google-chrome"]
+needs_glibc = true
 
 ["apps.catalog.chromium"]
 category = "Browsers"
 summary = "The open-source browser Chrome is built from."
 install.any = ["chromium"]
 install.ubuntu = ["snap:chromium"]
+install.gentoo = ["flatpak:org.chromium.Chromium"]
 
 ["apps.catalog.brave"]
 category = "Browsers"
@@ -33,6 +38,7 @@ install.debian = ["repo:brave/brave-browser"]
 install.ubuntu = ["repo:brave/brave-browser"]
 install.fedora = ["repo:brave/brave-browser"]
 install.alpine = ["flatpak:com.brave.Browser"]
+install.gentoo = ["flatpak:com.brave.Browser"]
 
 ["apps.catalog.torbrowser"]
 not_on_apple_silicon = true
@@ -42,6 +48,7 @@ pick_if = "You want to hide which sites you visit."
 install.any = ["torbrowser-launcher"]
 install.debian = ["repo:debian-contrib/torbrowser-launcher"]
 install.alpine = ["flatpak:org.torproject.torbrowser-launcher"]
+install.gentoo = ["flatpak:org.torproject.torbrowser-launcher"]
 
 # --- Office and notes ---
 ["apps.catalog.libreoffice"]
@@ -49,6 +56,7 @@ category = "Office and notes"
 summary = "Documents, spreadsheets and presentations."
 install.any = ["libreoffice"]
 install.arch = ["libreoffice-fresh"]
+install.gentoo = ["app-office/libreoffice"]
 
 ["apps.catalog.onlyoffice"]
 category = "Office and notes"
@@ -65,32 +73,38 @@ install.arch = ["obsidian"]
 category = "Documents and PDF"
 summary = "Reads and annotates PDFs and e-books."
 install.any = ["okular"]
+install.gentoo = ["kde-apps/okular"]
 
 # --- Graphics and media ---
 ["apps.catalog.gimp"]
 category = "Graphics"
 summary = "Edits photos and images."
 install.any = ["gimp"]
+install.gentoo = ["media-gfx/gimp"]
 
 ["apps.catalog.inkscape"]
 category = "Graphics"
 summary = "Draws vector graphics, such as logos and icons."
 install.any = ["inkscape"]
+install.gentoo = ["media-gfx/inkscape"]
 
 ["apps.catalog.vlc"]
 category = "Media"
 summary = "Plays almost any video or audio file."
 install.any = ["vlc"]
+install.gentoo = ["media-video/vlc"]
 
 ["apps.catalog.mpv"]
 category = "Media"
 summary = "A minimal video player you control from the keyboard."
 install.any = ["mpv"]
+install.gentoo = ["media-video/mpv"]
 
 ["apps.catalog.obs-studio"]
 category = "Media"
 summary = "Records and streams your screen."
 install.any = ["obs-studio"]
+install.gentoo = ["media-video/obs-studio"]
 
 # --- Communication and security ---
 ["apps.catalog.signal"]
@@ -101,6 +115,8 @@ install.debian = ["repo:signal/signal-desktop"]
 install.ubuntu = ["repo:signal/signal-desktop"]
 install.fedora = ["flatpak:org.signal.Signal"]
 install.alpine = ["flatpak:org.signal.Signal"]
+install.gentoo = ["net-im/signal-desktop-bin"]
+needs_glibc = true
 
 ["apps.catalog.bitwarden"]
 category = "Communication and security"
@@ -117,6 +133,7 @@ install.debian = ["repo:1password/1password"]
 install.ubuntu = ["repo:1password/1password"]
 install.fedora = ["repo:1password/1password"]
 install.alpine = ["flatpak:com.onepassword.OnePassword"]
+install.gentoo = ["flatpak:com.onepassword.OnePassword"]
 
 # --- Editors ---
 ["apps.catalog.vscode"]
@@ -128,17 +145,23 @@ install.debian = ["repo:vscode/code"]
 install.ubuntu = ["repo:vscode/code"]
 install.fedora = ["repo:vscode/code"]
 install.alpine = ["flatpak:com.visualstudio.code"]
+install.gentoo = ["app-editors/vscode"]
+licenses = ["Microsoft-vscode"]
+needs_glibc = true
 
 ["apps.catalog.zed"]
 category = "Editors and IDEs"
 summary = "A fast code editor with built-in collaboration."
 install.arch = ["zed"]
 install.any = ["flatpak:dev.zed.Zed"]
+install.gentoo = ["app-editors/zed"]
+needs_glibc = true
 
 ["apps.catalog.neovim"]
 category = "Editors and IDEs"
 summary = "A terminal text editor based on Vim."
 install.any = ["neovim"]
+install.gentoo = ["app-editors/neovim"]
 
 ["apps.catalog.neovide"]
 category = "Editors and IDEs"
@@ -159,6 +182,7 @@ install.any = ["ripgrep", "gcc", "git:https://github.com/LazyVim/starter"]
 install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LazyVim/starter"]
 install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LazyVim/starter"]
 install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/LazyVim/starter"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/LazyVim/starter"]
 
 ["apps.catalog.nvchad"]
 category = "Neovim distributions"
@@ -168,6 +192,7 @@ install.any = ["ripgrep", "gcc", "git:https://github.com/NvChad/starter"]
 install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/NvChad/starter"]
 install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/NvChad/starter"]
 install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/NvChad/starter"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/NvChad/starter"]
 
 ["apps.catalog.astronvim"]
 category = "Neovim distributions"
@@ -177,6 +202,7 @@ install.any = ["ripgrep", "gcc", "git:https://github.com/AstroNvim/template"]
 install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/AstroNvim/template"]
 install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/AstroNvim/template"]
 install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/AstroNvim/template"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/AstroNvim/template"]
 
 ["apps.catalog.lunarvim"]
 category = "Neovim distributions"
@@ -187,6 +213,7 @@ install.any = ["ripgrep", "gcc", "git:https://github.com/LunarVim/LunarVim"]
 install.debian = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LunarVim/LunarVim"]
 install.ubuntu = ["ripgrep", "gcc", "libc6-dev", "git:https://github.com/LunarVim/LunarVim"]
 install.alpine = ["ripgrep", "gcc", "musl-dev", "git:https://github.com/LunarVim/LunarVim"]
+install.gentoo = ["sys-apps/ripgrep", "sys-devel/gcc", "git:https://github.com/LunarVim/LunarVim"]
 
 # --- Terminals ---
 ["apps.catalog.wezterm"]
@@ -200,6 +227,7 @@ install.any = ["flatpak:org.wezfurlong.wezterm"]
 category = "Terminals"
 summary = "A fast, minimal terminal. It has no tabs."
 install.any = ["alacritty"]
+install.gentoo = ["gui-terms/alacritty"]
 
 ["apps.catalog.ghostty"]
 category = "Terminals"
@@ -207,12 +235,14 @@ summary = "A fast terminal with tabs, split panes and good defaults."
 pick_if = "You want a modern terminal that needs little setup."
 install.arch = ["ghostty"]
 install.ubuntu = ["ghostty"]
+install.gentoo = ["gui-terms/ghostty"]
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Ghostty."
 
 ["apps.catalog.kitty"]
 category = "Terminals"
 summary = "A fast terminal that can show images."
 install.any = ["kitty"]
+install.gentoo = ["x11-terms/kitty"]
 
 ["apps.catalog.rio"]
 category = "Terminals"
@@ -228,6 +258,7 @@ install.alpine = ["yazi"]
 install.debian = ["release:https://github.com/sxyazi/yazi", "file", "unzip"]
 install.ubuntu = ["release:https://github.com/sxyazi/yazi", "file", "unzip"]
 install.fedora = ["release:https://github.com/sxyazi/yazi", "file", "unzip"]
+install.gentoo = ["release:https://github.com/sxyazi/yazi", "sys-apps/file", "app-arch/unzip"]
 not_on_apple_silicon = true
 pinned.homepage = "https://github.com/sxyazi/yazi"
 pinned.version = "26.9.1"
@@ -241,6 +272,7 @@ install.any = ["lazygit"]
 install.fedora = ["release:https://github.com/jesseduffield/lazygit"]
 install."debian@12" = ["release:https://github.com/jesseduffield/lazygit"]
 install."ubuntu@24.04" = ["release:https://github.com/jesseduffield/lazygit"]
+install.gentoo = ["release:https://github.com/jesseduffield/lazygit"]
 not_on_apple_silicon = true
 pinned.homepage = "https://github.com/jesseduffield/lazygit"
 pinned.version = "0.69.0"
@@ -255,6 +287,7 @@ install.alpine = ["lazydocker"]
 install.debian = ["release:https://github.com/jesseduffield/lazydocker"]
 install.ubuntu = ["release:https://github.com/jesseduffield/lazydocker"]
 install.fedora = ["release:https://github.com/jesseduffield/lazydocker"]
+install.gentoo = ["release:https://github.com/jesseduffield/lazydocker"]
 not_on_apple_silicon = true
 pinned.homepage = "https://github.com/jesseduffield/lazydocker"
 pinned.version = "0.25.2"
@@ -264,6 +297,7 @@ pinned.files.any = { name = "lazydocker_0.25.2_Linux_x86_64.tar.gz", sha256 = "0
 category = "Terminal tools"
 summary = "Splits a terminal and keeps sessions running after you disconnect."
 install.any = ["tmux"]
+install.gentoo = ["app-misc/tmux"]
 
 ["apps.catalog.zellij"]
 category = "Terminal tools"
@@ -273,6 +307,7 @@ install.alpine = ["zellij"]
 install.debian = ["release:https://github.com/zellij-org/zellij"]
 install.ubuntu = ["release:https://github.com/zellij-org/zellij"]
 install.fedora = ["release:https://github.com/zellij-org/zellij"]
+install.gentoo = ["release:https://github.com/zellij-org/zellij"]
 not_on_apple_silicon = true
 pinned.homepage = "https://github.com/zellij-org/zellij"
 pinned.version = "0.46.2"
@@ -282,27 +317,32 @@ pinned.files.any = { name = "zellij-x86_64-unknown-linux-musl.tar.gz", sha256 = 
 category = "Terminal tools"
 summary = "Shows processor, memory, disk and network use."
 install.any = ["btop"]
+install.gentoo = ["sys-process/btop"]
 
 # --- Git ---
 ["apps.catalog.git"]
 category = "Git"
 summary = "Tracks changes to code and other files."
 install.any = ["git"]
+install.gentoo = ["dev-vcs/git"]
 
 ["apps.git.ssh_key.generate"]
 install.any = ["openssh"]
 install.debian = ["openssh-client"]
 install.ubuntu = ["openssh-client"]
 install.alpine = ["openssh-client-default", "openssh-keygen"]
+install.gentoo = ["net-misc/openssh"]
 
 ["apps.git.signing.gpg"]
 install.any = ["gnupg"]
 install.fedora = ["gnupg2"]
+install.gentoo = ["app-crypt/gnupg"]
 
 ["apps.git.credential_helper.libsecret"]
 install.arch = ["libsecret"]
 install.fedora = ["git-credential-libsecret"]
 install.alpine = ["git-credential-libsecret"]
+install.gentoo = ["app-crypt/libsecret", "dev-vcs/git"]
 unsupported.debian = "Debian doesn't package the part of Git that uses the desktop's password store."
 unsupported.ubuntu = "Ubuntu doesn't package the part of Git that uses the desktop's password store."
 
@@ -311,6 +351,7 @@ category = "Git"
 summary = "Stores large files outside a Git repository."
 requires = ["apps.catalog.git"]
 install.any = ["git-lfs"]
+install.gentoo = ["dev-vcs/git-lfs"]
 
 ["apps.catalog.gh"]
 category = "Git"
@@ -319,6 +360,7 @@ requires = ["apps.catalog.git"]
 install.any = ["gh"]
 install.arch = ["github-cli"]
 install.alpine = ["github-cli"]
+install.gentoo = ["dev-util/github-cli"]
 
 ["apps.catalog.glab"]
 category = "Git"
@@ -334,6 +376,7 @@ requires = ["apps.catalog.git"]
 install.any = ["git-delta"]
 unsupported."debian@12" = "Debian 12 doesn't package delta."
 install.alpine = ["delta"]
+install.gentoo = ["dev-util/git-delta"]
 
 # --- Containers ---
 ["apps.catalog.docker"]
@@ -343,6 +386,7 @@ warning = "Users in the \"docker\" group can get full control of the computer."
 install.arch = ["docker"]
 install.alpine = ["docker"]
 install.any = ["repo:docker/docker-ce", "repo:docker/docker-ce-cli", "repo:docker/containerd.io"]
+install.gentoo = ["app-containers/docker", "app-containers/docker-cli"]
 services.any = ["docker"]
 
 ["apps.catalog.docker-compose"]
@@ -352,6 +396,7 @@ requires = ["apps.catalog.docker"]
 install.arch = ["docker-compose"]
 install.alpine = ["docker-cli-compose"]
 install.any = ["repo:docker/docker-compose-plugin"]
+install.gentoo = ["app-containers/docker-compose"]
 
 ["apps.catalog.docker-desktop"]
 category = "Containers"
@@ -375,6 +420,7 @@ category = "Containers"
 summary = "Runs containers without a background service or root access."
 pick_if = "You want containers without Docker's root access."
 install.any = ["podman"]
+install.gentoo = ["app-containers/podman"]
 
 # --- AI coding agents ---
 ["apps.catalog.opencode"]

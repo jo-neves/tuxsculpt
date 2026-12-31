@@ -136,7 +136,7 @@ impl App {
             .map(|(position, page)| {
                 let (mark, tone) = if position == self.page {
                     ('●', Tone::Accent)
-                } else if !self.visited.contains(&position) {
+                } else if !self.visited.contains(page.id) {
                     ('○', Tone::Muted)
                 } else if self
                     .draft

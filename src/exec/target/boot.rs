@@ -9,11 +9,11 @@ use std::{fmt::Write as _, iter};
 use super::{
     apple,
     chroot::Chroot,
-    graphics, kernel,
+    gentoo, graphics, kernel,
     storage::{ArrayId, StartDisk, Windows},
 };
 use crate::{
-    config::system::{Bootloader, DistroName, Firmware},
+    config::system::{Bootloader, DistroName, Firmware, Init},
     exec::{Failure, succeeded},
     resolve::Resolved,
 };
@@ -93,6 +93,7 @@ fn install_on_first_disk(
             return fedora_grub(chroot, resolved, startup);
         }
         DistroName::Alpine => alpine_initramfs(chroot)?,
+        DistroName::Gentoo => gentoo::initramfs(chroot)?,
         DistroName::Arch => {
             chroot.run("mkinitcpio", ["--allpresets"])?;
         }
@@ -111,20 +112,31 @@ fn parameters(resolved: &Resolved, startup: &Startup) -> Vec<String> {
         (DistroName::Alpine, id) => alpine_parameters(resolved, id),
         // Debian's and Ubuntu's initramfs reads /etc/crypttab instead.
         (DistroName::Debian | DistroName::Ubuntu, _) | (_, None) => Vec::new(),
-        (DistroName::Arch | DistroName::Fedora, Some(id)) => {
+        // Without systemd, dracut only takes the name from rd.luks.name, not which disk to unlock.
+        (DistroName::Gentoo, Some(id)) if resolved.init != Init::Systemd => {
+            vec![
+                format!("rd.luks.uuid={id}"),
+                format!("rd.luks.name={id}=root"),
+            ]
+        }
+        (DistroName::Arch | DistroName::Fedora | DistroName::Gentoo, Some(id)) => {
             vec![format!("rd.luks.name={id}=root")]
         }
     };
-    let arrays = startup.arrays.iter();
-    let mut root = arrays.filter(|array| array.device.ends_with("-root"));
-    // Its initramfs ignores arrays that it isn't told about.
-    let root = root
-        .next()
-        .filter(|_| resolved.target.distro == DistroName::Fedora);
+    // dracut ignores arrays that it isn't told about.
+    let arrays = startup
+        .arrays
+        .iter()
+        .filter(|array| match resolved.target.distro {
+            // Without systemd, only dracut starts an array that misses a disk.
+            DistroName::Gentoo => true,
+            DistroName::Fedora => array.device.ends_with("-root"),
+            _ => false,
+        });
     let boot = resolved.config.boot.as_ref();
     let chosen = boot.and_then(|boot| boot.kernel_parameters.clone());
     find.into_iter()
-        .chain(root.map(|array| format!("rd.md.uuid={}", array.id)))
+        .chain(arrays.map(|array| format!("rd.md.uuid={}", array.id)))
         .chain(apple::parameters(resolved))
         .chain(chosen.into_iter().flatten())
         .collect()
@@ -147,12 +159,11 @@ fn alpine_parameters(resolved: &Resolved, luks_id: Option<&str>) -> Vec<String> 
 /// Returns everything the kernel's command line needs to start the new system.
 pub(super) fn kernel_options(resolved: &Resolved, startup: &Startup) -> String {
     let mut options = parameters(resolved, startup);
-    // After the parameter that unlocks the disk.
-    let unlocks = usize::from(
-        options
-            .first()
-            .is_some_and(|first| first.starts_with("rd.luks")),
-    );
+    // After the parameters that unlock the disk.
+    let unlocks = options
+        .iter()
+        .take_while(|option| option.starts_with("rd.luks"))
+        .count();
     options.insert(unlocks, format!("root=UUID={}", startup.root_id));
     if let Some(subvolume) = startup.subvolume {
         options.push(format!("rootflags=subvol=/{subvolume}"));
@@ -263,7 +274,16 @@ pub(in crate::exec) fn configure_kernel_install(
     chroot.write(
         "/etc/kernel/install.conf",
         "0644",
-        format!("layout=bls\nBOOT_ROOT={}\n", startup.kernels),
+        format!(
+            "layout=bls\nBOOT_ROOT={}\n{}",
+            startup.kernels,
+            // This file replaces Gentoo's own, whose tools refuse to go on without both of these.
+            if resolved.target.distro == DistroName::Gentoo {
+                "initrd_generator=dracut\nuki_generator=none\n"
+            } else {
+                ""
+            }
+        ),
     )
 }
 
@@ -273,9 +293,9 @@ fn entry_token(resolved: &Resolved) -> String {
     resolved.target.distro.to_string().to_lowercase()
 }
 
-/// Installs systemd-boot on Debian, Ubuntu and Fedora. kernel-install copies each kernel to the EFI
-/// partition and adds it to the menu, with what [`configure_kernel_install`] set, and does it
-/// again after each kernel update.
+/// Installs systemd-boot on Debian, Ubuntu, Fedora and Gentoo. kernel-install copies each kernel to
+/// the EFI partition and adds it to the menu, with what [`configure_kernel_install`] set, and does
+/// it again after each kernel update.
 fn systemd_boot_with_kernel_install(
     chroot: Chroot,
     resolved: &Resolved,
@@ -663,6 +683,26 @@ mod tests {
     }
 
     #[test]
+    fn gentoo_starts_every_array_early_because_nothing_later_starts_an_incomplete_one() {
+        let arrays = [("boot", "a1:b2"), ("root", "c3:d4")].map(|(name, id)| ArrayId {
+            device: format!("/dev/md/tuxsculpt-{name}"),
+            id: id.to_owned(),
+        });
+        let startup = Startup {
+            arrays: &arrays,
+            luks_id: None,
+            ..start()
+        };
+        let named = |distro: &str| {
+            let resolved = resolved(&json!({ "distro": { "name": distro } }));
+            parameters(&resolved, &startup)
+        };
+        assert_eq!(named("gentoo"), ["rd.md.uuid=a1:b2", "rd.md.uuid=c3:d4"]);
+        assert_eq!(named("fedora"), ["rd.md.uuid=c3:d4"]);
+        assert_eq!(named("arch"), [""; 0]);
+    }
+
+    #[test]
     fn without_firmware_access_the_bootloader_is_where_every_computer_looks() {
         let runner = Recorder::default();
         let startup = Startup {
@@ -917,6 +957,19 @@ mod tests {
     }
 
     #[test]
+    fn kernel_install_still_builds_gentoo_s_initramfs() {
+        let runner = Recorder::default();
+        let resolved = resolved(&json!({
+            "distro": { "name": "gentoo" },
+            "init": "systemd",
+            "boot": { "loader": "systemd-boot" },
+        }));
+        configure_kernel_install(Chroot { runner: &runner }, &resolved, &start()).unwrap();
+        let settings = runner.find("/etc/kernel/install.conf");
+        assert!(settings.has_input("initrd_generator=dracut\nuki_generator=none\n"));
+    }
+
+    #[test]
     fn systemd_boot_on_debian_adds_each_kernel_with_its_initramfs() {
         let runner = Recorder::default().answer("find /boot", "vmlinuz-6.12.0-amd64\n");
         let resolved = resolved(&json!({
@@ -990,7 +1043,7 @@ mod tests {
 
     #[test]
     fn a_compiled_kernel_starts_by_default() {
-        for distro in ["arch", "debian", "ubuntu", "alpine"] {
+        for distro in ["arch", "debian", "ubuntu", "alpine", "gentoo"] {
             let settings = with_compiled_kernel(distro, "grub").find("/etc/default/grub");
             assert!(
                 settings.has_input("GRUB_TOP_LEVEL=\"/boot/vmlinuz-7.3.11-tuxsculpt\"\n"),
@@ -1072,15 +1125,27 @@ mod tests {
 
     #[test]
     fn the_kernel_options_name_the_root_and_unlock_it() {
-        let resolved = resolved(&json!({ "distro": { "name": "fedora" } }));
-        let startup = Startup {
-            subvolume: Some("@"),
-            ..start()
-        };
-        assert_eq!(
-            kernel_options(&resolved, &startup),
-            "rd.luks.name=3333-4444=root root=UUID=1111-2222 rootflags=subvol=/@ rw"
-        );
+        // Without systemd, dracut only unlocks the disks that rd.luks.uuid lists.
+        for (distro, init, unlocks) in [
+            ("fedora", "systemd", "rd.luks.name=3333-4444=root"),
+            ("gentoo", "systemd", "rd.luks.name=3333-4444=root"),
+            (
+                "gentoo",
+                "openrc",
+                "rd.luks.uuid=3333-4444 rd.luks.name=3333-4444=root",
+            ),
+        ] {
+            let resolved = resolved(&json!({ "distro": { "name": distro }, "init": init }));
+            let startup = Startup {
+                subvolume: Some("@"),
+                ..start()
+            };
+            assert_eq!(
+                kernel_options(&resolved, &startup),
+                format!("{unlocks} root=UUID=1111-2222 rootflags=subvol=/@ rw"),
+                "{distro} with {init}"
+            );
+        }
     }
 
     #[test]

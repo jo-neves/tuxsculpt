@@ -9,7 +9,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use super::{builder, chroot::Chroot};
+use super::{builder, chroot::Chroot, gentoo};
 use crate::{
     config::{
         security::AccessControl,
@@ -20,6 +20,7 @@ use crate::{
     exec::{
         Failure, TARGET,
         command::{Cmd, run_with_retries},
+        succeeded,
     },
     resolve::{Resolved, kernel_jobs},
     text::hex,
@@ -58,9 +59,12 @@ CONFIG_LSM=\"landlock,lockdown,yama,integrity,apparmor,bpf\"
 ";
 const ALPINE_RECIPE: &str = include_str!("../../../assets/kernel/APKBUILD");
 
+/// Where the headers are in the folder with what was compiled for Gentoo.
+const GENTOO_HEADERS: &str = "/usr/src/headers";
 /// The starts of the names of the distros' kernel packages. Their dependencies, such as the program
 /// that makes an initramfs, have other names.
-const KERNEL_PACKAGES: [&str; 6] = [
+const KERNEL_PACKAGES: [&str; 7] = [
+    "=sys-kernel/gentoo-kernel",
     "kernel",
     "linux-generic",
     "linux-headers-",
@@ -219,6 +223,7 @@ impl Build<'_> {
             DistroName::Debian => "linux-image-amd64",
             DistroName::Ubuntu => "linux-generic",
             DistroName::Fedora => "kernel",
+            DistroName::Gentoo => "sys-kernel/gentoo-kernel-bin",
         }
     }
 
@@ -492,6 +497,8 @@ impl Build<'_> {
         let (folder, name) = match self.distro() {
             DistroName::Arch => ("/usr/lib/modules", "vmlinuz"),
             DistroName::Fedora => ("/usr/lib/modules", "config"),
+            // With systemd-boot, there's none in /boot.
+            DistroName::Gentoo => ("/usr/src", ".config"),
             DistroName::Debian | DistroName::Ubuntu | DistroName::Alpine => ("/boot", "config-*"),
         };
         let found = self
@@ -576,6 +583,16 @@ impl Build<'_> {
                 run(&[], "all")?;
                 self.package_for_alpine()
             }
+            DistroName::Gentoo => {
+                run(&[], "all")?;
+                let folder = format!("INSTALL_MOD_PATH={PACKAGES}/usr");
+                run(&[&folder], "modules_install")?;
+                let script = format!(
+                    "KBUILD_RUN_COMMAND=${{srctree}}/scripts/package/install-extmod-build {PACKAGES}{GENTOO_HEADERS}"
+                );
+                let headers = Self::in_source(&[], "make", ["--silent", "run-command", &script]);
+                self.chroot.runner.run(&headers).map(|_| ())
+            }
         }
     }
 
@@ -625,11 +642,14 @@ impl Build<'_> {
 
     /// Installs the packages with the kernel and its headers, also over the same or a newer version.
     fn install(&self) -> Result<(), Failure> {
+        if self.distro() == DistroName::Gentoo {
+            return self.install_on_gentoo();
+        }
         let kind = match self.distro() {
             DistroName::Arch => "*.pkg.tar*",
             DistroName::Debian | DistroName::Ubuntu => "*.deb",
             DistroName::Fedora => "*.rpm",
-            DistroName::Alpine => "*.apk",
+            DistroName::Alpine | DistroName::Gentoo => "*.apk",
         };
         let args = [builder::HOME, "-type", "f", "-name", kind];
         let found = self.chroot.run("find", args)?;
@@ -666,11 +686,97 @@ impl Build<'_> {
                 ],
             ),
             // The key that signed them isn't trusted. They were made here too.
-            DistroName::Alpine => ("apk", &["add", "--allow-untrusted", "--"]),
+            DistroName::Alpine | DistroName::Gentoo => ("apk", &["add", "--allow-untrusted", "--"]),
         };
         let install = Chroot::command(program, options.iter().copied().chain(packages));
         self.chroot.runner.run(&install.must_finish()).map(|_| ())
     }
+
+    /// Installs the kernel without a package, as people on Gentoo do: its tool also builds the initramfs
+    /// and adds the kernel to the boot menu.
+    fn install_on_gentoo(&self) -> Result<(), Failure> {
+        let release = Self::in_source(&[], "cat", ["include/config/kernel.release"]);
+        let release = self.chroot.runner.run(&release)?;
+        let release = release.trim();
+        // Only 1 stays, and an earlier one can have another version.
+        remove_from_gentoo(self.chroot, NAME)?;
+        let modules = format!("{PACKAGES}/usr/lib/modules/{release}");
+        let from = format!("{PACKAGES}{GENTOO_HEADERS}");
+        let headers = format!("/usr/src/linux-{release}");
+        for (from, to) in [(&*modules, "/usr/lib/modules/"), (&*from, &*headers)] {
+            let copy = ["--recursive", "--no-preserve=ownership", "--", from, to];
+            finish(self.chroot, "cp", copy)?;
+        }
+        let image = format!("{SOURCE}/arch/x86/boot/bzImage");
+        // Where every distro's tools look for the kernel of these modules.
+        let kernel = format!("/usr/lib/modules/{release}/vmlinuz");
+        let args = ["--mode", "0644", "--", &image, &kernel];
+        finish(self.chroot, "install", args)?;
+        // They led to the folder of the build, which is removed.
+        for link in ["build", "source"] {
+            let link = format!("/usr/lib/modules/{release}/{link}");
+            let options = ["--symbolic", "--force", "--no-dereference", "--"];
+            let args = options.into_iter().chain([&*headers, &*link]);
+            finish(self.chroot, "ln", args)?;
+        }
+        let symbols = format!("{SOURCE}/System.map");
+        finish(self.chroot, "installkernel", [release, &image, &symbols])
+    }
+}
+
+/// Removes the kernels whose name contains `name`, which no package has.
+fn remove_from_gentoo(chroot: Chroot, name: &str) -> Result<(), Failure> {
+    let pattern = format!("*{name}*");
+    // Only systemd-boot has it. Its menu and copies of the kernels are on the EFI partition.
+    if succeeded(chroot.run("test", ["-e", "/etc/kernel/entry-token"]))? {
+        let folder = "/usr/lib/modules";
+        let find = [
+            folder,
+            "-mindepth",
+            "1",
+            "-maxdepth",
+            "1",
+            "-name",
+            &pattern,
+        ];
+        let kernels = chroot.run("find", find)?;
+        for version in kernels.lines().filter_map(|path| path.rsplit('/').next()) {
+            finish(chroot, "kernel-install", ["remove", version])?;
+        }
+    }
+    for (folder, kind) in [("/usr/lib/modules", "d"), ("/usr/src", "d"), ("/boot", "f")] {
+        let args = [
+            folder,
+            "-mindepth",
+            "1",
+            "-maxdepth",
+            "1",
+            "-type",
+            kind,
+            "-name",
+            &pattern,
+            "-exec",
+            "rm",
+            "--recursive",
+            "--force",
+            "--",
+            "{}",
+            "+",
+        ];
+        finish(chroot, "find", args)?;
+    }
+    Ok(())
+}
+
+/// Runs a command that has to finish, because stopping between the old kernel and the new one could
+/// leave the system without any.
+fn finish<'a>(
+    chroot: Chroot,
+    program: &'a str,
+    args: impl IntoIterator<Item = &'a str>,
+) -> Result<(), Failure> {
+    let command = Chroot::command(program, args).must_finish();
+    chroot.runner.run(&command).map(|_| ())
 }
 
 /// Returns a kernel's version the way Alpine writes it. A fork can add a name of its own, which `abuild`
@@ -760,6 +866,7 @@ fn installed(chroot: Chroot, distro: DistroName) -> Result<Vec<String>, Failure>
             chroot.run("rpm", ["--query", "--all", "--queryformat", "%{NAME}\\n"])?
         }
         DistroName::Alpine => chroot.run("apk", ["info"])?,
+        DistroName::Gentoo => gentoo::installed(chroot)?,
     };
     Ok(list.lines().map(str::to_owned).collect())
 }
@@ -776,6 +883,9 @@ fn own_packages(chroot: Chroot, distro: DistroName) -> Result<Vec<String>, Failu
 pub(in crate::exec) fn remove(chroot: Chroot, distro: DistroName) -> Result<(), Failure> {
     let own = own_packages(chroot, distro)?;
     remove_packages(chroot, distro, &own)?;
+    if distro == DistroName::Gentoo {
+        return remove_from_gentoo(chroot, NAME);
+    }
     if distro != DistroName::Alpine {
         return Ok(());
     }
@@ -803,6 +913,7 @@ fn remove_packages(chroot: Chroot, distro: DistroName, names: &[String]) -> Resu
         ),
         DistroName::Fedora => ("rpm", &["--erase", "--"]),
         DistroName::Alpine => ("apk", &["del", "--"]),
+        DistroName::Gentoo => ("emerge", &["--unmerge", "--ask=n", "--quiet", "--"]),
     };
     let names = names.iter().map(String::as_str);
     let remove = Chroot::command(program, options.iter().copied().chain(names));
@@ -905,7 +1016,7 @@ mod tests {
 
     #[test]
     fn nothing_is_compiled_as_root() {
-        for distro in ["arch", "debian", "ubuntu", "fedora", "alpine"] {
+        for distro in ["arch", "debian", "ubuntu", "fedora", "alpine", "gentoo"] {
             let runner = built(distro, &json!({}));
             for line in runner.lines() {
                 let compiles = line.contains(" make ") || line.contains(" abuild ");
@@ -1270,6 +1381,80 @@ mod tests {
             let command = runner.find(tool).to_string();
             assert!(command.contains(PATH), "{command}");
         }
+    }
+
+    #[test]
+    fn gentoo_s_settings_come_from_where_every_bootloader_leaves_them() {
+        let own = "/usr/src/linux-7.3.11-tuxsculpt/.config";
+        let distro = "/usr/src/linux-6.18.71-p2-gentoo-dist-bin/.config";
+        let runner = Recorder::default()
+            .answer("sort --version-sort", &format!("{distro}\n{own}\n"))
+            .answer("cat -- /var/lib/tuxsculpt/build/linux/.config", OPTIONS)
+            .answer("include/config/kernel.release", RELEASE);
+        try_build(&runner, &setup("gentoo", &json!({}))).unwrap();
+        runner.find("find /usr/src -maxdepth 2 -name .config");
+        runner.find(&format!("cat -- {distro}"));
+    }
+
+    #[test]
+    fn gentoo_gets_the_kernel_without_a_package() {
+        let runner = computer();
+        // `answer` returns the version that the source code says it has.
+        try_build(&runner, &setup("gentoo", &json!({}))).unwrap();
+        let removes = position(
+            &runner,
+            "find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -name *tuxsculpt*",
+        );
+        let copies = position(&runner, "cp --recursive --no-preserve=ownership");
+        let installs = position(&runner, "installkernel");
+        assert!(removes < copies && copies < installs);
+        // Compiling modules needs the headers, and the folder of the build is gone afterwards.
+        let headers = runner.find("run-command").to_string();
+        assert!(headers.contains("install-extmod-build"), "{headers}");
+        let link = "ln --symbolic --force --no-dereference -- /usr/src/linux-";
+        assert!(copies < position(&runner, link) && position(&runner, link) < installs);
+        assert!(!runner.lines().concat().contains("apk"));
+        // Stopping halfway would leave the system without this kernel.
+        for part in [
+            " rm --recursive",
+            "cp --recursive --no-preserve",
+            "arch/x86/boot/bzImage /usr/lib/modules",
+            link,
+            " installkernel ",
+        ] {
+            assert!(!runner.find(part).can_be_stopped(), "{part}");
+        }
+    }
+
+    #[test]
+    fn gentoo_s_own_kernel_stays_when_the_compiled_one_is_removed() {
+        let runner = Recorder::default();
+        remove(Chroot { runner: &runner }, DistroName::Gentoo).unwrap();
+        let removes: Vec<_> = runner
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains(" rm "))
+            .collect();
+        assert_eq!(removes.len(), 3, "{removes:#?}");
+        for line in removes {
+            assert!(line.contains("-name *tuxsculpt*"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_compiled_kernel_on_gentoo_leaves_the_menu_of_systemd_boot() {
+        let list = "find /usr/lib/modules -mindepth 1 -maxdepth 1 -name *tuxsculpt*";
+        let compiled = || Recorder::default().answer(list, "/usr/lib/modules/7.3.11-tuxsculpt\n");
+        let runner = compiled();
+        remove(Chroot { runner: &runner }, DistroName::Gentoo).unwrap();
+        let leaves = position(&runner, "kernel-install remove 7.3.11-tuxsculpt");
+        // Its files are still there, because kernel-install looks at them.
+        assert!(leaves < position(&runner, " rm "));
+
+        // GRUB's menu is made from the files in /boot.
+        let runner = compiled().fail("test -e /etc/kernel/entry-token");
+        remove(Chroot { runner: &runner }, DistroName::Gentoo).unwrap();
+        assert!(!runner.lines().concat().contains("kernel-install"));
     }
 
     #[test]

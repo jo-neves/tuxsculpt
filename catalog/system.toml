@@ -9,6 +9,7 @@ install.debian = ["linux-image-amd64"]
 install.ubuntu = ["linux-generic"]
 install.fedora = ["kernel"]
 install.alpine = ["linux-lts"]
+install.gentoo = ["sys-kernel/gentoo-kernel-bin"]
 headers.arch = ["linux-headers"]
 headers.debian = ["linux-headers-amd64"]
 headers.ubuntu = ["linux-headers-generic"]
@@ -120,6 +121,7 @@ install.debian = ["bc", "bison", "build-essential", "cpio", "debhelper", "dwarve
 install.ubuntu = ["bc", "bison", "build-essential", "cpio", "debhelper", "dwarves", "flex", "gawk", "git", "gpgv", "kmod", "libdw-dev", "libelf-dev", "libssl-dev", "python3", "rsync", "xz-utils", "zstd"]
 install.fedora = ["bc", "binutils", "bison", "cpio", "diffutils", "dwarves", "elfutils-devel", "elfutils-libelf-devel", "flex", "gawk", "gcc", "git-core", "gnupg2-verify", "hostname", "make", "openssl", "openssl-devel", "patch", "perl", "python3", "rpm-build", "rsync", "xz", "zstd"]
 install.alpine = ["abuild", "bash", "bc", "bison", "build-base", "cpio", "diffutils", "elfutils-dev", "flex", "gawk", "git", "gmp-dev", "gpgv", "kmod", "linux-headers", "mpc1-dev", "mpfr-dev", "openssl", "openssl-dev", "pahole", "patch", "perl", "python3", "rsync", "tar", "xz", "zstd"]
+install.gentoo = ["app-alternatives/cpio", "app-arch/zstd", "app-crypt/gnupg", "dev-build/make", "dev-lang/perl", "dev-libs/elfutils", "dev-libs/openssl", "dev-util/pahole", "dev-vcs/git", "net-misc/rsync", "sys-apps/gawk", "sys-devel/bc", "sys-devel/bison", "sys-devel/flex", "sys-devel/gcc", "sys-kernel/installkernel"]
 
 # --- Init systems ---
 ["init.systemd"]
@@ -129,53 +131,63 @@ install.arch = ["systemd"]
 install.debian = ["systemd-sysv"]
 install.ubuntu = ["systemd-sysv"]
 install.fedora = ["systemd"]
+install.gentoo = ["sys-apps/systemd"]
 
 ["init.openrc"]
 details = "Some features need systemd and won't work: systemd-boot, TPM2 unlock, systemd-networkd and systemd-homed."
-pick_if = "You use Alpine, or you want to avoid systemd."
+pick_if = "You use Alpine or Gentoo, or you want to avoid systemd."
 install.arch = ["repo:artix/openrc"]
 install.debian = ["openrc", "sysvinit-core"]
 install.alpine = ["openrc"]
+install.gentoo = ["sys-apps/openrc"]
 
 ["init.runit"]
 details = "Experimental. Some features need systemd and won't work."
 install.arch = ["repo:artix/runit"]
 install.debian = ["runit-init"]
 install.alpine = ["runit"]
+unsupported.gentoo = "Gentoo has no service files for runit."
 
 ["init.s6"]
 details = "Experimental. Some features need systemd and won't work."
 install.arch = ["repo:artix/s6"]
 install.alpine = ["s6-linux-init", "s6-rc"]
+unsupported.gentoo = "Gentoo has no service files for s6."
 
 ["init.dinit"]
 details = "Experimental. Some features need systemd and won't work."
 install.arch = ["repo:artix/dinit"]
+unsupported.gentoo = "Gentoo has no service files for dinit."
 
 ["system_libs.extra.openssl"]
 summary = "OpenSSL, used by many programs for secure connections."
 install.any = ["openssl"]
+install.gentoo = ["dev-libs/openssl"]
 
 # --- Disks ---
 ["disk.filesystem.ext4"]
 details = "The most widely used Linux filesystem. It has no built-in snapshots."
 pick_if = "You want the simplest, most proven option."
 install.any = ["e2fsprogs"]
+install.gentoo = ["sys-fs/e2fsprogs"]
 
 ["disk.filesystem.btrfs"]
 details = "Supports snapshots, so you can go back after a bad update. Also compresses data and checks it for damage."
 pick_if = "You want to undo system changes with snapshots."
 install.any = ["btrfs-progs"]
+install.gentoo = ["sys-fs/btrfs-progs"]
 
 ["disk.filesystem.xfs"]
 details = "Fast with large files. A partition can grow but not shrink."
 pick_if = "You run a server with large files."
 install.any = ["xfsprogs"]
+install.gentoo = ["sys-fs/xfsprogs"]
 
 ["disk.filesystem.f2fs"]
 details = "Designed for flash storage."
 pick_if = "You're installing to an SD card or eMMC storage."
 install.any = ["f2fs-tools"]
+install.gentoo = ["sys-fs/f2fs-tools"]
 
 ["disk.filesystem.zfs"]
 details = "Snapshots, checksums and its own RAID. Its kernel module isn't part of Linux, so a kernel update can break it."
@@ -188,15 +200,18 @@ builds_modules = ["arch", "debian"]
 
 ["disk.filesystem.vfat"]
 install.any = ["dosfstools"]
+install.gentoo = ["sys-fs/dosfstools"]
 
 ["disk.lvm"]
 details = "Lets you resize and move volumes later. Btrfs and ZFS already do this themselves."
 install.any = ["lvm2"]
+install.gentoo = ["sys-fs/lvm2"]
 
 ["disk.raid"]
 install.any = ["mdadm"]
 # It copies the EFI partition to the other disks after each update.
 install.fedora = ["mdadm", "libdnf5-plugin-actions"]
+install.gentoo = ["sys-fs/mdadm"]
 
 ["disk.raid.backend.mdadm"]
 details = "Works with every filesystem."
@@ -209,11 +224,14 @@ install.debian = ["systemd-zram-generator"]
 install.ubuntu = ["systemd-zram-generator"]
 install.fedora = ["zram-generator"]
 install.alpine = ["zram-init"]
+install.gentoo = ["sys-apps/zram-generator"]
+without_systemd.gentoo = ["sys-block/zram-init"]
 
 ["encryption.luks"]
 details = "Everything on the disk is unreadable without your passphrase or key. If you lose them all, your data can't be recovered."
 pick_if = "Your computer could be lost or stolen."
 install.any = ["cryptsetup"]
+install.gentoo = ["sys-fs/cryptsetup"]
 
 ["encryption.at_start"]
 summary = "Unlocks encrypted partitions besides the system's own while the computer starts."
@@ -233,6 +251,7 @@ install."debian@12" = ["tpm2-tools"]
 install."ubuntu@24.04" = ["tpm2-tools"]
 install.ubuntu = ["tpm2-tss", "systemd-cryptsetup"]
 install.fedora = ["tpm2-tss"]
+install.gentoo = ["app-crypt/tpm2-tss"]
 
 ["encryption.unlock.fido2"]
 details = "Plug in your security key to unlock the disk. Keep a passphrase as a backup."
@@ -242,6 +261,7 @@ install."debian@12" = ["libfido2-1"]
 install."ubuntu@24.04" = ["libfido2-1"]
 install.ubuntu = ["libfido2-1", "systemd-cryptsetup"]
 install.fedora = ["libfido2"]
+install.gentoo = ["dev-libs/libfido2"]
 
 ["encryption.home.fscrypt"]
 install.arch = ["fscrypt"]
@@ -249,12 +269,14 @@ install.debian = ["fscrypt", "libpam-fscrypt"]
 install.ubuntu = ["fscrypt", "libpam-fscrypt"]
 install.fedora = ["fscrypt"]
 install.alpine = ["fscrypt"]
+install.gentoo = ["sys-fs/fscrypt"]
 
 ["encryption.home.systemd-homed"]
 install.arch = ["systemd"]
 install.debian = ["systemd-homed"]
 install.ubuntu = ["systemd-homed"]
 install.fedora = ["systemd"]
+install.gentoo = ["sys-apps/systemd"]
 
 # --- Boot ---
 ["boot.loader.grub"]
@@ -265,11 +287,13 @@ install.debian = ["grub2-common", "grub-efi-amd64", "efibootmgr"]
 install.ubuntu = ["grub2-common", "grub-efi-amd64", "efibootmgr"]
 install.fedora = ["grub2-common", "grub2-efi-x64", "shim-x64", "efibootmgr"]
 install.alpine = ["grub", "grub-efi", "efibootmgr"]
+install.gentoo = ["sys-boot/grub", "sys-boot/efibootmgr"]
 install_bios.arch = ["grub"]
 install_bios.debian = ["grub2-common", "grub-pc"]
 install_bios.ubuntu = ["grub2-common", "grub-pc"]
 install_bios.fedora = ["grub2-common", "grub2-pc"]
 install_bios.alpine = ["grub", "grub-bios"]
+install_bios.gentoo = ["sys-boot/grub"]
 
 ["boot.loader.systemd-boot"]
 details = "Needs UEFI and systemd. It can't read an encrypted /boot."
@@ -278,6 +302,7 @@ install.arch = ["systemd", "efibootmgr"]
 install.debian = ["systemd-boot", "efibootmgr"]
 install.ubuntu = ["systemd-boot", "efibootmgr"]
 install.fedora = ["systemd-boot-unsigned", "efibootmgr"]
+install.gentoo = ["sys-apps/systemd", "sys-boot/efibootmgr"]
 unsupported.alpine = "systemd-boot needs systemd, which Alpine doesn't have."
 
 ["boot.loader.limine"]
@@ -289,10 +314,12 @@ install.ubuntu = ["release:https://github.com/limine-bootloader/limine", "efiboo
 install.fedora = ["release:https://github.com/limine-bootloader/limine", "efibootmgr"]
 install.alpine = ["limine", "efibootmgr"]
 install."alpine@3.22" = ["limine", "limine-sys", "limine-x86_64", "efibootmgr"]
+install.gentoo = ["sys-boot/limine", "sys-boot/efibootmgr"]
 # When changing this, check the file's signature with the key that Arch's package lists.
 pinned.homepage = "https://github.com/limine-bootloader/limine"
 pinned.version = "12.12.0"
 pinned.files.any = { name = "limine-binary.tar.gz", sha256 = "c79f417dbda8f431c6907f1306da83205fe4200130d7d5011786d290e860ff40" }
+testing = ["sys-boot/limine"]
 
 ["boot.loader.refind"]
 details = "Needs UEFI. Finds other systems by itself and shows them as icons."
@@ -301,11 +328,13 @@ install.arch = ["refind", "efibootmgr"]
 install.debian = ["refind", "efibootmgr"]
 install.ubuntu = ["refind", "efibootmgr"]
 install.fedora = ["rEFInd", "efibootmgr"]
+install.gentoo = ["sys-boot/refind", "sys-boot/efibootmgr"]
 
 ["boot.loader.efi-stub"]
 details = "Needs UEFI. There's no boot menu, so it's harder to recover from a kernel that doesn't start."
 pick_if = "You only start one system and know your firmware well."
 install.any = ["efibootmgr"]
+install.gentoo = ["sys-boot/efibootmgr"]
 
 ["boot.secure_boot.sbctl"]
 details = "Creates your own signing keys and adds them to the firmware. You turn on Secure Boot's setup mode first."
@@ -314,6 +343,7 @@ install.debian = ["release:https://github.com/Foxboron/sbctl"]
 install.ubuntu = ["release:https://github.com/Foxboron/sbctl"]
 install.fedora = ["release:https://github.com/Foxboron/sbctl"]
 install.alpine = ["sbctl"]
+install.gentoo = ["app-crypt/sbctl"]
 
 ["boot.secure_boot.shim"]
 details = "Uses the startup files your distro already signed. Nothing to change in the firmware."
@@ -324,6 +354,7 @@ install.fedora = ["shim-x64"]
 
 ["boot.splash"]
 install.any = ["plymouth"]
+install.gentoo = ["sys-boot/plymouth"]
 
 ["snapshots.tool.snapper"]
 details = "Takes btrfs snapshots every hour, and before each change with \"tuxsculpt apply\"."
@@ -331,6 +362,7 @@ install.arch = ["snapper"]
 install.debian = ["snapper"]
 install.ubuntu = ["snapper"]
 install.fedora = ["snapper"]
+install.gentoo = ["app-backup/snapper"]
 services.any = ["snapper-timeline.timer", "snapper-cleanup.timer"]
 
 ["snapshots.tool.timeshift"]
@@ -350,6 +382,7 @@ services.fedora = ["crond"]
 ["users.privilege_tool.sudo"]
 pick_if = "You're not sure."
 install.any = ["sudo"]
+install.gentoo = ["app-admin/sudo"]
 
 ["users.privilege_tool.doas"]
 details = "A smaller alternative to sudo. Some scripts expect sudo."
@@ -358,28 +391,34 @@ install.debian = ["opendoas"]
 install.ubuntu = ["opendoas"]
 install.fedora = ["opendoas"]
 install.alpine = ["doas"]
+install.gentoo = ["app-admin/doas"]
 
 ["users.accounts.login_shell.bash"]
 pick_if = "You're not sure. Most guides assume it."
 install.any = ["bash"]
+install.gentoo = ["app-shells/bash"]
 
 ["users.accounts.login_shell.zsh"]
 details = "Similar to Bash, with better completion."
 install.any = ["zsh"]
+install.gentoo = ["app-shells/zsh"]
 
 ["users.accounts.login_shell.fish"]
 details = "Suggestions and highlighting work without setup. Bash scripts still run, but its own syntax is different."
 install.any = ["fish"]
+install.gentoo = ["app-shells/fish"]
 
 ["users.accounts.login_shell.nushell"]
 details = "Treats output as tables of data. Its syntax is very different from Bash."
 install.arch = ["nushell"]
 install.fedora = ["nushell"]
 install.alpine = ["nushell"]
+install.gentoo = ["app-shells/nushell"]
 
 ["services.cloud_init"]
 details = "Reads settings such as the hostname, users and SSH keys from your cloud provider on first start."
 install.any = ["cloud-init"]
+install.gentoo = ["app-emulation/cloud-init"]
 services.any = ["cloud-init-local", "cloud-init-main", "cloud-init-network", "cloud-config", "cloud-final"]
 # Between the first and the last 2, older releases have other names. The package turns them all on.
 services.debian = ["cloud-init-local", "cloud-config", "cloud-final"]
@@ -388,6 +427,7 @@ services.ubuntu = ["cloud-init-local", "cloud-config", "cloud-final"]
 ["dotfiles.method.stow"]
 details = "The repository has 1 folder per app, and stow links the files into your home folder."
 install.any = ["stow", "git"]
+install.gentoo = ["app-admin/stow", "dev-vcs/git"]
 
 # Many repositories have scripts for Bash, which Alpine doesn't come with.
 ["dotfiles.method.chezmoi"]
@@ -397,6 +437,7 @@ install.debian = ["recipe:chezmoi", "git"]
 install.ubuntu = ["recipe:chezmoi", "git"]
 install.fedora = ["chezmoi", "git"]
 install.alpine = ["chezmoi", "git", "bash"]
+install.gentoo = ["recipe:chezmoi", "dev-vcs/git"]
 
 ["dotfiles.method.yadm"]
 install.arch = ["yadm", "git"]
@@ -404,6 +445,7 @@ install.debian = ["yadm", "git"]
 install.ubuntu = ["yadm", "git"]
 install.fedora = ["release:https://github.com/yadm-dev/yadm", "git"]
 install.alpine = ["yadm", "git"]
+install.gentoo = ["app-admin/yadm", "dev-vcs/git"]
 
 ["dotfiles.method.auto"]
 install.arch = ["git", "stow", "chezmoi"]
@@ -411,11 +453,15 @@ install.fedora = ["git", "stow", "chezmoi"]
 install.alpine = ["git", "stow", "chezmoi", "bash"]
 # The layout is only known after the clone, so chezmoi has to be there before it.
 unsupported.debian = "Debian doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
+unsupported.gentoo = "Gentoo doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
 unsupported.ubuntu = "Ubuntu doesn't package chezmoi, so tuxsculpt can't find out how the dotfiles are applied. Set \"dotfiles.method\" to how they're applied: \"chezmoi\", \"stow\", \"yadm\", \"bare\", \"copy\" or \"script\"."
 ["dotfiles.method.bare"]
 install.any = ["git"]
+install.gentoo = ["dev-vcs/git"]
 ["dotfiles.method.copy"]
 install.any = ["git"]
+install.gentoo = ["dev-vcs/git"]
 ["dotfiles.method.script"]
 install.any = ["git"]
 install.alpine = ["git", "bash"]
+install.gentoo = ["dev-vcs/git"]

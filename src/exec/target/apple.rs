@@ -55,7 +55,7 @@ pub(super) fn prepare_start(chroot: Chroot, resolved: &Resolved) -> Result<(), F
             chroot.write(DEBIAN_MODULES, "0644", with_drivers(&listed))?;
         }
         // Validation refuses it.
-        DistroName::Alpine => return Ok(()),
+        DistroName::Alpine | DistroName::Gentoo => return Ok(()),
     }
     chroot.write("/etc/modules-load.d/tuxsculpt-apple.conf", "0644", lines)?;
     // The chip is also a network card, with this address on every Mac. NetworkManager would keep

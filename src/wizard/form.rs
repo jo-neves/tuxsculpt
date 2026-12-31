@@ -289,6 +289,22 @@ static APPLE_SILICON: Page = Page {
     fields: &[f("apple.experimental", Toggle), f("apple.fn_keys", Choice)],
 };
 
+/// The page for Gentoo, after the one that chooses it. Its options decide how packages are made.
+static GENTOO: Page = Page {
+    id: "gentoo",
+    fields: &[
+        f("gentoo.packages", Choice),
+        f("system_libs.libc", Choice),
+        f("gentoo.hardened", Toggle),
+        f("gentoo.use", Words),
+        f("gentoo.cflags", Line),
+        f("gentoo.jobs", Number),
+        f("gentoo.testing", Toggle),
+        f("gentoo.testing_packages", List),
+        f("gentoo.accept_licenses", List),
+    ],
+};
+
 /// The first page for an installed system. It says how that system is.
 static OVERVIEW: Page = Page {
     id: "overview",
@@ -297,7 +313,11 @@ static OVERVIEW: Page = Page {
 
 /// Returns the pages to install a system, or to change one. That one has no preset to start from,
 /// because it already has a config.
-pub(super) fn pages(is_change: bool, hardware: Option<&Hardware>) -> Vec<&'static Page> {
+pub(super) fn pages(
+    is_change: bool,
+    hardware: Option<&Hardware>,
+    distro: Option<&str>,
+) -> Vec<&'static Page> {
     let mac = hardware
         .filter(|hardware| hardware.is_mac())
         .map(|hardware| {
@@ -314,6 +334,9 @@ pub(super) fn pages(is_change: bool, hardware: Option<&Hardware>) -> Vec<&'stati
     {
         pages.push(page);
         pages.extend(mac.filter(|_| page.id == "hardware"));
+        if page.id == "distro" && distro == Some("gentoo") {
+            pages.push(&GENTOO);
+        }
     }
     pages
 }
@@ -390,8 +413,8 @@ mod tests {
     use crate::wizard::text::Text;
 
     fn fields() -> impl Iterator<Item = &'static Field> {
-        let macs = [&INTEL_MAC, &APPLE_SILICON];
-        PAGES.iter().chain(macs).flat_map(|page| page.fields)
+        let others = [&INTEL_MAC, &APPLE_SILICON, &GENTOO];
+        PAGES.iter().chain(others).flat_map(|page| page.fields)
     }
 
     /// Returns the Fluent key of a field's label.
@@ -407,7 +430,7 @@ mod tests {
     #[test]
     fn only_macs_have_their_page() {
         let apple = |hardware: &Hardware| {
-            let pages = pages(false, Some(hardware));
+            let pages = pages(false, Some(hardware), None);
             let place = pages.iter().position(|page| page.id == "apple")?;
             assert_eq!(pages[place - 1].id, "hardware");
             Some(
@@ -429,7 +452,24 @@ mod tests {
         assert!(fields.contains(&"apple.fan_control") && !fields.contains(&"apple.experimental"));
         computer.product = Some("Example PC".to_owned());
         assert_eq!(apple(&computer), None);
-        assert_eq!(pages(false, None).len(), PAGES.len());
+        assert_eq!(pages(false, None, None).len(), PAGES.len());
+    }
+
+    #[test]
+    fn only_gentoo_has_its_page() {
+        for (distro, expected) in [
+            (None, None),
+            (Some("arch"), None),
+            (Some("gentoo"), Some("distro")),
+        ] {
+            let pages = pages(false, None, distro);
+            let place = pages.iter().position(|page| page.id == "gentoo");
+            assert_eq!(
+                place.map(|place| pages[place - 1].id),
+                expected,
+                "{distro:?}"
+            );
+        }
     }
 
     #[test]
@@ -441,7 +481,10 @@ mod tests {
         for field in fields() {
             assert!(text.has(&label(field.path)), "{}", field.path);
         }
-        for page in pages(true, Some(&mac())).into_iter().chain([&INTEL_MAC]) {
+        for page in pages(true, Some(&mac()), Some("gentoo"))
+            .into_iter()
+            .chain([&INTEL_MAC])
+        {
             assert!(text.has(&format!("page-{}", page.id)), "{}", page.id);
         }
         for outside in super::super::system::Outside::ALL {

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{chroot::Chroot, init};
+use super::{chroot::Chroot, gentoo, init};
 use crate::{
     config::system::DistroName,
     exec::{Failure, command::Cmd, state::Software},
@@ -33,6 +33,7 @@ fn chosen_packages(chroot: Chroot, distro: DistroName) -> Result<BTreeSet<String
         DistroName::Debian | DistroName::Ubuntu => chroot.run("apt-mark", ["showmanual"])?,
         DistroName::Fedora => fedora_names(chroot, "--userinstalled")?,
         DistroName::Alpine => chroot.run("cat", ["--", "/etc/apk/world"])?,
+        DistroName::Gentoo => chroot.run("cat", ["--", "/var/lib/portage/world"])?,
     };
     Ok(lines(&names))
 }
@@ -44,6 +45,7 @@ pub(in crate::exec) fn versions(chroot: Chroot, distro: DistroName) -> Result<St
         DistroName::Debian | DistroName::Ubuntu => chroot.run("dpkg-query", ["--show"])?,
         DistroName::Fedora => chroot.run("rpm", ["--query", "--all"])?,
         DistroName::Alpine => chroot.run("apk", ["info", "--verbose"])?,
+        DistroName::Gentoo => gentoo::installed(chroot)?,
     };
     // `rpm` lists them in no useful order.
     Ok(lines(&list).into_iter().collect::<Vec<_>>().join("\n"))
@@ -122,6 +124,15 @@ pub(in crate::exec) fn remove(
             let chosen = chosen_packages(chroot, distro)?;
             let gone = present(names, |name| chosen.contains(name));
             run_with(chroot, "apk", &["del", "--"], &gone)
+        }
+        DistroName::Gentoo => {
+            // A name can end with the version to use, which Portage may write in another way.
+            let without_slot = |name: &str| name.split(':').next().unwrap_or(name).to_owned();
+            let chosen = chosen_packages(chroot, distro)?;
+            let chosen: BTreeSet<_> = chosen.iter().map(|name| without_slot(name)).collect();
+            let names: Vec<_> = names.iter().map(|name| without_slot(name)).collect();
+            let gone = present(&names, |name| chosen.contains(name));
+            gentoo::remove_packages(chroot, &gone)
         }
     }
 }
@@ -276,6 +287,19 @@ mod tests {
         let runner = Recorder::default().answer("/etc/apk/world", "busybox\nvlc\n");
         removed(&runner, DistroName::Alpine, &["vlc", "gone"], &[]);
         assert!(runner.lines().last().unwrap().ends_with("apk del -- vlc"));
+    }
+
+    #[test]
+    fn gentoo_s_versions_do_not_matter_for_what_is_removed() {
+        let world = "app-editors/neovim\nx11-drivers/nvidia-drivers:0\n";
+        let runner = Recorder::default().answer("/var/lib/portage/world", world);
+        let gone = ["x11-drivers/nvidia-drivers:0/580", "app-editors/vim"];
+        removed(&runner, DistroName::Gentoo, &gone, &[]);
+        let deselect = runner.find("--deselect=y").to_string();
+        assert!(
+            deselect.ends_with("-- x11-drivers/nvidia-drivers"),
+            "{deselect}"
+        );
     }
 
     #[test]

@@ -97,6 +97,16 @@ pub(super) fn keep_updated(
             "0644",
             format!("# Written by tuxsculpt.\npost_transaction::::{SCRIPT}\n"),
         ),
+        // Portage has no such hook. Only new kernels change the EFI partition.
+        DistroName::Gentoo => (
+            if resolved.uses_kernel_install() {
+                "/etc/kernel/install.d/99-tuxsculpt-copy-efi.install"
+            } else {
+                "/etc/kernel/postinst.d/99-tuxsculpt-copy-efi.install"
+            },
+            "0755",
+            format!("#!/bin/sh\n# Written by tuxsculpt.\nexec {SCRIPT}\n"),
+        ),
         DistroName::Alpine => (
             "/etc/apk/commit_hooks.d/zz-tuxsculpt-copy-efi",
             "0755",
@@ -205,6 +215,7 @@ mod tests {
             ("ubuntu", "/etc/apt/apt.conf.d/zz-"),
             ("fedora", "/etc/dnf/libdnf5-plugins/actions.d/zz-"),
             ("alpine", "/etc/apk/commit_hooks.d/zz-"),
+            ("gentoo", "/etc/kernel/postinst.d/99-"),
         ] {
             let runner = combined(&json!({ "distro": { "name": distro } }));
             let written = runner.find("0755 -- /dev/stdin /usr/local/sbin/tuxsculpt-copy-efi");
@@ -225,6 +236,7 @@ mod tests {
             ("debian", " /etc/mdadm/mdadm.conf", "update-initramfs"),
             ("fedora", " /etc/mdadm.conf", "kernel-install add"),
             ("alpine", " /etc/mdadm.conf", "mkinitfs"),
+            ("gentoo", " /etc/mdadm.conf", "dracut"),
         ] {
             let runner = combined(&json!({ "distro": { "name": distro } }));
             let settings = runner.find(path);
@@ -260,10 +272,12 @@ mod tests {
     }
 
     #[test]
-    fn fedora_looks_for_the_array_with_its_root() {
-        let runner = combined(&json!({ "distro": { "name": "fedora" } }));
-        let settings = runner.find("/etc/default/grub");
-        assert!(settings.has_input("GRUB_CMDLINE_LINUX=\"rd.md.uuid=1:2:3:4\"\n"));
+    fn dracut_looks_for_the_array_with_its_root() {
+        for distro in ["fedora", "gentoo"] {
+            let runner = combined(&json!({ "distro": { "name": distro } }));
+            let settings = runner.find("/etc/default/grub");
+            assert!(settings.has_input("rd.md.uuid=1:2:3:4\"\n"), "{distro}");
+        }
     }
 
     /// Runs the script with folders for partitions, and programs that treat them as such.

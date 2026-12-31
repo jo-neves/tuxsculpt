@@ -51,11 +51,19 @@ pub(super) fn fill_in(
         .unwrap_or_default();
 
     let init = *config.init.get_or_insert(match distro {
-        DistroName::Alpine => Init::Openrc,
+        DistroName::Alpine | DistroName::Gentoo => Init::Openrc,
         DistroName::Arch | DistroName::Debian | DistroName::Ubuntu | DistroName::Fedora => {
             Init::Systemd
         }
     });
+
+    if distro == DistroName::Gentoo && init == Init::Systemd {
+        // It's a part of systemd, and nothing else would connect.
+        let network = config.network.get_or_insert_default();
+        network
+            .manager
+            .get_or_insert(NetworkManager::SystemdNetworkd);
+    }
 
     let boot = config.boot.get_or_insert_default();
     let loader = *boot.loader.get_or_insert(Bootloader::Grub);
@@ -91,6 +99,8 @@ pub(super) fn fill_in(
             x86_level: None,
             firmware,
             is_apple_silicon: hardware.is_apple_silicon(),
+            init,
+            is_musl: super::is_musl(&config, distro),
         };
         apple::fill_in(&mut config, &target, init, hardware);
     }

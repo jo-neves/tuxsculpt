@@ -48,7 +48,17 @@ const ALSO_FIXED: [&str; 5] = [
 ];
 
 /// The options that each step reads besides its own section. It runs again when one changes.
-const READS: [(&str, &[&str]); 12] = [
+const READS: [(&str, &[&str]); 13] = [
+    (
+        "configure.gentoo",
+        &[
+            "boot.loader",
+            "desktop.environments",
+            "distro.mirrors",
+            "kernel",
+            "shell.desktop_shell",
+        ],
+    ),
     ("configure.apple", &["kernel"]),
     ("configure.audio", &[NEW_USERS]),
     ("configure.graphics", &["kernel"]),
@@ -311,7 +321,7 @@ pub fn upgrade(
     let current = distro.release.as_deref().unwrap_or_default();
     let target =
         upgrades::target(name, current, release, today).map_err(|problem| vec![problem])?;
-    if target.is_none() && name != DistroName::Arch {
+    if target.is_none() && !matches!(name, DistroName::Arch | DistroName::Gentoo) {
         return Ok(None);
     }
     if target.is_some() {
@@ -452,6 +462,8 @@ pub struct Recorded {
     pub files: Vec<String>,
     /// The services that were on and got turned off.
     pub services: Vec<String>,
+    /// Whether every package was updated.
+    pub updated_packages: bool,
 }
 
 /// Plans going back from `after` to `before`, without a snapshot. `edited` is as in [`change`]. Never
@@ -541,6 +553,10 @@ pub fn undo(
     if plan.steps.iter().any(has_packages) {
         let message = "There's no snapshot to go back to, so packages are removed and installed again. Removed packages may come back in a newer version, and without the data they deleted.";
         plan.warnings.push(limit("undo_without_snapshot", message));
+    }
+    if recorded.updated_packages {
+        let message = "There's no snapshot to go back to, so packages that were updated keep their newer versions.";
+        plan.warnings.push(limit("packages_stay_new", message));
     }
     plan.needs.clear();
     plan.runs_code.clear();
@@ -651,7 +667,10 @@ impl Work {
                 });
                 let gone = had.difference(&wanted);
                 // The same package can come from the backports of another release.
-                let is_wanted = |name: &str| wanted.iter().any(|other| same_package(name, other));
+                let is_wanted = |name: &str| {
+                    let distro = resolved.target.distro;
+                    wanted.iter().any(|other| same_package(distro, name, other))
+                };
                 gone.filter(|name| !is_wanted(name))
                     .map(|name| (*name).to_owned())
                     .collect()
@@ -754,8 +773,21 @@ impl Work {
 }
 
 /// Returns whether 2 names are the same package. apt's names can end in the release it comes from.
-fn same_package(one: &str, other: &str) -> bool {
-    one.split('/').next() == other.split('/').next()
+fn same_package(distro: DistroName, one: &str, other: &str) -> bool {
+    // Gentoo's names start with a category, and may end with the version to use.
+    let end = if distro == DistroName::Gentoo {
+        ':'
+    } else {
+        '/'
+    };
+    one.split(end).next() == other.split(end).next()
+}
+
+/// Returns whether a package is the one that most distros call `name`. Gentoo's has a category
+/// before it, and maybe a version after it.
+pub(crate) fn is_named(package: &str, name: &str) -> bool {
+    let without_category = package.split_once('/').map(|(_, rest)| rest);
+    package == name || without_category.and_then(|rest| rest.split(':').next()) == Some(name)
 }
 
 fn compiles_kernel(steps: &[Step]) -> bool {
@@ -1121,7 +1153,8 @@ fn derived_differences(
         (NEW_USERS, !accounts(config).all(is_known)),
         (
             THEMED_APP,
-            new.difference(&old).any(|name| THEMED_APPS.contains(name)),
+            new.difference(&old)
+                .any(|package| THEMED_APPS.iter().any(|name| is_named(package, name))),
         ),
         (
             NVIDIA,

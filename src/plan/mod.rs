@@ -31,7 +31,7 @@ pub use self::review::{
 };
 #[cfg(target_os = "linux")]
 pub(crate) use change::{
-    COMPILED_KERNEL, GIT_STEP, may_create_ssh_key, takes_snapshots, uses_timeshift,
+    COMPILED_KERNEL, GIT_STEP, is_named, may_create_ssh_key, takes_snapshots, uses_timeshift,
 };
 pub(crate) use change::{USE_UPGRADE, changed_options, is_fixed, options};
 

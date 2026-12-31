@@ -100,7 +100,7 @@ impl Repair<'_> {
                 }
                 Ok(())
             }
-            DistroName::Fedora => {
+            DistroName::Fedora | DistroName::Gentoo => {
                 for kernel in boot::fedora_kernels(chroot)? {
                     let file = format!("/usr/lib/modules/{kernel}/vmlinuz");
                     if self.uses_kernel_install() {

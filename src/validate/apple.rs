@@ -166,7 +166,7 @@ impl Checker<'_> {
             return;
         }
         // It's filled in when nothing is in the way.
-        let fix = if self.distro == DistroName::Alpine {
+        let fix = if matches!(self.distro, DistroName::Alpine | DistroName::Gentoo) {
             "Use a wired connection or a USB Wi-Fi adapter, or another distro."
         } else {
             "Add \"rpmfusion\" to \"package_management.third_party_repos\" to install it, or set this to false to go without."

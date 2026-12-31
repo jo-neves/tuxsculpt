@@ -283,6 +283,17 @@ mod tests {
     }
 
     #[test]
+    fn gentoo_has_a_page_for_building_your_own() {
+        let today = jiff::civil::date(2026, 12, 21);
+        let config = json!({ "distro": { "name": "gentoo" }, "gentoo": { "use": ["-X"] } });
+        let draft = crate::wizard::draft::Draft::new(config, None, today);
+        let mut app = App::new(draft, "tuxsculpt.json".into(), false);
+        app.on_key(KeyCode::Tab.into());
+        app.on_key(KeyCode::Tab.into());
+        insta::assert_snapshot!(screen(&mut app, 80, 24));
+    }
+
+    #[test]
     fn a_picker_lists_the_presets() {
         let mut app = app();
         app.on_key(KeyCode::Enter.into());
@@ -333,7 +344,7 @@ mod tests {
         app.on_key(KeyCode::Enter.into());
         let shown = screen(&mut app, 80, 24);
         assert!(shown.contains("fedora (recommended)"), "{shown}");
-        assert!(shown.contains("3 more"), "{shown}");
+        assert!(shown.contains("4 more"), "{shown}");
         assert!(shown.contains("F3 show all"), "{shown}");
     }
 

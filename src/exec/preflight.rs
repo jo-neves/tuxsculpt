@@ -7,7 +7,7 @@ use super::{
     command::{self, Runner},
     succeeded,
     target::storage::{Storage, VOLUME_PREFIX, partial_image},
-    target::{alpine, apt, chroot::Chroot, fedora, kernel, system::PACMAN_LOCK},
+    target::{alpine, apt, chroot::Chroot, fedora, gentoo, kernel, system::PACMAN_LOCK},
     tools::{self, HostManager},
 };
 use crate::{
@@ -336,6 +336,7 @@ fn network(runner: &dyn Runner, resolved: &Resolved) -> Result<Option<Diagnostic
                 DistroName::Fedora => "https://mirrors.fedoraproject.org/",
                 DistroName::Debian | DistroName::Ubuntu => apt::default_mirror(distro),
                 DistroName::Alpine => alpine::DEFAULT_MIRROR,
+                DistroName::Gentoo => gentoo::DEFAULT_MIRROR,
                 DistroName::Arch => ARCH_MIRROR,
             }
         },

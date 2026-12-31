@@ -8,7 +8,7 @@ use std::{
 use super::{
     app::{End, Picker},
     draft::Draft,
-    form::{self, Field, Kind},
+    form::{self, Field, Kind, Page},
     question,
     text::Text,
 };
@@ -280,16 +280,10 @@ pub(super) fn run(
     for line in draft.overview(&plain.text) {
         writeln!(plain.output, "{line}")?;
     }
-    let questions: Vec<_> = draft
-        .pages()
-        .into_iter()
-        .flat_map(|page| page.fields.iter().map(move |field| (page, field)))
-        // They can't be answered, and hearing each one takes time.
-        .filter(|(_, field)| !draft.is_read_only(field))
-        .collect();
     let mut position = 0;
     let mut page_shown = "";
-    while let Some((page, field)) = questions.get(position).copied() {
+    // Looked for each time, because an answer can add questions after it.
+    while let Some((page, field)) = questions(draft).get(position).copied() {
         if page.id != page_shown {
             page_shown = page.id;
             let name = plain.text.get(&format!("page-{}", page.id));
@@ -315,6 +309,17 @@ pub(super) fn run(
     })?;
     let agreed = plain.read()?.as_deref() == Some("y");
     Ok(if agreed { End::Install } else { End::Quit })
+}
+
+/// Returns every question with its page. Those that can't be answered are left out, because hearing
+/// each one takes time.
+fn questions(draft: &Draft) -> Vec<(&'static Page, &'static Field)> {
+    draft
+        .pages()
+        .into_iter()
+        .flat_map(|page| page.fields.iter().map(move |field| (page, field)))
+        .filter(|(_, field)| !draft.is_read_only(field))
+        .collect()
 }
 
 #[cfg(test)]
@@ -366,7 +371,7 @@ mod tests {
     #[test]
     fn numbers_choose_and_enter_keeps() {
         // Omarchy, then Arch, then keep the release.
-        let (end, draft, output) = run_with("15\n2\n\nq\n");
+        let (end, draft, output) = run_with("16\n2\n\nq\n");
         assert_eq!(end, End::Quit);
         assert_eq!(
             draft.document(),
@@ -387,11 +392,18 @@ mod tests {
     }
 
     #[test]
+    fn choosing_gentoo_asks_about_it_next() {
+        // No preset, then Gentoo, no release, and then its own page.
+        let (_, _, output) = run_with("\n7\n\nq\n");
+        assert!(output.contains("== Build your own =="), "{output}");
+    }
+
+    #[test]
     fn beginner_mode_explains_and_lists_recommended_choices_first() {
         // No preset, then show every distro, then choose the first one.
         let (_, draft, output) = run_as("\na\n2\nq\n", true);
         assert!(output.contains("  2. ubuntu (recommended)"), "{output}");
-        assert!(output.contains("3 more choices"), "{output}");
+        assert!(output.contains("4 more choices"), "{output}");
         // The help about the question, without asking for it.
         let help = explain("distro.name").unwrap().summary;
         assert!(output.contains(&help), "{output}");

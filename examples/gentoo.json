@@ -1,0 +1,13 @@
+{
+  "$schema": "../schema/tuxsculpt.schema.json",
+  "extends": "build-your-own",
+  "disk": { "target": "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000000" },
+  "gentoo": {
+    "use": ["-bluetooth"],
+    "package_use": { "media-video/mpv": ["pipewire"] },
+    "testing_packages": ["app-editors/neovim"],
+    "jobs": 8,
+    "accept_licenses": ["linux-fw-redistributable"]
+  },
+  "apps": { "catalog": ["neovim"], "custom": { "portage": ["media-video/mpv"] } }
+}

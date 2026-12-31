@@ -152,6 +152,8 @@ impl Computer {
     }
 
     fn systemctl(&self, args: &[&str]) -> String {
+        // The services of the system and of its users are in 1 list here.
+        let args = args.strip_prefix(&["--global"]).unwrap_or(args);
         let mut services = self.services.borrow_mut();
         let names = args.iter().skip_while(|arg| **arg != "--").skip(1);
         let names = names.map(|name| (*name).to_owned());
@@ -564,6 +566,33 @@ fn switching_the_clock_sync_off_turns_off_its_service() {
     assert!(!computer.services.borrow().contains(&service));
     computer.undo(None).unwrap();
     assert!(computer.services.borrow().contains(&service));
+}
+
+#[test]
+fn replacing_pipewire_on_gentoo_turns_off_what_starts_it_for_each_user() {
+    let setup = |server: &str| json!({ "distro": { "name": "gentoo" }, "gentoo": { "accept_licenses": ["intel-ucode", "linux-fw-redistributable"] }, "init": "systemd", "audio": { "server": server } });
+    let computer = Computer::new(&setup("pipewire"));
+    let units = [
+        "pipewire.socket",
+        "pipewire-pulse.socket",
+        "wireplumber.service",
+    ];
+    let chosen = computer.root.path().join("var/lib/portage/world");
+    fs::create_dir_all(chosen.parent().unwrap()).unwrap();
+    fs::write(chosen, "media-video/pipewire\n").unwrap();
+    let are_on = || units.map(|unit| computer.services.borrow().contains(unit));
+    computer
+        .services
+        .borrow_mut()
+        .extend(units.map(str::to_owned));
+    computer.apply(&setup("pulseaudio"));
+    assert_eq!(are_on(), [false; 3]);
+    // They can't be turned off anymore once their package is gone.
+    let lines = computer.lines.borrow().clone();
+    let position = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+    assert!(position("--global disable") < position("emerge --depclean"));
+    computer.undo(None).unwrap();
+    assert_eq!(are_on(), [true; 3]);
 }
 
 #[test]
@@ -1246,7 +1275,12 @@ fn arch_updates_every_package() {
     let updated = computer.upgrade(None).unwrap();
     assert!(updated.did_change && !updated.reboot_required);
     assert!(computer.ran("pacman --sync --sysupgrade"));
-    computer.undo(None).unwrap();
+    let planned = computer.managed().plan_undo(None).unwrap();
+    let warnings: Vec<_> = planned.warnings.iter().map(|found| found.code).collect();
+    assert_eq!(warnings, ["packages_stay_new"]);
+    // The result says it too, because not everyone looks at the plan first.
+    let undone = computer.undo(None).unwrap();
+    assert_eq!(undone.warnings, planned.warnings);
     assert_eq!(computer.state().changes, [0; 0]);
 }
 

@@ -87,6 +87,8 @@ pub enum PackageManager {
     Dnf,
     /// Alpine.
     Apk,
+    /// Gentoo. Package names need their category, such as `app-editors/nano`.
+    Portage,
     /// Flatpak.
     Flatpak,
     /// Snap.

@@ -1,0 +1,28 @@
+---
+source: src/wizard/view.rs
+expression: "screen(&mut app, 80, 24)"
+---
+╭tuxsculpt─────────────╮╭Build your own · Step 3 of 23─────────────────────────╮
+│✓ Preset              ││Packages              Not set                         │
+│✓ Distro              ││C library             Not set                         │
+│● Build your own      ││Extra protection      Not set                         │
+│○ Disk                ││Features (USE flags)  -X                              │
+│○ Encryption          ││Compiler options      Not set                         │
+│○ Dual-boot           ││Compile jobs          Not set                         │
+│○ Kernel and init     ││Use testing versions  Not set                         │
+│○ Boot                ││Testing versions of   Not set                         │
+│○ Language            ││Licenses you accept   Not set                         │
+│○ Graphics            ││                                                      │
+│○ Hardware            ││                                                      │
+│○ Network and sound   │╰──────────────────────────────────────────────────────╯
+│○ Desktop             │╭Help──────────────────────────────────────────────────╮
+│○ Shell               ││Where packages come from. prebuilt when no config sets│
+│○ Fonts and themes    ││it.                                                   │
+│○ Dotfiles            ││                                                      │
+│○ Apps                ││                                                      │
+│○ Programming         ││                                                      │
+│○ Security            ││                                                      │
+╰──────────────────────╯╰──────────────────────────────────────────────────────╯
+! 2 to fix: disk.target: The config doesn't say where to install. Set it to a   
+disk, like "/dev/disk/by-id/…", or to "image". Run "tuxsculpt detect" to list   
+↑↓ move  Enter change  Tab next step  ? help  s save  q quit  F3 beginner mode

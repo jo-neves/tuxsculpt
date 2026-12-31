@@ -12,7 +12,7 @@ use std::{
 use jiff::civil::Date;
 use tuxsculpt::{
     catalog::{Availability, Catalog, Entry, Extra, Route, Source, Target},
-    config::system::{DistroName, Firmware},
+    config::system::{DistroName, Firmware, Init},
     resolve::CURRENT_NVIDIA_BRANCH,
 };
 
@@ -147,6 +147,8 @@ fn targets(today: Date) -> Vec<Target> {
                 firmware: Firmware::Uefi,
                 x86_level: None,
                 is_apple_silicon: false,
+                init: default_init(distro),
+                is_musl: distro == DistroName::Alpine,
             };
             let mac = has_macs.then(|| Target {
                 is_apple_silicon: true,
@@ -157,6 +159,14 @@ fn targets(today: Date) -> Vec<Target> {
         }
     }
     found
+}
+
+/// Returns the init system that a distro uses unless the config says otherwise.
+fn default_init(distro: DistroName) -> Init {
+    match distro {
+        DistroName::Alpine | DistroName::Gentoo => Init::Openrc,
+        _ => Init::Systemd,
+    }
 }
 
 fn part_names(targets: &[Target]) -> Vec<String> {
@@ -190,10 +200,16 @@ fn every_source(entry: &Entry, target: &Target) -> BTreeSet<Source> {
     let levels = std::iter::once(None).chain(entry.x86_levels.iter().copied().map(Some));
     let mut found = BTreeSet::new();
     for x86_level in levels {
-        for firmware in [Firmware::Uefi, Firmware::Bios] {
+        let firmwares = [Firmware::Uefi, Firmware::Bios];
+        let inits = [target.init, Init::Systemd];
+        for (firmware, init) in firmwares
+            .iter()
+            .flat_map(|&one| inits.map(|init| (one, init)))
+        {
             let target = Target {
                 x86_level,
                 firmware,
+                init,
                 ..target.clone()
             };
             for route in [Route::Mise, Route::Native] {
@@ -348,6 +364,8 @@ mod tests {
             firmware: Firmware::Uefi,
             x86_level: None,
             is_apple_silicon: false,
+            init: default_init(distro),
+            is_musl: distro == DistroName::Alpine,
         }
     }
 

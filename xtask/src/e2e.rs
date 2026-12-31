@@ -223,6 +223,9 @@ pub(crate) fn prepare(live: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
+/// How long an install can take. Gentoo may compile much of what it installs.
+pub(crate) const INSTALL_LIMIT: Duration = Duration::from_hours(3);
+
 pub(crate) fn secrets() -> String {
     format!("env tuxsculpt_e2e_user={PASSWORD} tuxsculpt_e2e_disk={PASSPHRASE}")
 }
@@ -361,8 +364,7 @@ fn starts(root: &Path, setup: &Setup, encrypted: bool) -> Result<(), String> {
     step(&format!("Checking the installed system: {}", setup.name));
     let mut vm = Vm::start(root, setup)?;
     if encrypted {
-        vm.expect(&["nter passphrase"], Duration::from_mins(3))?;
-        vm.send(&format!("{PASSPHRASE}\n"))?;
+        vm.unlock(PASSPHRASE, Duration::from_mins(3))?;
     }
     vm.log_in(USER, Some(PASSWORD))?;
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))?;

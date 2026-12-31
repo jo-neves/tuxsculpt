@@ -97,7 +97,8 @@ impl Draft {
 
     /// Returns the pages to ask about.
     pub(super) fn pages(&self) -> Vec<&'static Page> {
-        form::pages(self.is_change(), self.hardware.as_ref())
+        let distro = self.value("distro.name").and_then(Value::as_str);
+        form::pages(self.is_change(), self.hardware.as_ref(), distro)
     }
 
     /// Returns whether a question can't be answered, because only a new install could change it, or

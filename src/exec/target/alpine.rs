@@ -135,13 +135,6 @@ pub(super) fn bootstrap(
     if let Some(keymap) = keymap {
         set_keymap(chroot, keymap)?;
     }
-    let network = resolved.config.network.as_ref();
-    if network.and_then(|network| network.manager).is_none() {
-        // Without a manager, nothing else would connect. eudev keeps the kernel's names.
-        let wired = "auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n";
-        chroot.write("/etc/network/interfaces", "0644", wired)?;
-        Openrc::enable_in(chroot, BOOT, &["networking"])?;
-    }
     add_serial_consoles(chroot, resolved)?;
     // The kernel package builds the initramfs, so this comes first.
     chroot.write(
@@ -314,6 +307,13 @@ pub(super) fn configure_locale(chroot: Chroot, locale: &Locale) -> Result<(), Fa
     Ok(())
 }
 
+/// Sets up the first wired connection, for a system without a network manager.
+pub(super) fn connect(chroot: Chroot) -> Result<(), Failure> {
+    // eudev keeps the kernel's names.
+    let wired = "auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n";
+    chroot.write("/etc/network/interfaces", "0644", wired)
+}
+
 /// Sets the computer's name and its DNS servers.
 pub(super) fn configure_network(chroot: Chroot, network: &Network) -> Result<(), Failure> {
     system::configure_network(chroot, Init::Openrc, network)?;
@@ -460,10 +460,7 @@ mod tests {
         let runner = booted(&json!({}), None);
         for (runlevel, expected) in [
             ("sysinit", ["devfs", "udev", "hwdrivers"].as_slice()),
-            (
-                "boot",
-                &["hostname", "modules", "swap", "machine-id", "networking"],
-            ),
+            ("boot", &["hostname", "modules", "swap", "machine-id"]),
             ("default", &["udev-postmount", "acpid"]),
             ("shutdown", &["killprocs", "mount-ro", "savecache"]),
         ] {
@@ -550,17 +547,14 @@ mod tests {
     }
 
     #[test]
-    fn a_wired_connection_works_without_a_network_manager() {
-        let runner = booted(&json!({}), None);
+    fn a_wired_connection_gets_an_address_automatically() {
+        let runner = Recorder::default();
+        connect(Chroot { runner: &runner }).unwrap();
         assert!(
             runner
                 .find("/etc/network/interfaces")
                 .has_input("auto eth0\niface eth0 inet dhcp\n")
         );
-        // It would compete for the same connection.
-        let managed = booted(&json!({ "network": { "manager": "networkmanager" } }), None);
-        assert!(!managed.lines().concat().contains("/etc/network/interfaces"));
-        assert!(!services(&managed, "boot").contains(&"networking".to_owned()));
     }
 
     #[test]

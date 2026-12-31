@@ -126,7 +126,7 @@ mod tests {
             );
             assert_eq!(chosen(distro, &json!({}), false), None, "{distro}");
         }
-        for distro in ["arch", "alpine"] {
+        for distro in ["arch", "alpine", "gentoo"] {
             assert_eq!(chosen(distro, &json!({}), true), None, "{distro}");
         }
         assert!(resolved("debian", &json!({}), true).has("boot.secure_boot.shim"));

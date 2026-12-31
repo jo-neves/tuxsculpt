@@ -21,6 +21,8 @@ pub(super) type Listing = BTreeMap<String, BTreeSet<String>>;
 const MAIN: &str = "main";
 /// Every distro has thousands of packages, so fewer means that the list is incomplete.
 const MIN_PACKAGES: usize = 1000;
+/// The packages that Gentoo only has versions of that it's still testing.
+const TESTING: &str = "testing";
 const ATTEMPTS: u32 = 3;
 /// Doubles after each failed attempt.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
@@ -29,6 +31,9 @@ const FIRST_WAIT: Duration = Duration::from_secs(5);
 /// package, or is in a repo that `tuxsculpt` can't add.
 pub(super) fn place<'a>(target: &Target, source: &'a Source) -> Option<(&'a str, &'a str)> {
     let (repo, package) = match source {
+        Source::Package(name) if target.distro == DistroName::Gentoo && is_testing(name) => {
+            return Some((TESTING, name));
+        }
         Source::Package(name) => return Some((MAIN, name)),
         Source::Repo { repo, package } => (repo.as_str(), package.as_str()),
         _ => return None,
@@ -46,6 +51,12 @@ pub(super) fn place<'a>(target: &Target, source: &'a Source) -> Option<(&'a str,
         _ => Catalog::get().repo(repo)?.has_sources(target.distro),
     };
     is_added.then_some((repo, name))
+}
+
+/// Returns whether the catalog says that Gentoo is still testing a package.
+fn is_testing(name: &str) -> bool {
+    let mut entries = Catalog::get().entries();
+    entries.any(|(_, entry)| entry.testing.iter().any(|testing| testing == name))
 }
 
 /// An extra repo to list, with the keys that sign it.
@@ -191,6 +202,7 @@ fn image(target: &Target) -> String {
         DistroName::Ubuntu => "ubuntu",
         DistroName::Fedora => "fedora",
         DistroName::Alpine => "alpine",
+        DistroName::Gentoo => return "docker.io/gentoo/stage3:amd64-openrc".to_owned(),
     };
     format!("docker.io/library/{distro}:{}", target.release)
 }
@@ -278,9 +290,36 @@ done
                 wanted.join(" ")
             );
         }
+        DistroName::Gentoo => script.push_str(GENTOO_SCRIPT),
     }
     script
 }
+
+/// Lists Gentoo's packages, with and without their slots: first the ones with a version that isn't
+/// being tested anymore.
+const GENTOO_SCRIPT: &str = r##"emerge-webrsync >&2
+cd /var/db/repos/gentoo/metadata/md5-cache
+grep -rE '^(KEYWORDS|SLOT)=' . | awk '
+{
+  split($0, line, ":")
+  package = substr(line[1], 3)
+  sub(/-[0-9][^-]*(-r[0-9]+)?$/, "", package)
+  value = substr($0, length(line[1]) + 2)
+  if (value ~ /^SLOT=/) slots[line[1]] = substr(value, 6)
+  else if (value ~ /[= ]amd64( |$)/) stable[line[1]] = package
+  else if (value ~ /~amd64( |$)/) testing[line[1]] = package
+}
+END {
+  print "# main"
+  for (file in stable) {
+    has_stable[stable[file]] = 1
+    print stable[file]
+    print stable[file] ":" slots[file]
+  }
+  print "# testing"
+  for (file in testing) if (!(testing[file] in has_stable)) print testing[file]
+}'
+"##;
 
 /// Adds a command that writes `text` to a file.
 fn write_file(script: &mut String, path: &str, text: &str) {
@@ -422,6 +461,7 @@ fn repo_of(target: &Target, added: &[Added], heading: &str) -> String {
         .and_then(|rest| rest.rsplit_once('-'));
     match (target.distro, heading) {
         (DistroName::Arch, "multilib") => "multilib",
+        (DistroName::Gentoo, TESTING) => TESTING,
         (DistroName::Arch, _) if added.iter().any(|added| added.id == heading) => heading,
         (DistroName::Fedora, _) if heading.starts_with("rpmfusion") => "rpmfusion",
         _ => id.map_or(MAIN, |(id, _)| id),
@@ -490,6 +530,24 @@ mod tests {
         ] {
             assert_eq!(listing[repo], BTreeSet::from([name.to_owned()]), "{repo}");
         }
+    }
+
+    #[test]
+    fn packages_that_gentoo_still_tests_are_listed_apart() {
+        let gentoo = target(DistroName::Gentoo, "");
+        let package = |name: &str| Source::Package(name.to_owned());
+        let limine = package("sys-boot/limine");
+        assert_eq!(
+            place(&gentoo, &limine),
+            Some(("testing", "sys-boot/limine"))
+        );
+        let nano = package("app-editors/nano");
+        assert_eq!(place(&gentoo, &nano), Some(("main", "app-editors/nano")));
+        let output = "# main\nx11-drivers/nvidia-drivers:0/580\n# testing\nsys-boot/limine\n";
+        let listing = parse(&gentoo, &[], output);
+        assert!(listing["main"].contains("x11-drivers/nvidia-drivers:0/580"));
+        assert!(listing["testing"].contains("sys-boot/limine"));
+        assert!(!listing["main"].contains("sys-boot/limine"));
     }
 
     #[test]

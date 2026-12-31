@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::{
     e2e::{
-        AGREE, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted, new_disk,
-        prepare, secrets, share_login, step, write,
+        AGREE, INSTALL_LIMIT, LABEL, PASSWORD, SHARED, USER, build, contains, folder, is_unmounted,
+        new_disk, prepare, secrets, share_login, step, write,
     },
     vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm, WAITS_FOR_TOR},
 };
@@ -38,6 +38,13 @@ struct Desktop {
     checks: &'static [&'static str],
 }
 
+impl Desktop {
+    /// Returns whether `OpenRC` starts it.
+    fn has_openrc(&self) -> bool {
+        self.distro == "alpine" || self.config["init"] == "openrc"
+    }
+}
+
 /// Returns every desktop the tests install.
 fn desktops() -> Vec<Desktop> {
     [
@@ -49,6 +56,7 @@ fn desktops() -> Vec<Desktop> {
         presets_on_debian(),
         alpine(),
         alpine_x11(),
+        gentoo(),
     ]
     .into_iter()
     .flatten()
@@ -528,6 +536,56 @@ fn alpine() -> Vec<Desktop> {
     ]
 }
 
+/// Desktops on Gentoo, one with each init.
+fn gentoo() -> Vec<Desktop> {
+    let licenses = json!({ "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] });
+    vec![
+        Desktop {
+            name: "gentoo-kde",
+            distro: "gentoo",
+            config: json!({
+                "init": "openrc",
+                "gentoo": licenses,
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["kde"], "display_manager": "sddm" },
+                "shell": { "profile": "fish-friendly" },
+                "themes": { "theme": "catppuccin", "flavor": "mocha" },
+                "apps": { "catalog": ["neovim"] },
+            }),
+            sign_in: "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser=plantedana\\nSession=plasma\\n' > /etc/sddm.conf.d/e2e.conf",
+            process: "plasmashell",
+            checks: &[
+                "getent passwd plantedana | cut -d: -f7 | grep -x /usr/bin/fish",
+                "fish -i -c 'functions -q fish_prompt; and alias' | grep eza",
+                "grep -x ColorScheme=Tuxsculpt ~/.config/kdeglobals",
+                "grep tuxsculpt.svg ~/.config/plasma-org.kde.plasma.desktop-appletsrc && ! test -e ~/.config/autostart/tuxsculpt-theme.desktop",
+                "nvim --headless '+lua io.write(string.format(\"%06x\", vim.api.nvim_get_hl(0, {name=\"Normal\"}).bg))' +qa 2>&1 | grep 1e1e2e",
+            ],
+        },
+        Desktop {
+            name: "gentoo-sway",
+            distro: "gentoo",
+            config: json!({
+                "init": "systemd",
+                "gentoo": licenses,
+                "network": { "manager": "networkmanager" },
+                "audio": { "server": "pipewire" },
+                "desktop": { "environments": ["sway"], "display_manager": "greetd" },
+                "shell": { "desktop_shell": "waybar" },
+                "themes": { "theme": "tokyo-night" },
+            }),
+            sign_in: "rm -f /run/greetd.run; printf '\\n[initial_session]\\ncommand = \"sway\"\\nuser = \"plantedana\"\\n' >> /etc/greetd/config.toml",
+            process: "sway",
+            checks: &[
+                "pgrep -f polkit-mate-authentication-agent-1 && pgrep -x waybar",
+                "test \"$(pgrep -x swaybg | wc -l)\" = 1 && pgrep -f 'swaybg.*tuxsculpt.svg'",
+                "SWAYSOCK=\"$(ls /run/user/$(id -u)/sway-ipc.*.sock)\" swaymsg -t get_inputs | grep Portuguese",
+            ],
+        },
+    ]
+}
+
 /// The Alpine desktops that start an X11 session.
 fn alpine_x11() -> Vec<Desktop> {
     vec![
@@ -774,10 +832,11 @@ fn start_live(
 fn install(live: &mut Vm, name: &str) -> Result<(), String> {
     step(&format!("Installing: {name}"));
     // The other distros need debootstrap or dnf, which the live system doesn't have.
-    let result = live.run(&format!(
+    let command = format!(
         "{} tuxsculpt apply -c {name}.json {AGREE} --auto-install-tools",
         secrets()
-    ));
+    );
+    let result = live.run_within(&command, INSTALL_LIMIT);
     // The folder is a read-only copy, so this goes to the console's log instead.
     if result.is_err() {
         // Keeps the install's own error if the log can't be read either.
@@ -826,7 +885,7 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
     vm.run(&format!("echo {PASSWORD} | sudo -S true"))?;
     let result = signs_in(root, &mut vm, desktop);
     // The disk can't be read from here, so the reasons go to the console's log.
-    let reasons = if desktop.distro == "alpine" {
+    let reasons = if desktop.has_openrc() {
         "sudo rc-status --all; sudo tail -n 150 /var/log/messages; ps -o user,pid,args | tail -n 60; \
          sudo tail -n 40 /var/log/Xorg.0.log /var/log/lightdm/lightdm.log /var/log/sddm.log 2>/dev/null || true"
     } else {
@@ -847,10 +906,15 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
 /// Checks the sign-in screen, signs in and runs the desktop's checks.
 fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
     let name = desktop.name;
-    let is_alpine = desktop.distro == "alpine";
+    let has_openrc = desktop.has_openrc();
     let manager = desktop.config["desktop"]["display_manager"].as_str();
-    let manager = manager.unwrap_or_default();
-    if is_alpine {
+    // 1 service starts every sign-in screen on Gentoo.
+    let manager = if desktop.distro == "gentoo" {
+        "display-manager"
+    } else {
+        manager.unwrap_or_default()
+    };
+    if has_openrc {
         // Only root's `PATH` always has these programs.
         vm.run("sudo sh -ec 'for level in sysinit boot default; do rc-status $level; done' > services.txt")?;
         vm.run("grep started services.txt && ! grep -E 'stopped|crashed|inactive' services.txt")?;
@@ -868,7 +932,7 @@ fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
         "sudo sh -c \"{}\"",
         desktop.sign_in.replace('"', "\\\"")
     ))?;
-    if is_alpine {
+    if has_openrc {
         // SDDM's service waits for its sign-in screen, which signing in automatically skips, and
         // then reports a failure. The desktop's own process shows whether it worked.
         vm.run(&format!("sudo rc-service {manager} restart || true"))?;
@@ -887,7 +951,7 @@ fn signs_in(root: &Path, vm: &mut Vm, desktop: &Desktop) -> Result<(), String> {
         "started=$(sed 's/.*) //' /proc/$(pgrep -u {USER} -x {process} | head -1)/stat | cut -d' ' -f20); \
          test $(($(cut -d. -f1 /proc/uptime) - started / 100)) -ge 20"
     ))?;
-    if is_alpine {
+    if has_openrc {
         // Apps made for PulseAudio connect here.
         vm.run("pgrep -x wireplumber && test -S /run/user/$(id -u)/pulse/native")?;
         vm.run("loginctl list-sessions --no-legend | grep seat0")?;

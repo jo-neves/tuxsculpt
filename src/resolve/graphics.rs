@@ -148,6 +148,7 @@ fn from_policy(
     }
     let can_use_nvidia = match distro {
         DistroName::Alpine => false,
+        DistroName::Gentoo => !super::is_musl(config, distro),
         DistroName::Fedora => allows_repo(config, "rpmfusion"),
         DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => true,
     };

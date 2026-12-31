@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn distro_names_are_lowercase() {
         assert_eq!(parse_distro("arch"), Ok(DistroName::Arch));
-        let error = parse_distro("gentoo").unwrap_err();
+        let error = parse_distro("slackware").unwrap_err();
         assert!(error.contains("alpine"), "{error}");
     }
 }

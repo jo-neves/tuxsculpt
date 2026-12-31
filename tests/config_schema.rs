@@ -383,3 +383,37 @@ fn ip_addresses_match_the_standard_library() {
         }
     }
 }
+
+#[test]
+fn gentoo_options_are_checked() {
+    assert_accepted(
+        "gentoo",
+        &json!({ "gentoo": {
+            "hardened": true,
+            "packages": "compile",
+            "testing": false,
+            "testing_packages": ["app-editors/neovim"],
+            "use": ["wayland", "-X"],
+            "package_use": { "media-video/mpv": ["pipewire", "-cuda"] },
+            "cflags": "-O2 -pipe -march=native",
+            "jobs": 4,
+            "accept_licenses": ["linux-fw-redistributable", "@BINARY-REDISTRIBUTABLE"],
+        } }),
+    );
+    for wrong in [
+        json!({ "use": ["way land"] }),
+        json!({ "use": ["\"; rm"] }),
+        json!({ "package_use": { "mpv": ["pipewire"] } }),
+        json!({ "package_use": { "media-video/mpv": ["$(id)"] } }),
+        json!({ "testing_packages": ["neovim"] }),
+        // These files are read like a shell script.
+        json!({ "cflags": "-O2 $(id)" }),
+        json!({ "cflags": "-O2\"" }),
+        json!({ "cflags": "O2" }),
+        json!({ "accept_licenses": ["*"] }),
+        json!({ "jobs": 0 }),
+        json!({ "packages": "both" }),
+    ] {
+        assert_rejected(&json!({ "gentoo": wrong }));
+    }
+}

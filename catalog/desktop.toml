@@ -5,7 +5,10 @@
 ["desktop"]
 install.any = []
 install.alpine = ["dbus", "elogind", "polkit-elogind", "font-dejavu"]
+install.gentoo = ["media-fonts/dejavu"]
+without_systemd.gentoo = ["sys-apps/dbus", "sys-auth/elogind", "sys-auth/polkit", "media-fonts/dejavu"]
 services.alpine = ["dbus", "elogind"]
+init_scripts.gentoo = ["dbus", "elogind"]
 
 ["desktop.environments.kde"]
 details = "A full desktop that looks familiar to Windows users, with many settings."
@@ -21,6 +24,7 @@ install.fedora = ["plasma-desktop", "plasma-workspace", "konsole", "sddm-breeze"
 install.alpine = ["plasma-desktop-meta", "dolphin", "konsole", "sddm-breeze"]
 # Its Discover needs a library that the release doesn't have, so the rest is named.
 install."alpine@3.22" = ["plasma-desktop", "plasma-workspace", "systemsettings", "plasma-nm", "plasma-pa", "kscreen", "powerdevil", "bluedevil", "dolphin", "konsole", "sddm-breeze"]
+install.gentoo = ["kde-plasma/plasma-meta", "kde-apps/konsole", "kde-apps/dolphin"]
 
 ["desktop.environments.gnome"]
 details = "A full desktop with a simple layout and few settings. The default on Ubuntu and Fedora Workstation."
@@ -30,6 +34,7 @@ install.debian = ["gnome-core"]
 install.ubuntu = ["gnome-core"]
 install.fedora = ["gnome-shell", "gnome-session", "gnome-control-center", "gnome-software", "gnome-disk-utility", "gnome-system-monitor", "gnome-text-editor", "gnome-calculator", "loupe", "nautilus", "ptyxis", "xdg-user-dirs-gtk", "desktop-backgrounds-gnome"]
 install.alpine = ["gnome"]
+install.gentoo = ["gnome-base/gnome"]
 
 ["desktop.environments.xfce"]
 details = "A light, traditional desktop."
@@ -43,6 +48,7 @@ install."debian@12" = ["xfce4", "librsvg2-common", "xfce4-notifyd", "policykit-1
 install.ubuntu = ["xfce4", "librsvg2-common", "xfce4-notifyd", "mate-polkit"]
 install.fedora = ["xfce4-session", "xfdesktop", "xfce4-panel", "xfce4-terminal"]
 install.alpine = ["xfce4", "xfce4-terminal", "xfce4-screensaver", "gvfs", "adwaita-icon-theme", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
+install.gentoo = ["xfce-base/xfce4-meta", "x11-terms/xfce4-terminal", "xfce-extra/xfce4-notifyd", "gnome-base/librsvg", "x11-base/xorg-server", "x11-apps/xinit"]
 
 ["desktop.environments.lxqt"]
 details = "A very light desktop."
@@ -52,6 +58,7 @@ install.ubuntu = ["lxqt"]
 install.fedora = ["lxqt-session", "lxqt-panel", "qterminal"]
 # LXQt uses the Breeze icons, but its package doesn't bring them.
 install.alpine = ["lxqt-desktop", "breeze-icons", "openbox", "qterminal", "gvfs", "udisks2", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
+install.gentoo = ["lxqt-base/lxqt-meta", "x11-terms/qterminal", "x11-wm/openbox", "x11-base/xorg-server", "x11-apps/xinit"]
 
 ["desktop.environments.cinnamon"]
 details = "A traditional desktop with a start menu, made by Linux Mint."
@@ -60,6 +67,7 @@ install.arch = ["cinnamon"]
 install.debian = ["cinnamon"]
 install.ubuntu = ["cinnamon"]
 install.fedora = ["cinnamon"]
+install.gentoo = ["gnome-extra/cinnamon"]
 
 ["desktop.environments.mate"]
 details = "Continues the classic GNOME 2 desktop."
@@ -68,6 +76,7 @@ install.debian = ["mate-desktop-environment"]
 install.ubuntu = ["mate-desktop-environment"]
 install.fedora = ["mate-session-manager", "mate-panel", "mate-terminal"]
 install.alpine = ["mate-desktop-environment", "gvfs", "dbus-x11", "xorg-server", "xf86-input-libinput", "xinit"]
+install.gentoo = ["mate-base/mate", "x11-base/xorg-server", "x11-apps/xinit"]
 
 ["desktop.environments.budgie"]
 install.arch = ["budgie-desktop"]
@@ -102,6 +111,7 @@ install."debian@12" = ["sway", "foot", "suckless-tools", "brightnessctl", "xwayl
 install.ubuntu = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 install.fedora = ["sway", "foot", "wmenu", "brightnessctl", "xorg-x11-server-Xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
 install.alpine = ["sway", "foot", "wmenu", "brightnessctl", "xwayland", "xdg-desktop-portal-wlr", "swaybg", "mate-polkit", "xdg-desktop-portal-gtk"]
+install.gentoo = ["gui-wm/sway", "gui-terms/foot", "gui-apps/wmenu", "x11-base/xwayland", "gui-libs/xdg-desktop-portal-wlr", "gui-apps/swaybg", "mate-extra/mate-polkit", "sys-apps/xdg-desktop-portal-gtk"]
 
 ["desktop.environments.niri"]
 details = "Arranges windows in a strip you scroll through."
@@ -117,6 +127,7 @@ install.debian = ["i3-wm", "i3status", "i3lock", "suckless-tools", "alacritty", 
 install.ubuntu = ["i3-wm", "i3status", "i3lock", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
 install.fedora = ["i3", "i3status", "i3lock", "dmenu", "alacritty", "xorg-x11-server-Xorg", "xorg-x11-drv-libinput", "xorg-x11-xinit"]
 install.alpine = ["i3wm"]
+install.gentoo = ["x11-wm/i3", "x11-misc/i3status", "x11-misc/i3lock", "x11-misc/dmenu", "gui-terms/alacritty", "x11-base/xorg-server", "x11-apps/xinit"]
 
 ["desktop.environments.bspwm"]
 install.any = ["bspwm", "sxhkd"]
@@ -125,6 +136,7 @@ install.arch = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-server", "xorg-xin
 install.debian = ["bspwm", "sxhkd", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
 install.ubuntu = ["bspwm", "sxhkd", "suckless-tools", "alacritty", "xserver-xorg", "xinit"]
 install.fedora = ["bspwm", "sxhkd", "dmenu", "alacritty", "xorg-x11-server-Xorg", "xorg-x11-drv-libinput", "xorg-x11-xinit"]
+install.gentoo = ["x11-wm/bspwm", "x11-misc/sxhkd", "x11-misc/dmenu", "gui-terms/alacritty", "x11-base/xorg-server", "x11-apps/xinit"]
 
 ["desktop.environments.river"]
 install.arch = ["river-classic", "foot", "wmenu", "xdg-desktop-portal-wlr", "swaybg", "polkit-gnome", "xdg-desktop-portal-gtk"]
@@ -135,7 +147,10 @@ unsupported.alpine = "Alpine's river doesn't come with the config that tuxsculpt
 ["desktop.display_manager.sddm"]
 pick_if = "You use KDE Plasma or LXQt."
 install.any = ["sddm"]
+install.gentoo = ["gui-apps/sddm"]
+without_systemd.gentoo = ["gui-apps/sddm", "gui-libs/display-manager-init"]
 services.any = ["sddm"]
+init_scripts.gentoo = ["display-manager"]
 
 ["desktop.display_manager.gdm"]
 pick_if = "You use GNOME."
@@ -144,9 +159,12 @@ install.debian = ["gdm3"]
 install.ubuntu = ["gdm3"]
 install.fedora = ["gdm"]
 install.alpine = ["gdm"]
+install.gentoo = ["gnome-base/gdm"]
+without_systemd.gentoo = ["gnome-base/gdm", "gui-libs/display-manager-init"]
 services.any = ["gdm"]
 services.debian = ["gdm3"]
 services.ubuntu = ["gdm3"]
+init_scripts.gentoo = ["display-manager"]
 
 ["desktop.display_manager.lightdm"]
 pick_if = "You use Xfce, Cinnamon, MATE or Budgie."
@@ -156,7 +174,10 @@ install.debian = ["lightdm", "lightdm-gtk-greeter", "xserver-xorg"]
 install.ubuntu = ["lightdm", "lightdm-gtk-greeter", "xserver-xorg"]
 install.fedora = ["lightdm", "lightdm-gtk"]
 install.alpine = ["lightdm", "lightdm-gtk-greeter"]
+install.gentoo = ["x11-misc/lightdm", "x11-misc/lightdm-gtk-greeter"]
+without_systemd.gentoo = ["x11-misc/lightdm", "x11-misc/lightdm-gtk-greeter", "gui-libs/display-manager-init"]
 services.any = ["lightdm"]
+init_scripts.gentoo = ["display-manager"]
 
 ["desktop.display_manager.greetd"]
 pick_if = "You use a window manager such as Hyprland or Sway."
@@ -166,21 +187,29 @@ install.debian = ["greetd", "tuigreet"]
 install.ubuntu = ["greetd", "tuigreet"]
 install.fedora = ["greetd", "tuigreet"]
 install.alpine = ["greetd", "greetd-tuigreet"]
+install.gentoo = ["gui-libs/greetd", "gui-apps/tuigreet"]
+without_systemd.gentoo = ["gui-libs/greetd", "gui-apps/tuigreet", "gui-libs/display-manager-init"]
 unsupported."debian@12" = "Debian 12 doesn't package tuigreet, the sign-in screen that tuxsculpt sets up for greetd."
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package tuigreet, the sign-in screen that tuxsculpt sets up for greetd."
 services.any = ["greetd"]
+init_scripts.gentoo = ["display-manager"]
 
 ["desktop.file_managers.dolphin"]
 install.any = ["dolphin"]
+install.gentoo = ["kde-apps/dolphin"]
 ["desktop.file_managers.nautilus"]
 install.any = ["nautilus"]
+install.gentoo = ["gnome-base/nautilus"]
 ["desktop.file_managers.nemo"]
 install.any = ["nemo"]
+install.gentoo = ["gnome-extra/nemo"]
 ["desktop.file_managers.thunar"]
 install.any = ["thunar"]
 install.fedora = ["Thunar"]
+install.gentoo = ["xfce-base/thunar"]
 ["desktop.file_managers.pcmanfm-qt"]
 install.any = ["pcmanfm-qt"]
+install.gentoo = ["x11-misc/pcmanfm-qt"]
 ["desktop.file_managers.xplorer"]
 unsupported.any = "Xplorer only has test versions."
 ["desktop.file_managers.sigma-file-manager"]
@@ -194,6 +223,7 @@ pinned.files.any = { name = "Sigma-File-Manager-2.3.0-linux.deb", sha256 = "74e3
 ["shell.profile.minimal"]
 pick_if = "You want a plain terminal, or run a server."
 install.any = ["bash"]
+install.gentoo = ["app-shells/bash"]
 
 ["shell.profile.modern-zsh"]
 details = "Adds suggestions, highlighting, fuzzy search and modern versions of common tools."
@@ -207,6 +237,7 @@ unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf
 pick_if = "You're new to the terminal and don't need Bash syntax."
 install.any = ["fish", "starship", "fzf", "zoxide", "eza", "bat"]
 install.fedora = ["fish", "recipe:starship", "fzf", "zoxide", "eza", "bat"]
+install.gentoo = ["app-shells/fish", "app-shells/starship", "app-shells/fzf", "app-shells/zoxide", "sys-apps/eza", "sys-apps/bat"]
 unsupported."debian@12" = "Debian 12 doesn't package Starship, and its fzf is too old for this profile."
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf is too old for this profile."
 
@@ -214,6 +245,7 @@ unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Starship, and its fzf
 install.arch = ["nushell", "starship"]
 install.fedora = ["nushell", "recipe:starship"]
 install.alpine = ["nushell", "starship"]
+install.gentoo = ["app-shells/nushell", "app-shells/starship"]
 
 ["shell.desktop_shell.quickshell"]
 details = "Builds bars and panels with QML."
@@ -225,6 +257,7 @@ install.fedora = ["quickshell"]
 ["shell.desktop_shell.waybar"]
 pick_if = "You use Hyprland, Sway, niri or river and want a simple bar."
 install.any = ["waybar"]
+install.gentoo = ["gui-apps/waybar"]
 
 ["shell.desktop_shell.eww"]
 install.arch = ["aur:eww"]
@@ -237,6 +270,7 @@ install.debian = ["fonts-noto"]
 install.ubuntu = ["fonts-noto"]
 install.fedora = ["google-noto-sans-fonts"]
 install.alpine = ["font-noto"]
+install.gentoo = ["media-fonts/noto"]
 
 ["fonts.families.noto-cjk"]
 summary = "Chinese, Japanese and Korean characters."
@@ -246,6 +280,7 @@ install.debian = ["fonts-noto-cjk"]
 install.ubuntu = ["fonts-noto-cjk"]
 install.fedora = ["google-noto-sans-cjk-fonts"]
 install.alpine = ["font-noto-cjk"]
+install.gentoo = ["media-fonts/noto-cjk"]
 
 ["fonts.families.noto-emoji"]
 summary = "Color emoji."
@@ -254,6 +289,7 @@ install.debian = ["fonts-noto-color-emoji"]
 install.ubuntu = ["fonts-noto-color-emoji"]
 install.fedora = ["google-noto-color-emoji-fonts"]
 install.alpine = ["font-noto-emoji"]
+install.gentoo = ["media-fonts/noto-emoji"]
 
 ["fonts.families.jetbrains-mono"]
 summary = "A clear monospaced font for code."
@@ -262,6 +298,7 @@ install.debian = ["fonts-jetbrains-mono"]
 install.ubuntu = ["fonts-jetbrains-mono"]
 install.fedora = ["jetbrains-mono-fonts"]
 install.alpine = ["font-jetbrains-mono"]
+install.gentoo = ["media-fonts/jetbrains-mono"]
 
 ["fonts.families.jetbrains-mono-nerd"]
 summary = "JetBrains Mono with extra icons, used by many terminal tools."
@@ -271,6 +308,7 @@ install.debian = ["release:https://github.com/ryanoasis/nerd-fonts"]
 install.ubuntu = ["release:https://github.com/ryanoasis/nerd-fonts"]
 install.fedora = ["release:https://github.com/ryanoasis/nerd-fonts"]
 install.alpine = ["font-jetbrains-mono-nerd"]
+install.gentoo = ["release:https://github.com/ryanoasis/nerd-fonts"]
 
 ["fonts.families.inter"]
 summary = "A clean font for menus and text."
@@ -283,10 +321,12 @@ install.alpine = ["font-inter"]
 ["locale.input_method.framework.fcitx5"]
 pick_if = "You use KDE Plasma or a window manager."
 install.any = ["fcitx5"]
+install.gentoo = ["app-i18n/fcitx"]
 
 ["locale.input_method.framework.ibus"]
 pick_if = "You use GNOME."
 install.any = ["ibus"]
+install.gentoo = ["app-i18n/ibus"]
 
 # --- Input method engines: locale.input_method.engines.<framework>.<engine> ---
 ["locale.input_method.engines.fcitx5.mozc"]
@@ -295,42 +335,55 @@ install.arch = ["fcitx5-mozc"]
 install.debian = ["fcitx5-mozc"]
 install.ubuntu = ["fcitx5-mozc"]
 install.fedora = ["fcitx5-mozc"]
+install.gentoo = ["app-i18n/mozc"]
 ["locale.input_method.engines.fcitx5.anthy"]
 summary = "Japanese input. Simpler than Mozc."
 install.any = ["fcitx5-anthy"]
+install.gentoo = ["app-i18n/fcitx-anthy"]
 ["locale.input_method.engines.fcitx5.pinyin"]
 summary = "Chinese input with Pinyin."
 install.any = ["fcitx5-chinese-addons"]
+install.gentoo = ["app-i18n/fcitx-chinese-addons"]
 ["locale.input_method.engines.fcitx5.rime"]
 summary = "Chinese input with many schemes you can customize."
 install.any = ["fcitx5-rime"]
+install.gentoo = ["app-i18n/fcitx-rime"]
 ["locale.input_method.engines.fcitx5.chewing"]
 summary = "Chinese input with Zhuyin."
 install.any = ["fcitx5-chewing"]
+install.gentoo = ["app-i18n/fcitx-chewing"]
 ["locale.input_method.engines.fcitx5.hangul"]
 summary = "Korean input."
 install.any = ["fcitx5-hangul"]
+install.gentoo = ["app-i18n/fcitx-hangul"]
 ["locale.input_method.engines.fcitx5.unikey"]
 summary = "Vietnamese input."
 install.any = ["fcitx5-unikey"]
+install.gentoo = ["app-i18n/fcitx-unikey"]
+testing = ["app-i18n/fcitx-unikey"]
 ["locale.input_method.engines.ibus.mozc"]
 summary = "Japanese input."
 install.debian = ["ibus-mozc"]
 install.ubuntu = ["ibus-mozc"]
 install.fedora = ["ibus-mozc"]
+install.gentoo = ["app-i18n/mozc"]
 ["locale.input_method.engines.ibus.anthy"]
 summary = "Japanese input. Simpler than Mozc."
 install.any = ["ibus-anthy"]
+install.gentoo = ["app-i18n/ibus-anthy"]
 unsupported."ubuntu@24.04" = "Ubuntu 24.04 doesn't package Anthy for IBus. Use \"mozc\" instead."
 ["locale.input_method.engines.ibus.pinyin"]
 summary = "Chinese input with Pinyin."
 install.any = ["ibus-libpinyin"]
+install.gentoo = ["app-i18n/ibus-libpinyin"]
 ["locale.input_method.engines.ibus.rime"]
 summary = "Chinese input with many schemes you can customize."
 install.any = ["ibus-rime"]
+install.gentoo = ["app-i18n/ibus-rime"]
 ["locale.input_method.engines.ibus.hangul"]
 summary = "Korean input."
 install.any = ["ibus-hangul"]
+install.gentoo = ["app-i18n/ibus-hangul"]
 
 ["themes.theme.catppuccin"]
 install.any = []
@@ -339,6 +392,7 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+install.gentoo = ["gui-apps/qt6ct", "gnome-base/librsvg", "gnome-base/dconf"]
 
 ["themes.theme.nord"]
 install.any = []
@@ -347,6 +401,7 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+install.gentoo = ["gui-apps/qt6ct", "gnome-base/librsvg", "gnome-base/dconf"]
 
 ["themes.theme.dracula"]
 install.any = []
@@ -355,6 +410,7 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+install.gentoo = ["gui-apps/qt6ct", "gnome-base/librsvg", "gnome-base/dconf"]
 
 ["themes.theme.gruvbox"]
 install.any = []
@@ -363,6 +419,7 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+install.gentoo = ["gui-apps/qt6ct", "gnome-base/librsvg", "gnome-base/dconf"]
 
 ["themes.theme.tokyo-night"]
 install.any = []
@@ -371,6 +428,7 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+install.gentoo = ["gui-apps/qt6ct", "gnome-base/librsvg", "gnome-base/dconf"]
 
 ["themes.theme.rose-pine"]
 install.any = []
@@ -379,6 +437,7 @@ install.debian = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.ubuntu = ["qt6ct", "librsvg2-common", "dconf-cli"]
 install.fedora = ["adw-gtk3-theme", "qt6ct", "librsvg2", "dconf"]
 install.alpine = ["adw-gtk3", "librsvg", "dconf"]
+install.gentoo = ["gui-apps/qt6ct", "gnome-base/librsvg", "gnome-base/dconf"]
 
 ["themes.theme.mint-y"]
 # Fedora and the AUR package it. Debian and Ubuntu only have the icons.

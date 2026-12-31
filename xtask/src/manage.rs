@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use crate::{
     drift::listing::engine,
     e2e::{
-        AGREE, LABEL, PASSWORD, USER, build, contains, folder, is_unmounted, new_disk, prepare,
-        secrets, share_login, step, write,
+        AGREE, INSTALL_LIMIT, LABEL, PASSWORD, USER, build, contains, folder, is_unmounted,
+        new_disk, prepare, secrets, share_login, step, write,
     },
+    kernels::unlock_sudo,
     vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
 
@@ -32,8 +33,26 @@ const BUILD: &str = "apk add --quiet musl-dev cmake make perl && \
      RUSTUP_TOOLCHAIN=$(ls /usr/local/rustup/toolchains) \
      cargo build --locked --package tuxsculpt --jobs 6";
 /// Files in `/etc` that programs write on their own, so they differ without anyone changing them.
+/// Portage's have the flags that packages needed from each other, and the paths of build tools.
 const OWN_FILES: &str = "ld.so.cache|resolv.conf|adjtime|/etc/(passwd|group|shadow|gshadow|subuid|subgid)-?$|\
-     /etc/\\.updated|/etc/\\.pwd.lock|/etc/pacman.d/gnupg|/etc/ssl/certs|/etc/cups/|printcap";
+     /etc/\\.updated|/etc/\\.pwd.lock|/etc/pacman.d/gnupg|/etc/ssl/certs|/etc/cups/|printcap|\
+     /etc/portage/package.use/zz-autounmask|/etc/sgml/|\
+     /etc/(profile.env|csh.env|environment.d/10-gentoo-env.conf)";
+
+/// Lists Gentoo's packages without the ones that only compiling needs: ready-made packages come back
+/// without them.
+const GENTOO_PACKAGES: &str = "sort /var/lib/portage/world; \
+    unneeded=$(sudo emerge --depclean --pretend --quiet --color=n --with-bdeps=n | sed -n 's/^All selected packages: //p') && \
+    test -n \"$unneeded\" && \
+    ls -d /var/db/pkg/*/* | cut -d/ -f5- | grep -vxFf <(printf '%s\\n' $unneeded | cut -c2-)";
+/// Themed Sway on Gentoo with systemd, which gets KDE and then another sound server. Gentoo refuses
+/// Plasma next to what themes Qt apps on Sway, and its packages don't turn sound on or off.
+const ADDS_KDE: &str = "manage-gentoo-kde";
+const WITH_KDE: &str =
+    "--set 'desktop.environments=[\"sway\",\"kde\"]' --set desktop.display_manager=sddm";
+/// Counts what starts `PipeWire` for each user.
+const PIPEWIRE_LINKS: &str =
+    "find /etc/systemd/user -name 'pipewire*' -o -name 'wireplumber*' | wc -l";
 
 /// A system to install, change and undo.
 struct System {
@@ -47,7 +66,7 @@ struct System {
     packages: &'static str,
 }
 
-const SYSTEMS: [System; 4] = [
+const SYSTEMS: [System; 6] = [
     System {
         name: "manage-arch",
         distro: "arch",
@@ -80,11 +99,40 @@ const SYSTEMS: [System; 4] = [
         loader: "grub",
         packages: "cat /etc/apk/world; apk info | sort",
     },
+    System {
+        name: "manage-gentoo",
+        distro: "gentoo",
+        filesystem: "ext4",
+        has_snapshots: false,
+        loader: "grub",
+        packages: GENTOO_PACKAGES,
+    },
+    System {
+        name: ADDS_KDE,
+        distro: "gentoo",
+        filesystem: "ext4",
+        has_snapshots: false,
+        loader: "grub",
+        packages: GENTOO_PACKAGES,
+    },
 ];
 
 impl System {
     fn is_alpine(&self) -> bool {
         self.distro == "alpine"
+    }
+
+    fn is_gentoo(&self) -> bool {
+        self.distro == "gentoo"
+    }
+
+    /// Returns whether `OpenRC` starts it.
+    fn has_openrc(&self) -> bool {
+        self.is_alpine() || (self.is_gentoo() && !self.adds_kde())
+    }
+
+    fn adds_kde(&self) -> bool {
+        self.name == ADDS_KDE
     }
 
     /// Returns the config to install, or the one to change to.
@@ -94,12 +142,22 @@ impl System {
         } else {
             json!({ "environments": ["xfce"], "display_manager": "lightdm" })
         };
+        let desktop = if self.adds_kde() {
+            json!({ "environments": ["sway"], "display_manager": "greetd" })
+        } else {
+            desktop
+        };
         let app = if is_changed { "btop" } else { "neovim" };
         let snapshots = self.has_snapshots.then(|| json!({ "tool": "snapper" }));
         // Alpine's own shell doesn't tell the console when it's ready.
         let shell = self.is_alpine().then_some("bash");
         json!({
+            "init": self.adds_kde().then_some("systemd"),
+            "themes": self.adds_kde().then(|| json!({ "theme": "tokyo-night" })),
             "distro": { "name": self.distro },
+            "gentoo": self.is_gentoo().then(|| json!({
+                "accept_licenses": ["@BINARY-REDISTRIBUTABLE"],
+            })),
             "disk": {
                 "target": format!("/dev/disk/by-id/virtio-{}", self.name),
                 "filesystem": self.filesystem,
@@ -130,7 +188,7 @@ impl System {
 
     /// Returns the command that lists the services that start with the system.
     fn services(&self) -> &'static str {
-        if self.is_alpine() {
+        if self.has_openrc() {
             "sudo rc-update show -a | sort"
         } else {
             "systemctl list-unit-files --state enabled --no-legend | cut -d' ' -f1 | sort"
@@ -298,10 +356,11 @@ fn install(root: &Path, iso: &Path, shared: &Path, system: &System) -> Result<()
     prepare(&mut live)?;
     // The debug build takes much of the live system's space in memory, and tools need some too.
     live.run("mount -o remount,size=2G /run/archiso/cowspace")?;
-    let result = live.run(&format!(
+    let command = format!(
         "{} tuxsculpt apply -c {name}.json {AGREE} --auto-install-tools",
         secrets()
-    ));
+    );
+    let result = live.run_within(&command, INSTALL_LIMIT);
     if result.is_err()
         && let Ok(log) = live.run("tail -c 6000 /run/tuxsculpt/tuxsculpt.log")
     {
@@ -347,7 +406,13 @@ fn start(root: &Path, shared: &Path, system: &System, disk: &Path) -> Result<Vm,
 /// Checks that the system started completely, with this sign-in screen.
 fn is_running(vm: &mut Vm, system: &System, manager: &str) -> Result<(), String> {
     vm.run(LOOKS_UP_NAMES)?;
-    if system.is_alpine() {
+    if system.has_openrc() {
+        // 1 service starts every sign-in screen on Gentoo.
+        let manager = if system.is_gentoo() {
+            "display-manager"
+        } else {
+            manager
+        };
         vm.run("! sudo rc-status --all | grep -E 'crashed|inactive'")?;
         vm.run(&format!("sudo rc-service {manager} status"))?;
         return Ok(());
@@ -398,6 +463,9 @@ fn changes_and_undoes(root: &Path, shared: &Path, system: &System) -> Result<(),
     let disk = disk(&copies, name);
     fs::copy(self::disk(root, name), &disk)
         .map_err(|error| format!("Couldn't copy {}: {error}.", disk.display()))?;
+    if system.adds_kde() {
+        return adds_kde(root, shared, system, &disk);
+    }
 
     step(&format!("Changing: {name}"));
     let mut vm = start(root, shared, system, &disk)?;
@@ -416,6 +484,66 @@ fn changes_and_undoes(root: &Path, shared: &Path, system: &System) -> Result<(),
     let result = is_back(&mut vm, system);
     explain(&mut vm, result)?;
     vm.power_off()
+}
+
+/// What to do on a system before it restarts.
+type Phase = fn(&mut Vm, &System) -> Result<(), String>;
+
+/// Adds KDE to a themed Sway, replaces the sound server, and undoes both. Restarts after each.
+fn adds_kde(root: &Path, shared: &Path, system: &System, disk: &Path) -> Result<(), String> {
+    let phases: [(&str, Phase); 4] = [
+        ("Adding KDE", |vm, system| {
+            is_running(vm, system, "greetd")?;
+            remember(vm, system, "before")?;
+            vm.run("test -d /var/db/pkg/gui-apps/qt6ct-*")?;
+            vm.run(&format!("test \"$({PIPEWIRE_LINKS})\" -gt 0"))?;
+            applies(vm, system, WITH_KDE)?;
+            vm.run("! test -d /var/db/pkg/gui-apps/qt6ct-*").map(drop)
+        }),
+        ("Replacing the sound server", |vm, system| {
+            is_running(vm, system, "sddm")?;
+            vm.run("command -v plasmashell && command -v sway")?;
+            applies(
+                vm,
+                system,
+                &format!("{WITH_KDE} --set audio.server=pulseaudio"),
+            )?;
+            vm.run(&format!("test \"$({PIPEWIRE_LINKS})\" = 0"))
+                .map(drop)
+        }),
+        ("Undoing both", |vm, system| {
+            is_running(vm, system, "sddm")?;
+            // This user is signed in, so sound would have started.
+            vm.run("! systemctl --user is-active pipewire.socket pipewire-pulse.socket wireplumber.service | grep -x active")?;
+            vm.run("command -v pulseaudio")?;
+            vm.run_within("sudo tuxsculpt undo 1 --yes --json", INSTALL_LIMIT)?;
+            unlock_sudo(vm)
+        }),
+        ("Checking what's left", |vm, system| {
+            is_running(vm, system, "greetd")?;
+            vm.run("! command -v plasmashell && systemctl --user is-active pipewire.socket")?;
+            is_like(vm, system, "before")
+        }),
+    ];
+    for (title, phase) in phases {
+        step(&format!("{title}: {}", system.name));
+        let mut vm = start(root, shared, system, disk)?;
+        let result = phase(&mut vm, system);
+        explain(&mut vm, result)?;
+        vm.power_off()?;
+    }
+    Ok(())
+}
+
+/// Changes the installed system to its config with `changes`, which are options.
+fn applies(vm: &mut Vm, system: &System, changes: &str) -> Result<(), String> {
+    let name = system.name;
+    let result = vm.run_within(
+        &format!("sudo tuxsculpt apply -c {TOOLS}/{name}.json {changes} --yes --json"),
+        INSTALL_LIMIT,
+    )?;
+    unlock_sudo(vm)?;
+    contains(&result, "\"changed\": true")
 }
 
 /// Shows the logs of the sign-in screen and of the last change when a check failed.
@@ -456,11 +584,14 @@ fn changes(vm: &mut Vm, system: &System) -> Result<(), String> {
     // A change that stops can be continued, and blocks others until then.
     let failing = format!("sudo env TUXSCULPT_FAIL_AT=configure.desktop {change}");
     let failed = vm.run_with_code(&failing, 4)?;
+    // Gentoo can compile for longer than sudo stays unlocked.
+    unlock_sudo(vm)?;
     contains(&failed, "--resume")?;
     contains(&failed, "tuxsculpt undo")?;
     let blocked = vm.run_with_code(&format!("sudo {change}"), 3)?;
     contains(&blocked, "unfinished_change")?;
     let output = vm.run(&format!("sudo {change} --resume"))?;
+    unlock_sudo(vm)?;
     contains(&output, "\"changed\": true")?;
     vm.run(
         "command -v btop && command -v sway && ! command -v nvim && ! command -v xfce4-session",
@@ -483,7 +614,7 @@ fn undoes(vm: &mut Vm, system: &System) -> Result<(), String> {
     contains(&plan, limit)?;
     vm.run_with_code("sudo tuxsculpt undo --json", 5)?;
     vm.run("sudo tuxsculpt undo --yes --json")?;
-    Ok(())
+    unlock_sudo(vm)
 }
 
 fn is_back(vm: &mut Vm, system: &System) -> Result<(), String> {
@@ -491,14 +622,33 @@ fn is_back(vm: &mut Vm, system: &System) -> Result<(), String> {
     vm.run("test \"$(uname -n)\" = before && command -v nvim && ! command -v btop")?;
     is_like(vm, system, "before")?;
     contains(&vm.run("sudo tuxsculpt status --json")?, "\"files\": []")?;
-    changes_in_wizard(vm)?;
+    if system.is_gentoo() {
+        updates(vm)?;
+    }
+    changes_in_wizard(vm, system)?;
     vm.run("sudo tuxsculpt forget --yes && ! sudo test -e /var/lib/tuxsculpt/state.json")?;
     vm.run_with_code("sudo tuxsculpt status", 3)?;
     Ok(())
 }
 
+/// Puts an older package on Gentoo, and gets the newest one back with an upgrade. The distros with
+/// releases have their own test.
+fn updates(vm: &mut Vm) -> Result<(), String> {
+    let find = "ls -d /var/db/pkg/sys-apps/less-[0-9]*";
+    vm.run(&format!(
+        "new=$({find}) && sudo emerge --quiet --oneshot \"<${{new#/var/db/pkg/}}\" && old=$({find}) && test \"$old\" != \"$new\""
+    ))?;
+    let plan = vm.run("sudo tuxsculpt system-upgrade --dry-run --json")?;
+    contains(&plan, "\"no_way_back\"")?;
+    vm.run("test -d \"$old\"")?;
+    let result = vm.run("sudo tuxsculpt system-upgrade --yes --json")?;
+    unlock_sudo(vm)?;
+    contains(&result, "\"reboot_required\": false")?;
+    vm.run("! test -d \"$old\" && less --version").map(drop)
+}
+
 /// Changes the computer's name in the wizard, which opens without a command.
-fn changes_in_wizard(vm: &mut Vm) -> Result<(), String> {
+fn changes_in_wizard(vm: &mut Vm, system: &System) -> Result<(), String> {
     let minute = Duration::from_mins(1);
     vm.run("stty rows 40 cols 120")?;
     vm.begin("sudo TERM=xterm tuxsculpt")?;
@@ -506,7 +656,9 @@ fn changes_in_wizard(vm: &mut Vm) -> Result<(), String> {
     // To the page about the network, whose first question is the name. The wizard only draws what
     // changed, so there are no whole words to wait for.
     let pages = |count: usize| "\t".repeat(count);
-    for keys in [&*pages(10), "\r", "-tui\r", &pages(11), "\r"] {
+    // Gentoo has a page of its own before it.
+    let to_network = if system.is_gentoo() { 11 } else { 10 };
+    for keys in [&*pages(to_network), "\r", "-tui\r", &pages(11), "\r"] {
         vm.send(keys)?;
         thread::sleep(Duration::from_secs(2));
     }

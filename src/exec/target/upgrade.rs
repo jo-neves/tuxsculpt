@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 
-use super::{alpine, apt, chroot::Chroot, fedora, system};
+use super::{alpine, apt, chroot::Chroot, fedora, gentoo, system};
 use crate::{config::system::DistroName, exec::Failure, resolve::Resolved};
 
 /// Installs the updates of every package.
@@ -12,6 +12,7 @@ pub(in crate::exec) fn update(chroot: Chroot, distro: DistroName) -> Result<(), 
         DistroName::Debian | DistroName::Ubuntu => apt::update(chroot),
         DistroName::Fedora => fedora::update(chroot),
         DistroName::Alpine => alpine::update(chroot),
+        DistroName::Gentoo => gentoo::update(chroot),
     }
 }
 
@@ -20,7 +21,7 @@ pub(in crate::exec) fn write_repos(chroot: Chroot, resolved: &Resolved) -> Resul
     match resolved.target.distro {
         DistroName::Debian | DistroName::Ubuntu => apt::write_sources(chroot, resolved),
         DistroName::Alpine => alpine::write_repos(chroot, resolved),
-        DistroName::Arch | DistroName::Fedora => Ok(()),
+        DistroName::Arch | DistroName::Fedora | DistroName::Gentoo => Ok(()),
     }
 }
 
@@ -28,7 +29,7 @@ pub(in crate::exec) fn write_repos(chroot: Chroot, resolved: &Resolved) -> Resul
 pub(in crate::exec) fn prepare(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let release = &resolved.target.release;
     match resolved.target.distro {
-        DistroName::Arch => Ok(()),
+        DistroName::Arch | DistroName::Gentoo => Ok(()),
         DistroName::Debian => apt::download_upgrade(chroot),
         DistroName::Ubuntu => apt::prepare_ubuntu_upgrade(chroot, release),
         DistroName::Fedora => fedora::download_upgrade(chroot, release),
@@ -39,7 +40,7 @@ pub(in crate::exec) fn prepare(chroot: Chroot, resolved: &Resolved) -> Result<()
 /// Installs the upgrade. Fedora only does it during the next restart.
 pub(in crate::exec) fn install(chroot: Chroot, distro: DistroName) -> Result<(), Failure> {
     match distro {
-        DistroName::Arch => Ok(()),
+        DistroName::Arch | DistroName::Gentoo => Ok(()),
         DistroName::Debian | DistroName::Ubuntu => apt::upgrade(chroot),
         DistroName::Fedora => fedora::upgrade_at_restart(chroot),
         DistroName::Alpine => alpine::upgrade(chroot),

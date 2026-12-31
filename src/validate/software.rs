@@ -19,7 +19,7 @@ const NEOVIM_DISTRIBUTIONS: &str = "Neovim distributions";
 const ROOT: &str = "root";
 /// Users and groups that the distros create themselves. A new user can't have the name of either,
 /// because each user also gets a group.
-const SYSTEM_ACCOUNTS: [&str; 75] = [
+const SYSTEM_ACCOUNTS: [&str; 76] = [
     "_apt",
     "abuild",
     "adm",
@@ -66,6 +66,7 @@ const SYSTEM_ACCOUNTS: [&str; 75] = [
     "ping",
     "plugdev",
     "polkitd",
+    "portage",
     "power",
     "proc",
     "proxy",
@@ -566,6 +567,7 @@ fn native_manager(manager: PackageManager) -> Option<(&'static str, &'static [Di
         PackageManager::Apt => Some(("apt", &[DistroName::Debian, DistroName::Ubuntu])),
         PackageManager::Dnf => Some(("dnf", &[DistroName::Fedora])),
         PackageManager::Apk => Some(("apk", &[DistroName::Alpine])),
+        PackageManager::Portage => Some(("portage", &[DistroName::Gentoo])),
         PackageManager::Flatpak
         | PackageManager::Snap
         | PackageManager::Homebrew

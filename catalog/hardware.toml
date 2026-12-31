@@ -19,11 +19,13 @@ video_acceleration.debian = ["intel-media-va-driver", "mesa-va-drivers"]
 # Ubuntu's and Fedora's Mesa drivers already include Mesa's video drivers.
 video_acceleration.ubuntu = ["intel-media-va-driver"]
 video_acceleration.fedora = ["libva-intel-media-driver"]
+video_acceleration.gentoo = ["media-libs/libva-intel-media-driver"]
 lib32.arch = ["repo:multilib/lib32-mesa", "repo:multilib/lib32-vulkan-radeon", "repo:multilib/lib32-vulkan-intel"]
 install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
 install.alpine = ["mesa-dri-gallium", "mesa-vulkan-ati", "mesa-vulkan-intel"]
+install.gentoo = ["media-libs/mesa"]
 lib32.debian = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
 lib32.ubuntu = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
 lib32.fedora = ["mesa-libGL.i686", "mesa-dri-drivers.i686", "mesa-vulkan-drivers.i686"]
@@ -38,6 +40,7 @@ install.debian = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.ubuntu = ["libgl1-mesa-dri", "mesa-vulkan-drivers"]
 install.fedora = ["mesa-dri-drivers", "mesa-vulkan-drivers"]
 install.alpine = ["mesa-dri-gallium", "mesa-vulkan-nouveau"]
+install.gentoo = ["media-libs/mesa"]
 lib32.debian = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
 lib32.ubuntu = ["repo:i386/libgl1:i386", "repo:i386/libgl1-mesa-dri:i386", "repo:i386/mesa-vulkan-drivers:i386"]
 lib32.fedora = ["mesa-libGL.i686", "mesa-dri-drivers.i686", "mesa-vulkan-drivers.i686"]
@@ -56,6 +59,7 @@ install.ubuntu = ["nvidia-driver-{nvidia}-open"]
 prebuilt.ubuntu."kernel.official.default" = ["nvidia-driver-{nvidia}-open", "linux-modules-nvidia-{nvidia}-open-generic"]
 prebuilt.ubuntu."kernel.official.hwe" = ["nvidia-driver-{nvidia}-open", "linux-modules-nvidia-{nvidia}-open-generic-hwe-{release}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia"]
+install.gentoo = ["x11-drivers/nvidia-drivers"]
 video_acceleration.debian = ["nvidia-vaapi-driver"]
 video_acceleration.ubuntu = ["nvidia-vaapi-driver"]
 video_acceleration.fedora = ["libva-nvidia-driver"]
@@ -66,6 +70,8 @@ cuda.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-cuda"]
 unsupported.debian = "Debian's open NVIDIA module doesn't compile on its kernel yet (Debian bug 1143204). Use \"nvidia-proprietary\" for GTX 900 to RTX 40 cards, or \"nouveau\" for newer ones."
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
 builds_modules = ["arch", "debian", "ubuntu", "fedora"]
+licenses = ["NVIDIA-2025"]
+needs_glibc = true
 
 ["graphics.gpus.driver.nvidia-proprietary"]
 details = "For GTX 900 to Volta cards. Driver 580 is the last one that supports them."
@@ -79,6 +85,7 @@ install.ubuntu = ["nvidia-driver-{nvidia}"]
 prebuilt.ubuntu."kernel.official.default" = ["nvidia-driver-{nvidia}", "linux-modules-nvidia-{nvidia}-generic"]
 prebuilt.ubuntu."kernel.official.hwe" = ["nvidia-driver-{nvidia}", "linux-modules-nvidia-{nvidia}-generic-hwe-{release}"]
 install.fedora = ["repo:rpmfusion/akmod-nvidia-580xx"]
+install.gentoo = ["x11-drivers/nvidia-drivers:0/580"]
 video_acceleration.debian = ["nvidia-vaapi-driver"]
 video_acceleration.ubuntu = ["nvidia-vaapi-driver"]
 video_acceleration.fedora = ["libva-nvidia-driver"]
@@ -89,6 +96,8 @@ offload.ubuntu = ["nvidia-prime"]
 cuda.fedora = ["repo:rpmfusion/xorg-x11-drv-nvidia-580xx-cuda"]
 unsupported.alpine = "NVIDIA's driver needs glibc, and Alpine uses musl."
 builds_modules = ["arch", "debian", "ubuntu", "fedora"]
+licenses = ["NVIDIA-2025"]
+needs_glibc = true
 
 ["graphics.compute.cuda"]
 details = "Only works with NVIDIA's own driver. Fedora doesn't package CUDA's compiler, so it only gets what runs CUDA apps."
@@ -121,14 +130,17 @@ install.arch = ["ocl-icd", "opencl-mesa"]
 install.debian = ["mesa-opencl-icd"]
 install.ubuntu = ["mesa-opencl-icd"]
 install.fedora = ["ocl-icd", "mesa-libOpenCL"]
+install.gentoo = ["dev-libs/opencl-icd-loader", "media-libs/mesa"]
 
 ["hardware.bluetooth"]
 install.any = ["bluez"]
 install.arch = ["bluez", "bluez-utils"]
+install.gentoo = ["net-wireless/bluez"]
 services.any = ["bluetooth"]
 
 ["hardware.firmware_updates"]
 install.any = ["fwupd"]
+install.gentoo = ["sys-apps/fwupd"]
 
 ["hardware.power.power-profiles-daemon"]
 pick_if = "You want to switch power modes from your desktop's menu."
@@ -136,12 +148,14 @@ install.any = ["power-profiles-daemon"]
 services.any = ["power-profiles-daemon"]
 # D-Bus starts it there, and it has no service. No package turns D-Bus on.
 install.alpine = ["power-profiles-daemon", "dbus"]
+install.gentoo = ["sys-power/power-profiles-daemon"]
 services.alpine = ["dbus"]
 init_scripts.debian = ["dbus"]
 
 ["hardware.power.tlp"]
 details = "Saves more battery with no interaction, with many settings in a text file."
 install.any = ["tlp"]
+install.gentoo = ["sys-power/tlp"]
 services.any = ["tlp"]
 
 ["hardware.fingerprint"]
@@ -150,14 +164,17 @@ install.debian = ["fprintd", "libpam-fprintd"]
 install.ubuntu = ["fprintd", "libpam-fprintd"]
 install.fedora = ["fprintd", "fprintd-pam"]
 install.alpine = ["fprintd", "fprintd-pam"]
+install.gentoo = ["sys-auth/fprintd"]
 
 ["hardware.mobile_broadband"]
 install.any = ["modemmanager"]
 install.fedora = ["ModemManager"]
+install.gentoo = ["net-misc/modemmanager"]
 services.any = ["ModemManager"]
 services.alpine = ["modemmanager"]
 # It has no init script there. D-Bus starts it.
 init_scripts.debian = ["dbus"]
+init_scripts.gentoo = ["modemmanager"]
 
 ["hardware.surface"]
 details = "Adds touch, pen and camera support on many Surface models."
@@ -171,6 +188,8 @@ install.fedora = ["repo:linux-surface/kernel-surface"]
 summary = "Firmware that Wi-Fi, graphics and other devices need to work. Not added in virtual machines."
 install.any = ["linux-firmware"]
 install.debian = ["repo:debian-non-free-firmware/firmware-linux"]
+install.gentoo = ["sys-kernel/linux-firmware"]
+licenses = ["linux-fw-redistributable"]
 
 ["hardware.microcode.intel"]
 summary = "Intel's fixes for its processors."
@@ -179,6 +198,8 @@ install.debian = ["repo:debian-non-free-firmware/intel-microcode"]
 install.ubuntu = ["intel-microcode"]
 install.fedora = ["microcode_ctl"]
 install.alpine = ["intel-ucode"]
+install.gentoo = ["sys-firmware/intel-microcode"]
+licenses = ["intel-ucode"]
 
 ["hardware.microcode.amd"]
 summary = "AMD's fixes for its processors."
@@ -187,19 +208,24 @@ install.debian = ["repo:debian-non-free-firmware/amd64-microcode"]
 install.ubuntu = ["amd64-microcode"]
 install.fedora = ["amd-ucode-firmware"]
 install.alpine = ["amd-ucode"]
+install.gentoo = ["sys-kernel/linux-firmware"]
+licenses = ["linux-fw-redistributable"]
 
 ["hardware.guest_tools.qemu"]
 summary = "Lets QEMU shut the virtual machine down cleanly and share the clipboard."
 install.any = ["qemu-guest-agent", "spice-vdagent"]
+install.gentoo = ["app-emulation/qemu-guest-agent", "app-emulation/spice-vdagent"]
 services.any = ["qemu-guest-agent"]
 
 ["hardware.guest_tools.vmware"]
 summary = "Lets VMware resize the screen and share the clipboard."
 install.any = ["open-vm-tools"]
+install.gentoo = ["app-emulation/open-vm-tools"]
 services.any = ["vmtoolsd"]
 services.debian = ["open-vm-tools"]
 services.ubuntu = ["open-vm-tools"]
 services.alpine = ["open-vm-tools"]
+init_scripts.gentoo = ["vmware-tools"]
 
 ["hardware.guest_tools.virtualbox"]
 summary = "Lets VirtualBox resize the screen and share the clipboard."
@@ -207,9 +233,11 @@ install.arch = ["virtualbox-guest-utils"]
 install.ubuntu = ["virtualbox-guest-utils"]
 install.fedora = ["virtualbox-guest-additions"]
 install.alpine = ["virtualbox-guest-additions"]
+install.gentoo = ["app-emulation/virtualbox-guest-additions"]
 services.any = ["vboxservice"]
 services.ubuntu = ["virtualbox-guest-utils"]
 services.alpine = ["virtualbox-guest-additions"]
+services.gentoo = ["virtualbox-guest-additions"]
 
 ["hardware.guest_tools.hyper-v"]
 summary = "Lets Hyper-V shut the virtual machine down cleanly."
@@ -223,10 +251,12 @@ pick_if = "You're not sure. This is the right choice for almost everyone."
 install.any = ["pipewire", "wireplumber", "pipewire-pulse"]
 install.fedora = ["pipewire", "wireplumber", "pipewire-pulseaudio"]
 install.alpine = ["pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "rtkit"]
+install.gentoo = ["media-video/pipewire", "media-video/wireplumber", "sys-auth/rtkit"]
 
 ["audio.server.pulseaudio"]
 details = "The older sound server. Pick it only if PipeWire doesn't work with your hardware."
 install.any = ["pulseaudio"]
+install.gentoo = ["media-sound/pulseaudio-daemon"]
 
 ["audio.pro_audio"]
 details = "Gives audio apps priority over other programs and adds JACK support."
@@ -237,6 +267,16 @@ install.ubuntu = ["pipewire-jack"]
 # Its pipewire package makes the group that gets the limits, and the JACK package doesn't need it.
 install.fedora = ["pipewire", "pipewire-jack-audio-connection-kit"]
 install.alpine = ["pipewire-jack", "rtkit"]
+install.gentoo = ["media-video/pipewire"]
+
+# Only when the config has no network manager.
+["network.default"]
+summary = "Connects the first wired port, without a network manager."
+# Alpine's base system has it.
+install.alpine = []
+install.gentoo = ["net-misc/dhcpcd"]
+services.alpine = ["networking"]
+services.gentoo = ["dhcpcd"]
 
 ["network.manager.networkmanager"]
 pick_if = "You use a desktop or a laptop."
@@ -246,6 +286,7 @@ install.debian = ["network-manager", "wpasupplicant"]
 install.ubuntu = ["network-manager", "wpasupplicant"]
 install.fedora = ["NetworkManager", "NetworkManager-wifi"]
 install.alpine = ["networkmanager", "networkmanager-wifi"]
+install.gentoo = ["net-misc/networkmanager"]
 services.any = ["NetworkManager"]
 services.alpine = ["networkmanager"]
 init_scripts.debian = ["network-manager"]
@@ -256,11 +297,13 @@ install.arch = ["systemd"]
 install.debian = ["systemd", "systemd-resolved"]
 install.ubuntu = ["systemd", "systemd-resolved"]
 install.fedora = ["systemd-networkd", "systemd-resolved"]
+install.gentoo = ["sys-apps/systemd"]
 services.any = ["systemd-networkd"]
 
 ["network.manager.iwd"]
 details = "A small Wi-Fi manager that can also get an address for the connection."
 install.any = ["iwd"]
+install.gentoo = ["net-wireless/iwd"]
 services.any = ["iwd"]
 
 ["network.manager.connman"]
@@ -268,17 +311,22 @@ install.arch = ["connman"]
 install.debian = ["connman"]
 install.ubuntu = ["connman"]
 install.alpine = ["connman"]
+install.gentoo = ["net-misc/connman"]
 services.any = ["connman"]
 
 ["network.vpn.type.wireguard"]
 install.any = ["wireguard-tools"]
+install.gentoo = ["net-vpn/wireguard-tools"]
 ["network.vpn.type.openvpn"]
 install.any = ["openvpn"]
+install.gentoo = ["net-vpn/openvpn"]
 
 ["printing.cups"]
 install.any = ["cups", "cups-filters"]
+install.gentoo = ["net-print/cups", "net-print/cups-filters"]
 services.any = ["cups"]
 services.alpine = ["cupsd"]
+init_scripts.gentoo = ["cupsd"]
 
 ["printing.scanning"]
 install.arch = ["sane"]
@@ -286,6 +334,7 @@ install.debian = ["sane-utils"]
 install.ubuntu = ["sane-utils"]
 install.fedora = ["sane-backends"]
 install.alpine = ["sane-backends"]
+install.gentoo = ["media-gfx/sane-backends"]
 
 ["printing.discovery"]
 install.arch = ["avahi", "nss-mdns"]
@@ -293,6 +342,7 @@ install.debian = ["avahi-daemon", "libnss-mdns"]
 install.ubuntu = ["avahi-daemon", "libnss-mdns"]
 install.fedora = ["avahi", "nss-mdns"]
 install.alpine = ["avahi"]
+install.gentoo = ["net-dns/avahi", "sys-auth/nss-mdns"]
 services.any = ["avahi-daemon"]
 
 ["printing.drivers.gutenprint"]
@@ -302,10 +352,12 @@ install.debian = ["printer-driver-gutenprint"]
 install.ubuntu = ["printer-driver-gutenprint"]
 install.fedora = ["gutenprint-cups"]
 install.alpine = ["gutenprint-cups"]
+install.gentoo = ["net-print/gutenprint"]
 
 ["printing.drivers.hplip"]
 summary = "Drivers for HP printers."
 install.any = ["hplip"]
+install.gentoo = ["net-print/hplip"]
 unsupported."alpine@3.22" = "Alpine 3.22 doesn't package HPLIP."
 unsupported."alpine@3.23" = "Alpine 3.23 doesn't package HPLIP."
 
@@ -316,24 +368,30 @@ install.debian = ["printer-driver-brlaser"]
 install.ubuntu = ["printer-driver-brlaser"]
 install.fedora = ["printer-driver-brlaser"]
 install.alpine = ["brlaser"]
+install.gentoo = ["net-print/brlaser"]
 
 ["security.firewall.ufw"]
 details = "Simple commands, such as \"ufw allow ssh\"."
 pick_if = "You want a firewall that's easy to manage."
 install.any = ["ufw"]
+install.gentoo = ["net-firewall/ufw"]
 services.any = ["ufw"]
 
 ["security.firewall.firewalld"]
 details = "Uses different rules for home, work and public networks."
 pick_if = "You use Fedora, or move between networks."
 install.any = ["firewalld"]
+install.gentoo = ["net-firewall/firewalld"]
 services.any = ["firewalld"]
 
 ["security.firewall.nftables"]
 details = "Linux's own firewall. You write the rules yourself."
 pick_if = "You know firewalls well, or use Tor for all traffic."
 install.any = ["nftables"]
+install.gentoo = ["net-firewall/nftables"]
 services.any = ["nftables"]
+services.gentoo = ["nftables-load"]
+init_scripts.gentoo = ["nftables"]
 
 ["security.access_control.apparmor"]
 details = "The default on Debian and Ubuntu."
@@ -342,6 +400,7 @@ install.arch = ["apparmor"]
 install.debian = ["apparmor", "apparmor-utils"]
 install.ubuntu = ["apparmor", "apparmor-utils"]
 install.alpine = ["apparmor", "apparmor-utils"]
+install.gentoo = ["sys-apps/apparmor", "sys-apps/apparmor-utils"]
 services.any = ["apparmor"]
 
 ["security.access_control.selinux"]
@@ -354,6 +413,7 @@ install.fedora = ["selinux-policy-targeted"]
 ["security.fail2ban"]
 pick_if = "Your SSH server can be reached from the internet."
 install.any = ["fail2ban"]
+install.gentoo = ["net-analyzer/fail2ban"]
 services.any = ["fail2ban"]
 
 ["security.ssh.enable"]
@@ -361,6 +421,7 @@ pick_if = "You want to manage this computer from another one."
 install.any = ["openssh-server"]
 install.arch = ["openssh"]
 install.alpine = ["openssh"]
+install.gentoo = ["net-misc/openssh"]
 services.any = ["sshd"]
 services.debian = ["ssh"]
 services.ubuntu = ["ssh"]
@@ -379,6 +440,7 @@ unsupported.alpine = "Alpine has no tool for this."
 ["security.usbguard"]
 details = "New USB devices, including keyboards, stay blocked until you allow them."
 install.any = ["usbguard"]
+install.gentoo = ["sys-apps/usbguard"]
 services.any = ["usbguard"]
 
 ["gaming.launchers.steam"]
@@ -389,12 +451,14 @@ install.debian = ["repo:debian-contrib/steam-installer"]
 install.ubuntu = ["steam-installer"]
 install.fedora = ["repo:rpmfusion/steam"]
 install.alpine = ["flatpak:com.valvesoftware.Steam"]
+install.gentoo = ["flatpak:com.valvesoftware.Steam"]
 
 ["gaming.launchers.lutris"]
 not_on_apple_silicon = true
 install.any = ["lutris"]
 install.debian = ["repo:debian-contrib/lutris"]
 install.alpine = ["flatpak:net.lutris.Lutris"]
+install.gentoo = ["flatpak:net.lutris.Lutris"]
 
 ["gaming.launchers.heroic"]
 details = "Plays games from Epic, GOG and Amazon."
@@ -403,12 +467,14 @@ install.any = ["flatpak:com.heroicgameslauncher.hgl"]
 ["gaming.wine"]
 not_on_apple_silicon = true
 install.any = ["wine"]
+install.gentoo = ["app-emulation/wine-vanilla"]
 
 ["gaming.proton_ge"]
 not_on_apple_silicon = true
 install.any = ["release:https://github.com/GloriousEggroll/proton-ge-custom"]
 # Steam is a Flatpak there, which can't see the rest of the system.
 install.alpine = ["flatpak:com.valvesoftware.Steam.CompatibilityTool.Proton-GE"]
+install.gentoo = ["flatpak:com.valvesoftware.Steam.CompatibilityTool.Proton-GE"]
 pinned.homepage = "https://github.com/GloriousEggroll/proton-ge-custom"
 pinned.version = "11-20"
 pinned.tag = "GE-Proton11-20"
@@ -416,6 +482,7 @@ pinned.files.any = { name = "GE-Proton11-20-x86_64.tar.gz", sha256 = "7a5212a5ef
 
 ["gaming.gamemode"]
 install.any = ["gamemode"]
+install.gentoo = ["games-util/gamemode"]
 unsupported."alpine@3.22" = "Alpine 3.22 doesn't package GameMode."
 unsupported."alpine@3.23" = "Alpine 3.23 doesn't package GameMode."
 
@@ -425,6 +492,8 @@ install.any = ["mangohud"]
 ["gaming.controller_rules"]
 install.any = ["steam-devices"]
 install.arch = ["repo:multilib/steam-devices"]
+install.gentoo = ["games-util/game-device-udev-rules"]
+testing = ["games-util/game-device-udev-rules"]
 
 ["config_management.ansible.install"]
 install.any = ["ansible"]
@@ -432,6 +501,7 @@ install.any = ["ansible"]
 install.debian = ["ansible", "python3-apt"]
 install.ubuntu = ["ansible", "python3-apt"]
 install.fedora = ["ansible", "python3-libdnf5"]
+install.gentoo = ["app-admin/ansible"]
 
 ["config_management.nix.install"]
 install.any = ["nix"]
@@ -449,6 +519,7 @@ install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher"]
 install.ubuntu = ["tor", "torbrowser-launcher"]
 install.fedora = ["tor", "torbrowser-launcher"]
 install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher"]
+install.gentoo = ["net-vpn/tor", "flatpak:org.torproject.torbrowser-launcher"]
 services.any = ["tor"]
 
 ["privacy.tor.tor-apps"]
@@ -459,6 +530,7 @@ install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher", "torsocks"]
 install.ubuntu = ["tor", "torbrowser-launcher", "torsocks"]
 install.fedora = ["tor", "torbrowser-launcher", "torsocks"]
 install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher", "torsocks"]
+install.gentoo = ["net-vpn/tor", "flatpak:org.torproject.torbrowser-launcher", "net-proxy/torsocks"]
 services.any = ["tor"]
 
 ["privacy.tor.tor-system"]
@@ -470,7 +542,10 @@ install.debian = ["tor", "repo:debian-contrib/torbrowser-launcher", "torsocks", 
 install.ubuntu = ["tor", "torbrowser-launcher", "torsocks", "nftables"]
 install.fedora = ["tor", "torbrowser-launcher", "torsocks", "nftables"]
 install.alpine = ["tor", "flatpak:org.torproject.torbrowser-launcher", "torsocks", "nftables"]
+install.gentoo = ["net-vpn/tor", "flatpak:org.torproject.torbrowser-launcher", "net-proxy/torsocks", "net-firewall/nftables"]
 services.any = ["tor", "nftables"]
+services.gentoo = ["tor", "nftables-load"]
+init_scripts.gentoo = ["tor", "nftables"]
 
 ["privacy.tor_bridges.transport.obfs4"]
 install.debian = ["obfs4proxy"]
@@ -489,6 +564,7 @@ install.arch = ["aur:snowflake-pt-client"]
 ["privacy.amnesic.swap.random-key"]
 pick_if = "You want swap, and nobody to read it after the computer turns off."
 install.any = ["cryptsetup"]
+install.gentoo = ["sys-fs/cryptsetup"]
 
 # --- Apple ---
 ["apple.broadcom_wifi"]
@@ -498,8 +574,11 @@ install.arch = ["broadcom-wl-dkms"]
 install.debian = ["repo:debian-non-free/broadcom-sta-dkms"]
 install.ubuntu = ["broadcom-sta-dkms"]
 install.fedora = ["repo:rpmfusion/akmod-wl", "repo:rpmfusion/broadcom-wl"]
+install.gentoo = ["net-wireless/broadcom-sta"]
 unsupported.alpine = "Alpine doesn't package Broadcom's Wi-Fi driver."
 builds_modules = ["arch", "debian", "ubuntu", "fedora"]
+licenses = ["Broadcom"]
+testing = ["net-wireless/broadcom-sta"]
 
 # Chosen from the detected hardware, not from a config value.
 ["apple.firmware"]
@@ -509,13 +588,16 @@ install.debian = ["repo:debian-non-free-firmware/firmware-brcm80211"]
 install.ubuntu = []
 install.fedora = ["brcmfmac-firmware"]
 install.alpine = []
+install.gentoo = []
 
 ["apple.fan_control"]
 details = "Speeds the fans up earlier than the Mac does on its own."
 install.arch = ["aur:mbpfan"]
 install.debian = ["mbpfan"]
 install.ubuntu = ["mbpfan"]
+install.gentoo = ["app-laptop/mbpfan"]
 services.any = ["mbpfan"]
+testing = ["app-laptop/mbpfan"]
 
 # Chosen instead of the one above for a Mac with a T2 chip.
 ["apple.t2.fan_control"]

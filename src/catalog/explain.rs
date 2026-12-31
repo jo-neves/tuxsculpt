@@ -7,7 +7,7 @@ use super::{Catalog, options::schema_options};
 use crate::config::system::DistroName;
 
 /// Options that need a reinstall to change. Includes everything below them.
-pub(crate) const FIXED_AFTER_INSTALL: [&str; 6] = [
+pub(crate) const FIXED_AFTER_INSTALL: [&str; 7] = [
     "disk",
     "encryption",
     "distro.name",
@@ -15,6 +15,7 @@ pub(crate) const FIXED_AFTER_INSTALL: [&str; 6] = [
     // It decides whether the swap partition is encrypted.
     "privacy.amnesic.swap",
     "system_libs.libc",
+    "gentoo.hardened",
 ];
 /// Options that can change later, but could stop the system from starting.
 pub(crate) const RISKY_TO_CHANGE: [&str; 4] = [

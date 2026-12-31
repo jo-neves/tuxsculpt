@@ -18,9 +18,10 @@ use crate::{
         storage::{
             Disk, DiskScheme, Filesystem, ImageFormat, PartitionTable, SwapKind, UnlockMethod,
         },
+        system::DistroName,
         text::AbsolutePath,
     },
-    resolve::Resolved,
+    resolve::{DEFAULT_NETWORK, Resolved},
     text::count,
 };
 
@@ -373,9 +374,18 @@ impl Builder<'_> {
                 "Set up the package managers",
             );
         }
+        if target.distro == DistroName::Gentoo {
+            self.portage();
+        }
         self.repos();
         self.packages(Phase::Configure, "system");
         self.sections(Phase::Configure);
+        if resolved.has(DEFAULT_NETWORK) && target.distro == DistroName::Alpine {
+            // On its own, because someone may set a fixed address in its file, which a new name for
+            // the computer shouldn't replace. The others need no settings.
+            let description = "Set up the wired connection";
+            self.configure(Phase::Configure, DEFAULT_NETWORK, description);
+        }
         let swap = resolved
             .config
             .disk
@@ -393,6 +403,22 @@ impl Builder<'_> {
             };
             self.add(Phase::Configure, "kernel.build", &description, action);
         }
+    }
+
+    /// Adds the step for Gentoo's package manager. Unlike other settings, there's always something to
+    /// set up.
+    fn portage(&mut self) {
+        let mut settings = self.settings("gentoo");
+        if !settings.is_object() {
+            settings = Value::Object(serde_json::Map::new());
+        }
+        settings["profile"] = self.resolved.gentoo_profile().into();
+        let action = Action::Configure {
+            section: "gentoo".to_owned(),
+            settings,
+        };
+        let description = "Set up Portage and update the base system";
+        self.add(Phase::Configure, "configure.gentoo", description, action);
     }
 
     /// Adds every repo the packages come from, and the ones the config allows, because custom

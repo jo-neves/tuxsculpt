@@ -6,9 +6,10 @@ pub(super) mod apt;
 pub(super) mod boot;
 mod builder;
 pub(super) mod chroot;
-mod desktop;
+pub(in crate::exec) mod desktop;
 mod dotfiles;
 pub(super) mod fedora;
+pub(super) mod gentoo;
 pub(crate) mod git;
 pub(super) mod graphics;
 mod handover;
@@ -55,11 +56,11 @@ use crate::{
         security::{Account, PrivilegeTool},
         software::Git,
         storage::{Filesystem, SwapKind},
-        system::{DistroName, Locale, SnapshotTool},
+        system::{DistroName, Init, Locale, SnapshotTool},
     },
     plan::{Action, Manager, PasswordSource, Plan, Step},
     readiness::Secrets,
-    resolve::Resolved,
+    resolve::{DEFAULT_NETWORK, Resolved},
 };
 
 pub(super) const EFI_VARIABLES: &str = "/sys/firmware/efi/efivars";
@@ -141,6 +142,8 @@ impl<'a> Installer<'a> {
             DistroName::Debian | DistroName::Ubuntu => apt::base_packages(self.resolved.init),
             DistroName::Fedora => [&fedora::BASE_PACKAGES[..], &["shadow-utils"]].concat(),
             DistroName::Alpine => alpine::BASE_PACKAGES.to_vec(),
+            // Portage never removes its base system.
+            DistroName::Gentoo => Vec::new(),
         };
         self.packages.iter().copied().chain(base).collect()
     }
@@ -162,10 +165,11 @@ impl<'a> Installer<'a> {
         let swap = disk.and_then(|disk| disk.swap.as_ref());
         let fstab = self.storage.fstab()? + &system::swap_file_entry(swap);
         let mut crypttab = self.storage.crypttab()?;
+        let kernel_options =
+            || self.with_startup(|startup| Ok(boot::kernel_options(resolved, startup)));
         match resolved.target.distro {
             DistroName::Fedora => {
-                let options =
-                    self.with_startup(|startup| Ok(boot::kernel_options(resolved, startup)))?;
+                let options = kernel_options()?;
                 fedora::bootstrap(chroot, resolved, &fstab, &crypttab, &options)
             }
             DistroName::Debian | DistroName::Ubuntu => {
@@ -176,6 +180,12 @@ impl<'a> Installer<'a> {
                 let swap = self.storage.encrypted_swap();
                 let volumes = alpine::volumes(swap.as_deref(), &self.storage.data_volumes()?);
                 alpine::bootstrap(chroot, resolved, &fstab, &volumes)
+            }
+            DistroName::Gentoo => {
+                let swap = self.storage.encrypted_swap();
+                let volumes = alpine::volumes(swap.as_deref(), &self.storage.data_volumes()?);
+                let options = kernel_options()?;
+                gentoo::bootstrap(chroot, resolved, &fstab, &crypttab, &volumes, &options)
             }
             DistroName::Arch => system::bootstrap(chroot, resolved, &fstab, &crypttab),
         }?;
@@ -194,6 +204,7 @@ impl<'a> Installer<'a> {
                 .network
                 .as_ref()
                 .map_or(Ok(()), |network| self.configure_network(network)),
+            DEFAULT_NETWORK => alpine::connect(chroot),
             "security" => config.security.as_ref().map_or(Ok(()), |security| {
                 let finds_printers = printing::finds_printers(self.resolved);
                 let distro = self.resolved.target.distro;
@@ -205,6 +216,7 @@ impl<'a> Installer<'a> {
                 .package_management
                 .as_ref()
                 .map_or(Ok(()), |options| packages::configure(chroot, options)),
+            "gentoo" => gentoo::configure(chroot, self.resolved),
             "apple" => apple::configure(chroot, self.resolved),
             "graphics" => graphics::configure(chroot, self.resolved),
             // Its packages and services are all it needs.
@@ -246,9 +258,9 @@ impl<'a> Installer<'a> {
             "disk.swap" => {
                 let swap = config.disk.as_ref().and_then(|disk| disk.swap.as_ref());
                 let is_btrfs = self.resolved.filesystem == Filesystem::Btrfs;
-                let is_alpine = self.resolved.target.distro == DistroName::Alpine;
+                let has_openrc = self.resolved.init == Init::Openrc;
                 swap.map_or(Ok(()), |swap| match swap.kind {
-                    Some(SwapKind::Zram) if is_alpine => alpine::configure_zram(chroot, swap),
+                    Some(SwapKind::Zram) if has_openrc => alpine::configure_zram(chroot, swap),
                     _ => system::configure_swap(chroot, swap, is_btrfs),
                 })
             }
@@ -266,6 +278,7 @@ impl<'a> Installer<'a> {
             DistroName::Arch => system::configure_locale(chroot, init, locale),
             DistroName::Fedora => fedora::configure_locale(chroot, init, locale),
             DistroName::Alpine => alpine::configure_locale(chroot, locale),
+            DistroName::Gentoo => gentoo::configure_locale(chroot, self.resolved, locale),
             distro @ (DistroName::Debian | DistroName::Ubuntu) => {
                 apt::configure_locale(chroot, distro, init, locale)
             }
@@ -280,6 +293,7 @@ impl<'a> Installer<'a> {
                 system::configure_network(chroot, init, network)
             }
             DistroName::Alpine => alpine::configure_network(chroot, network),
+            DistroName::Gentoo => gentoo::configure_network(chroot, init, network),
             distro @ (DistroName::Debian | DistroName::Ubuntu) => {
                 apt::configure_network(chroot, distro, init, network)
             }
@@ -457,6 +471,7 @@ impl Installer<'_> {
             }
             DistroName::Fedora => fedora::install_packages(chroot, packages),
             DistroName::Alpine => alpine::install_packages(chroot, packages),
+            DistroName::Gentoo => gentoo::install_packages(chroot, packages),
             _ => system::install_packages(chroot, packages),
         }
     }

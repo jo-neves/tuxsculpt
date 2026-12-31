@@ -106,6 +106,9 @@ const NTFS: [Tool; 2] = [
     ),
 ];
 const CURL: Tool = tool("curl", ["curl"; 4]);
+/// They unpack a base system.
+const TAR: Tool = tool("tar", ["tar"; 4]);
+const XZ: Tool = tool("xz", ["xz", "xz-utils", "xz", "xz"]);
 /// They download and check the keys of repos that the catalog pins.
 const KEYS: [Tool; 3] = [
     CURL,
@@ -142,6 +145,10 @@ pub(super) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
         DistroName::Ubuntu => tools.extend([DEBOOTSTRAP, UBUNTU_KEYS]),
         DistroName::Fedora => tools.extend([DNF, fedora_keys(&resolved.target.release)]),
         DistroName::Alpine => tools.push(APK),
+        DistroName::Gentoo => {
+            tools.extend(KEYS);
+            tools.extend([TAR, XZ]);
+        }
         DistroName::Arch => tools.push(PACSTRAP),
     }
     if resolved

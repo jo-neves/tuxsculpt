@@ -79,8 +79,10 @@ fn position(plan: &Plan, id: &str) -> usize {
 
 #[test]
 fn the_same_config_changes_nothing() {
-    for distro in ["arch", "debian", "ubuntu", "fedora", "alpine"] {
+    for distro in ["arch", "debian", "ubuntu", "fedora", "alpine", "gentoo"] {
+        let gentoo = json!({ "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] });
         let setup = json!({
+            "gentoo": (distro == "gentoo").then_some(gentoo),
             "desktop": { "environments": ["kde"] },
             "apps": { "catalog": ["firefox"] },
             "themes": { "theme": "nord" },
@@ -90,6 +92,74 @@ fn the_same_config_changes_nothing() {
         assert_eq!(plan.mode, Mode::Manage);
         assert!(!plan.erases_data && plan.disks.is_empty() && plan.needs.is_empty());
     }
+}
+
+/// Returns a config with these apps for Gentoo, whose packages are named after their category.
+fn gentoo_with(apps: &[&str]) -> Value {
+    json!({
+        "apps": { "catalog": apps },
+        "themes": { "theme": "nord" },
+        "gentoo": { "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] },
+    })
+}
+
+#[test]
+fn an_app_of_gentoo_is_removed_although_another_of_its_category_stays() {
+    let plan = changed(
+        "gentoo",
+        &gentoo_with(&["alacritty", "ghostty"]),
+        &gentoo_with(&["ghostty"]),
+    );
+    let text = steps(&plan);
+    assert!(text.contains("[gui-terms/alacritty]"), "{text}");
+}
+
+#[test]
+fn a_new_bar_on_gentoo_gets_its_flags_before_its_package() {
+    let with = |bar: &str| {
+        let mut config = gentoo_with(&[]);
+        config["desktop"] = json!({ "environments": ["sway"] });
+        config["shell"] = json!({ "desktop_shell": bar });
+        config
+    };
+    let plan = changed("gentoo", &with("none"), &with("waybar"));
+    let text = steps(&plan);
+    let flags = text.find("configure.gentoo:");
+    let package = text.find("gui-apps/waybar");
+    assert!(flags.is_some() && flags < package, "{text}");
+}
+
+#[test]
+fn portage_s_settings_follow_the_bootloader_and_the_mirrors() {
+    let with = |changes: &Value| {
+        let mut config = gentoo_with(&[]);
+        config["init"] = json!("systemd");
+        json_patch::merge(&mut config, changes);
+        config
+    };
+    for (before, after) in [
+        (
+            json!({ "boot": { "loader": "grub" } }),
+            json!({ "boot": { "loader": "systemd-boot" } }),
+        ),
+        (
+            json!({}),
+            json!({ "distro": { "mirrors": ["https://mirror.example/gentoo"] } }),
+        ),
+    ] {
+        let plan = changed("gentoo", &with(&before), &with(&after));
+        position(&plan, "configure.gentoo");
+    }
+}
+
+#[test]
+fn a_new_app_of_gentoo_with_colors_gets_them() {
+    let plan = changed(
+        "gentoo",
+        &gentoo_with(&["firefox"]),
+        &gentoo_with(&["firefox", "neovim"]),
+    );
+    position(&plan, "configure.themes");
 }
 
 #[test]
@@ -434,6 +504,7 @@ fn undoing_goes_back_without_running_anything_again() {
     let recorded = Recorded {
         files: vec!["/etc/locale.gen".to_owned()],
         services: Vec::new(),
+        updated_packages: false,
     };
     let plan = undo(
         &after,
@@ -462,6 +533,7 @@ fn a_snapshot_replaces_every_other_step() {
     let recorded = Recorded {
         files: vec!["/etc/a".to_owned()],
         services: Vec::new(),
+        updated_packages: false,
     };
     let edited = BTreeMap::from([("/etc/a".to_owned(), vec!["configure.locale".to_owned()])]);
     let change = restore(
@@ -531,6 +603,115 @@ fn going_back_says_what_stays_different() {
     assert!(!codes(settings).contains(&"undo_without_snapshot"));
 }
 
+/// The systems that connect without a network manager in the config: the distro, its init system, and
+/// the packages and service that do it.
+const CONNECTS_ITSELF: [(&str, &str, &str, &str); 3] = [
+    ("alpine", "openrc", "", "networking"),
+    ("gentoo", "openrc", "net-misc/dhcpcd", "dhcpcd"),
+    ("gentoo", "systemd", "", "systemd-networkd"),
+];
+
+/// Returns the same system without a network manager in the config, and with `NetworkManager`.
+fn without_and_with_manager(distro: &str, init: &str) -> [Value; 2] {
+    let gentoo = json!({ "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] });
+    let without = json!({
+        "gentoo": (distro == "gentoo").then_some(gentoo),
+        "init": init,
+        "network": { "hostname": "web-1" },
+    });
+    let mut with = without.clone();
+    with["network"]["manager"] = json!("networkmanager");
+    [without, with]
+}
+
+fn network_manager(distro: &str) -> (&str, &str) {
+    match distro {
+        "alpine" => ("networkmanager", "networkmanager"),
+        _ => ("net-misc/networkmanager", "NetworkManager"),
+    }
+}
+
+#[track_caller]
+fn assert_connects_itself(plan: &Plan, distro: &str, package: &str, service: &str) {
+    let text = steps(plan);
+    let (manager_package, manager) = network_manager(distro);
+    let on = format!("Turn on 1 service: {service} [{service}]");
+    assert!(text.contains(&on), "{distro}: {text}");
+    assert!(
+        text.contains(&format!("Turn off 1 service: {manager} [{manager}]")),
+        "{distro}: {text}"
+    );
+    assert!(text.contains(package), "{distro}: {text}");
+    // The old one goes last, because installing the new one needs a connection.
+    let removed = plan
+        .steps
+        .iter()
+        .position(|step| step.id == "system.remove");
+    assert!(removed > Some(position(plan, "services.enable")), "{text}");
+    assert!(text.contains(manager_package), "{distro}: {text}");
+}
+
+#[test]
+fn a_system_without_its_network_manager_still_connects() {
+    for (distro, init, package, service) in CONNECTS_ITSELF {
+        let [without, with] = without_and_with_manager(distro, init);
+        let plan = changed(distro, &with, &without);
+        assert_connects_itself(&plan, distro, package, service);
+    }
+}
+
+#[test]
+fn a_new_network_manager_is_the_only_one() {
+    for (distro, init, package, service) in CONNECTS_ITSELF {
+        let [without, with] = without_and_with_manager(distro, init);
+        let plan = changed(distro, &without, &with);
+        let text = steps(&plan);
+        let (_, manager) = network_manager(distro);
+        for part in [
+            format!("Turn off 1 service: {service} [{service}]"),
+            format!("Turn on 1 service: {manager} [{manager}]"),
+            package.to_owned(),
+        ] {
+            assert!(text.contains(&part), "{distro} {init}: {text}");
+        }
+    }
+}
+
+#[test]
+fn undoing_a_new_network_manager_connects_as_before() {
+    for (distro, init, package, service) in CONNECTS_ITSELF {
+        let [before, after] =
+            without_and_with_manager(distro, init).map(|config| installed(distro, &config));
+        let recorded = Recorded {
+            files: Vec::new(),
+            services: vec![service.to_owned()],
+            updated_packages: false,
+        };
+        let undone = undo(
+            &after,
+            &before,
+            Some(&running()),
+            &recorded,
+            &BTreeMap::new(),
+            TODAY,
+        );
+        let plan = undone.unwrap_or_else(|found| panic!("{found:#?}")).plan;
+        assert_connects_itself(&plan, distro, package, service);
+    }
+}
+
+#[test]
+fn a_new_name_leaves_the_wired_connection_alone() {
+    let name = |name: &str| json!({ "network": { "hostname": name } });
+    let plan = changed("alpine", &name("web-1"), &name("web-2"));
+    position(&plan, "configure.network");
+    // Someone may have set a fixed address in its file.
+    assert!(!ids(&plan).contains(&"configure.network.default"));
+    let [without, with] = without_and_with_manager("alpine", "openrc");
+    let plan = changed("alpine", &with, &without);
+    position(&plan, "configure.network.default");
+}
+
 #[test]
 fn undoing_turns_on_what_was_turned_off() {
     let before = installed("arch", &json!({}));
@@ -541,6 +722,7 @@ fn undoing_turns_on_what_was_turned_off() {
     let recorded = Recorded {
         files: Vec::new(),
         services: vec!["systemd-homed".to_owned()],
+        updated_packages: false,
     };
     let plan = undo(
         &after,
@@ -1104,6 +1286,7 @@ fn an_upgrade_that_did_not_start_is_undone_with_its_old_release() {
         let recorded = Recorded {
             files: vec!["/etc/a".to_owned()],
             services: Vec::new(),
+            updated_packages: false,
         };
         let undone = undo(
             &after,

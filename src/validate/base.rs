@@ -64,6 +64,9 @@ fn duration(minutes: usize) -> String {
 impl Checker<'_> {
     pub(super) fn distro(&mut self) {
         self.release();
+        if self.distro == DistroName::Gentoo {
+            return;
+        }
         let musl = self.distro == DistroName::Alpine;
         let libc = self.config.system_libs.as_ref().and_then(|libs| libs.libc);
         let is_wrong = match libc {
@@ -154,7 +157,8 @@ impl Checker<'_> {
         if init == Init::Systemd {
             return;
         }
-        let is_default = self.distro == DistroName::Alpine && init == Init::Openrc;
+        let is_default =
+            init == Init::Openrc && matches!(self.distro, DistroName::Alpine | DistroName::Gentoo);
         if !is_default {
             self.report(
                 Diagnostic::warning(
@@ -508,12 +512,12 @@ impl Checker<'_> {
                 .fix("Use a computer with an Intel or AMD processor."),
             );
         }
-        if hardware.apple_t2 && self.distro == DistroName::Alpine {
+        if hardware.apple_t2 && matches!(self.distro, DistroName::Alpine | DistroName::Gentoo) {
             self.report(
                 Diagnostic::error(
                     "no_t2_support",
                     "distro.name",
-                    "Alpine has no kernel for Macs with a T2 chip, so the keyboard and trackpad wouldn't work.".to_owned(),
+                    format!("{} has no kernel for Macs with a T2 chip, so the keyboard and trackpad wouldn't work.", self.distro),
                 )
                 .fix("Use \"arch\", \"debian\", \"ubuntu\", or \"fedora\"."),
             );
@@ -534,10 +538,13 @@ impl Checker<'_> {
                 .fix(format!("Remove \"{field}\", or set \"kernel.source\" to \"{T2_KERNEL}\".")),
             );
         }
-        let (needed, system) = if self.has_desktop() {
-            (4, "desktop")
+        let (needed, what) = if self.distro == DistroName::Gentoo {
+            // With 2, large programs in Rust don't compile.
+            (4, "Compiling packages for Gentoo")
+        } else if self.has_desktop() {
+            (4, "A desktop")
         } else {
-            (2, "server")
+            (2, "A server")
         };
         // Firmware and graphics keep some memory for themselves, so 1/8 less still counts.
         let is_low = hardware
@@ -549,7 +556,7 @@ impl Checker<'_> {
                 ..Diagnostic::warning(
                     "low_memory",
                     "",
-                    format!("A {system} needs {needed} GB of memory, and this computer has less."),
+                    format!("{what} needs {needed} GB of memory, and this computer has less."),
                 )
                 .fix("The install may fail. Use a smaller setup or another computer.")
             });

@@ -935,7 +935,7 @@ mod tests {
     fn a_distro_that_is_not_known_only_gets_a_shell() {
         let runner = Recorder::default().answer("lsblk", &disks(&part("ext4", None)));
         let root = debian_at("");
-        fs::write(root.path().join("etc/os-release"), "ID=gentoo\n").unwrap();
+        fs::write(root.path().join("etc/os-release"), "ID=slackware\n").unwrap();
         let (systems, _) = survey(&runner, root.path(), None).unwrap();
         assert_eq!(systems[0].found.fixes, []);
         let fix = systems[0].found.problems[0].fix.as_deref().unwrap();

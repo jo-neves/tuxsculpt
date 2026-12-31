@@ -2,7 +2,7 @@
 
 use std::{fmt::Write as _, num::NonZeroU16};
 
-use super::{chroot::Chroot, init::enable_systemd_only, ufw};
+use super::{chroot::Chroot, gentoo, init::enable_systemd_only, ufw};
 use crate::{
     config::{
         hardware::{Network, NetworkManager},
@@ -168,9 +168,7 @@ pub(in crate::exec) fn configure_locale(
     if let Some(timezone) = &locale.timezone {
         set_timezone(chroot, timezone)?;
     }
-    if let Some(layouts) = &locale.keyboard_layouts {
-        configure_keyboard(chroot, locale, &layouts.join(","))?;
-    }
+    configure_keyboard(chroot, locale)?;
     if locale.ntp == Some(true) {
         enable_systemd_only(chroot, init, &["systemd-timesyncd"])?;
     }
@@ -220,15 +218,22 @@ pub(super) fn set_timezone(chroot: Chroot, timezone: &str) -> Result<(), Failure
 }
 
 /// Sets the keyboard layouts of the console and of desktops.
-pub(super) fn configure_keyboard(
-    chroot: Chroot,
-    locale: &Locale,
-    layouts: &str,
-) -> Result<(), Failure> {
+pub(super) fn configure_keyboard(chroot: Chroot, locale: &Locale) -> Result<(), Failure> {
+    if locale.console_keymap.is_none() && locale.keyboard_layouts.is_none() {
+        return Ok(());
+    }
     let keymap = locale.console_keymap.as_deref().unwrap_or("us");
-    let console = format!("KEYMAP={keymap}\nXKBLAYOUT={layouts}\n");
+    let mut console = format!("KEYMAP={keymap}\n");
+    let layouts = locale.keyboard_layouts.as_ref();
+    let layouts = layouts.map(|layouts| layouts.join(","));
+    if let Some(layouts) = &layouts {
+        let _ = writeln!(console, "XKBLAYOUT={layouts}");
+    }
+    // The base system has this file too, but a change to an installed system only comes here.
     chroot.write("/etc/vconsole.conf", "0644", console)?;
-    configure_desktop_keyboard(chroot, layouts)
+    layouts.map_or(Ok(()), |layouts| {
+        configure_desktop_keyboard(chroot, &layouts)
+    })
 }
 
 /// Sets the keyboard layouts of desktops only, not the console's.
@@ -320,6 +325,11 @@ pub(super) fn serial_ports(resolved: &Resolved) -> impl Iterator<Item = &str> {
         })
 }
 
+/// Returns the name of a serial port in sysvinit's `/etc/inittab`, which takes up to 4 characters.
+pub(super) fn sysvinit_id(port: &str) -> &str {
+    port.trim_start_matches("tty")
+}
+
 /// Adds a line to `/etc/inittab`, or replaces the one with the same `id` from an earlier try.
 pub(super) fn set_inittab_line(chroot: Chroot, id: &str, line: &str) -> Result<(), Failure> {
     let remove = format!("/^{id}:/d");
@@ -363,10 +373,18 @@ pub(in crate::exec) fn configure_security(
         let rules = match distro {
             DistroName::Fedora => "/etc/sysconfig/nftables.conf",
             DistroName::Alpine => "/etc/nftables.nft",
+            DistroName::Gentoo => gentoo::FIREWALL_RULES,
             DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => "/etc/nftables.conf",
         };
         let text = firewall_rules(ssh, finds_printers) + tor_rules;
         chroot.write(rules, "0644", text)?;
+        if distro == DistroName::Gentoo {
+            // Otherwise its service replaces the rules with the ones in use when it stops.
+            let settings = format!(
+                "# Written by tuxsculpt.\nNFTABLES_SAVE=\"{rules}\"\nSAVE_OPTIONS=\"-n\"\nSAVE_ON_STOP=\"no\"\n"
+            );
+            chroot.write("/etc/conf.d/nftables", "0644", settings)?;
+        }
     }
     if security.firewall == Some(Firewall::Ufw) {
         // It already lets printers answer.
@@ -641,6 +659,16 @@ mod tests {
     }
 
     #[test]
+    fn a_console_keymap_works_without_keyboard_layouts() {
+        let runner = Recorder::default();
+        let locale = serde_json::from_value(json!({ "console_keymap": "pt-latin1" })).unwrap();
+        configure_locale(chroot(&runner), Init::Systemd, &locale).unwrap();
+        let console = runner.find("/etc/vconsole.conf");
+        assert!(console.has_input("KEYMAP=pt-latin1\n") && !console.has_input("XKBLAYOUT"));
+        assert!(!runner.lines().concat().contains("00-keyboard.conf"));
+    }
+
+    #[test]
     fn keyboard_layouts_reach_every_desktop() {
         let runner = Recorder::default();
         let locale = serde_json::from_value(
@@ -877,6 +905,18 @@ mod tests {
         ] {
             assert!(forward.contains(rule), "{rule}: {rules}");
         }
+    }
+
+    #[test]
+    fn gentoo_keeps_the_firewall_rules_that_were_written() {
+        let runner = Recorder::default();
+        let security = serde_json::from_value(json!({ "firewall": "nftables" })).unwrap();
+        configure_security(chroot(&runner), &security, DistroName::Gentoo, false, "").unwrap();
+        runner.find("/var/lib/nftables/rules-save");
+        let service = runner.find("/etc/conf.d/nftables");
+        assert!(service.has_input("SAVE_ON_STOP=\"no\"\n"));
+        // The file replaces the package's, and the service doesn't start without this.
+        assert!(service.has_input("NFTABLES_SAVE=\"/var/lib/nftables/rules-save\"\n"));
     }
 
     #[test]

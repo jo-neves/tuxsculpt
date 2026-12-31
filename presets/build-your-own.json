@@ -1,0 +1,7 @@
+{
+  "distro": { "name": "gentoo" },
+  "disk": { "scheme": "auto", "filesystem": "ext4" },
+  "init": "openrc",
+  "system_libs": { "libc": "glibc" },
+  "gentoo": { "packages": "prebuilt", "hardened": false }
+}

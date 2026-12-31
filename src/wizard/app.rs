@@ -208,7 +208,8 @@ pub(super) struct App {
     pages: Vec<&'static Page>,
     page: usize,
     field: usize,
-    visited: BTreeSet<usize>,
+    /// The IDs of the pages that were shown.
+    visited: BTreeSet<&'static str>,
     mode: Mode,
     help: bool,
     pub(super) contrast: bool,
@@ -227,13 +228,15 @@ pub(super) struct App {
 impl App {
     /// Starts at the first page. `save_to` is offered when saving.
     pub(super) fn new(draft: Draft, save_to: PathBuf, beginner: bool) -> Self {
+        let pages = draft.pages();
+        let visited = pages.first().map(|page| page.id).into_iter().collect();
         Self {
-            pages: draft.pages(),
+            pages,
             draft,
             text: Text::english(),
             page: 0,
             field: 0,
-            visited: BTreeSet::from([0]),
+            visited,
             mode: Mode::Browse,
             help: true,
             contrast: false,
@@ -274,13 +277,27 @@ impl App {
     /// Shows another page, from its first question.
     fn go_to(&mut self, page: usize) {
         self.page = page.min(self.pages.len() - 1);
-        self.visited.insert(self.page);
+        self.visited.insert(self.current_page().id);
         self.field = 0;
         self.scroll = 0;
     }
 
+    /// Asks about what the last answer needs, and stays on the same page.
+    fn update_pages(&mut self) {
+        let shown = self.current_page().id;
+        self.pages = self.draft.pages();
+        let place = self.pages.iter().position(|page| page.id == shown);
+        // Only an answer on an earlier page takes away a page.
+        self.page = place.unwrap_or_default();
+    }
+
     /// Handles a key press.
     pub(super) fn on_key(&mut self, key: KeyEvent) {
+        self.handle(key);
+        self.update_pages();
+    }
+
+    fn handle(&mut self, key: KeyEvent) {
         self.note = None;
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.end = Some(End::Quit);
@@ -575,6 +592,28 @@ pub(super) mod tests {
         press(&mut app, &[KeyCode::Enter]);
         assert!(matches!(app.mode, Mode::Browse));
         assert!(app.note.as_ref().unwrap().contains("without reinstalling"));
+    }
+
+    #[test]
+    fn choosing_gentoo_adds_its_page_and_keeps_the_place() {
+        let mut app = app();
+        let ids = |app: &App| app.pages.iter().map(|page| page.id).collect::<Vec<_>>();
+        press(
+            &mut app,
+            &[KeyCode::Tab, KeyCode::Tab, KeyCode::BackTab, KeyCode::Enter],
+        );
+        press(
+            &mut app,
+            &"gentoo".chars().map(KeyCode::Char).collect::<Vec<_>>(),
+        );
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_page().id, "distro");
+        assert_eq!(ids(&app)[1..4], ["distro", "gentoo", "disk"]);
+        // The page after it was seen already, and the new one wasn't.
+        assert!(app.visited.contains("disk") && !app.visited.contains("gentoo"));
+        app.draft.set("distro.name", Some(json!("arch")));
+        press(&mut app, &[KeyCode::Tab]);
+        assert!(!ids(&app).contains(&"gentoo"));
     }
 
     #[test]

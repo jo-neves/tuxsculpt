@@ -18,6 +18,12 @@ fn target(distro: DistroName) -> Target {
         firmware: Firmware::Uefi,
         x86_level: None,
         is_apple_silicon: false,
+        init: if distro == DistroName::Alpine {
+            Init::Openrc
+        } else {
+            Init::Systemd
+        },
+        is_musl: distro == DistroName::Alpine,
     }
 }
 
@@ -526,7 +532,11 @@ fn assert_installs(key: &str, distro: DistroName, package: &str) {
 #[test]
 fn every_distro_s_kernel_options_can_be_compiled() {
     for distro in DistroName::ALL {
-        for package in ["gawk", "zstd"] {
+        let packages = match distro {
+            DistroName::Gentoo => ["sys-apps/gawk", "app-arch/zstd"],
+            _ => ["gawk", "zstd"],
+        };
+        for package in packages {
             assert_installs("kernel.build.source", distro, package);
         }
     }

@@ -243,9 +243,23 @@ fn reason<'o>(errors: &'o str, output: &'o str) -> Option<&'o str> {
     // Most programs explain the failure last, but not all of them use standard error.
     let lines = errors.lines().chain(output.lines()).map(str::trim);
     let last = lines.rev().find(|line| !line.is_empty())?;
+    if let Some(failed) = portage_failure(output) {
+        return Some(failed);
+    }
     let mut errors = errors.lines().rev().map(str::trim);
     let above = errors.find(|line| last == PACMAN_SUMMARY && line.starts_with("error: "));
     Some(above.unwrap_or(last))
+}
+
+/// Returns the line of Portage that names the package it couldn't install. What it prints last is
+/// about something else, such as news.
+fn portage_failure(output: &str) -> Option<&str> {
+    let mut lines = output
+        .lines()
+        .map(|line| line.trim_start_matches([' ', '*']));
+    lines.find(|line| {
+        line.starts_with("ERROR: ") && line.contains("::") && line.contains(" failed (")
+    })
 }
 
 /// What `pacman` always prints last when it fails. The reason is above it.
@@ -464,6 +478,34 @@ mod tests {
         );
         assert_eq!(reason("", output), Some(PACMAN_SUMMARY));
         assert_eq!(reason("one\ntwo\n\n", ""), Some("two"));
+    }
+
+    #[test]
+    fn a_failure_of_portage_names_the_package() {
+        // It ends with news, whatever went wrong.
+        let news = "\n * IMPORTANT: 22 news items need reading for repository 'gentoo'.\n * Use eselect news read to view new items.\n";
+        let failed = " * ERROR: sys-kernel/gentoo-kernel-bin-6.18.71_p1::gentoo failed (postinst phase):\n *   Kernel install failed, please fix the problems and run emerge --config\n * Call stack:\n";
+        assert_eq!(
+            reason(
+                "[gentoo] Local copy of remote index is within TTL.\n",
+                &format!("{failed}{news}")
+            ),
+            Some("ERROR: sys-kernel/gentoo-kernel-bin-6.18.71_p1::gentoo failed (postinst phase):")
+        );
+        let blocked = "!!! The following binary packages have been ignored due to non matching USE:\n * Error: The above package list contains packages which cannot be\n";
+        assert_eq!(
+            reason(
+                blocked,
+                "[blocks B      ] gui-apps/qt6ct (\"gui-apps/qt6ct\" is soft blocking kde-plasma/plasma-meta-6.7.6)"
+            ),
+            Some(
+                "[blocks B      ] gui-apps/qt6ct (\"gui-apps/qt6ct\" is soft blocking kde-plasma/plasma-meta-6.7.6)"
+            )
+        );
+    }
+
+    #[test]
+    fn a_failure_without_text_has_no_reason() {
         assert_eq!(reason("", ""), None);
     }
 

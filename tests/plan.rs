@@ -136,8 +136,13 @@ fn an_intel_mac_without_a_t2_chip() {
 
 #[test]
 fn small_server_on_each_distro() {
-    for distro in ["arch", "debian", "ubuntu", "fedora", "alpine"] {
-        let changes = json!({ "security": { "ssh": { "enable": true }, "firewall": "nftables" } });
+    for distro in ["arch", "debian", "ubuntu", "fedora", "alpine", "gentoo"] {
+        let changes = json!({
+            "gentoo": (distro == "gentoo").then(|| json!({
+                "accept_licenses": ["linux-fw-redistributable"],
+            })),
+            "security": { "ssh": { "enable": true }, "firewall": "nftables" },
+        });
         insta::assert_snapshot!(distro, steps(&plan_for(distro, &changes)));
     }
 }
@@ -1689,8 +1694,9 @@ fn every_preset_can_connect() {
     for name in preset_names() {
         let config = preset_config(name);
         let distro = config.distro.as_ref().and_then(|distro| distro.name);
-        // Alpine connects by itself, and one without a distro goes on top of another.
-        if distro.is_some_and(|distro| distro != DistroName::Alpine) {
+        // Alpine and Gentoo connect by themselves, and one without a distro goes on top of another.
+        let connects = [DistroName::Alpine, DistroName::Gentoo];
+        if distro.is_some_and(|distro| !connects.contains(&distro)) {
             let network = config.network.as_ref();
             assert!(
                 network.and_then(|network| network.manager).is_some(),
@@ -1703,7 +1709,12 @@ fn every_preset_can_connect() {
 #[test]
 fn every_preset_that_names_a_distro_makes_a_plan() {
     for name in preset_names() {
-        let config = preset_config(name);
+        let mut config = preset_config(name);
+        if let Some(gentoo) = &mut config.gentoo {
+            // Only the user can accept them.
+            let licenses = serde_json::from_value(json!(["@BINARY-REDISTRIBUTABLE"]));
+            gentoo.accept_licenses = licenses.unwrap();
+        }
         if config.distro.is_some() {
             plan_on(&config, Some(&computer(&["1002:744c"])));
         }
@@ -1760,5 +1771,19 @@ fn a_mounted_partition_is_never_named_like_one_with_a_purpose() {
             .map(|(_, name)| name)
             .collect();
         assert_eq!(names, [name, "esp", "root"], "{mount}");
+    }
+}
+
+#[test]
+fn a_theme_on_gentoo_leaves_out_what_plasma_refuses() {
+    for (environment, is_there) in [("sway", true), ("kde", false)] {
+        let changes = json!({
+            "gentoo": { "accept_licenses": ["linux-fw-redistributable"] },
+            "themes": { "theme": "nord" },
+            "desktop": { "environments": [environment] },
+        });
+        let text = steps(&plan_for("gentoo", &changes));
+        assert_eq!(text.contains("qt6ct"), is_there, "{text}");
+        assert!(text.contains("gnome-base/librsvg"), "{text}");
     }
 }
