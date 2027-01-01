@@ -47,6 +47,8 @@ pub(crate) enum Firmware {
     Uefi,
     /// UEFI that only starts what Microsoft signed.
     SecureBoot,
+    /// UEFI that starts everything until it gets its first Secure Boot keys.
+    SetupMode,
 }
 
 /// What a machine is made of.
@@ -74,6 +76,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) has_graphics: bool,
     /// Save everything it sends and receives as a `.pcap` file with its name.
     pub(crate) saves_traffic: bool,
+    /// Where a running `swtpm` listens, to give it a TPM2 chip.
+    pub(crate) tpm2: Option<&'a Path>,
     /// Like `3G`.
     pub(crate) memory: &'a str,
 }
@@ -99,7 +103,9 @@ impl Vm {
             .args(["-machine", "q35,accel=kvm,smm=on", "-cpu", "host"])
             .args(["-m", setup.memory, "-smp", PROCESSORS])
             .args(["-serial", "stdio"])
-            .arg("-no-reboot");
+            .arg("-no-reboot")
+            // The chipset's watchdog would reset a system that just resumed from hibernation.
+            .args(["-action", "watchdog=none"]);
         // Windows only has drivers for the older kinds of hardware.
         let card = if setup.has_sata {
             "e1000e"
@@ -168,6 +174,7 @@ impl Vm {
             );
             command.args(["-drive", &drive]);
         }
+        add_chip(&mut command, setup);
         add_disks(&mut command, setup);
         let mut process = command
             .stdin(Stdio::piped())
@@ -408,6 +415,16 @@ fn add_network(command: &mut Command, card: &str, script: Option<&Path>) {
     command.args(["-nic", &network]);
 }
 
+/// Gives a machine the TPM2 chip that `swtpm` pretends to be.
+fn add_chip(command: &mut Command, setup: &Setup) {
+    if let Some(chip) = setup.tpm2 {
+        let socket = format!("socket,id=chip,path={}", chip.display());
+        command.args(["-chardev", &socket]);
+        command.args(["-tpmdev", "emulator,id=tpm,chardev=chip"]);
+        command.args(["-device", "tpm-crb,tpmdev=tpm"]);
+    }
+}
+
 fn add_disks(command: &mut Command, setup: &Setup) {
     for (index, disk) in setup.disks.iter().enumerate() {
         let serial = disk.file_stem().unwrap_or_default().to_string_lossy();
@@ -432,8 +449,13 @@ fn add_disks(command: &mut Command, setup: &Setup) {
 
 /// Gives a machine UEFI firmware, with its own copy of the settings.
 fn add_uefi(command: &mut Command, folder: &Path, setup: &Setup) -> Result<(), String> {
-    let is_secure = setup.firmware == Firmware::SecureBoot;
-    let [firmware, settings] = if is_secure { SECURE_FIRMWARE } else { FIRMWARE };
+    let is_secure = matches!(setup.firmware, Firmware::SecureBoot | Firmware::SetupMode);
+    let [firmware, settings] = match setup.firmware {
+        Firmware::SecureBoot => SECURE_FIRMWARE,
+        // Without the settings that hold Microsoft's keys.
+        Firmware::SetupMode => [SECURE_FIRMWARE[0], FIRMWARE[1]],
+        Firmware::Uefi | Firmware::Bios => FIRMWARE,
+    };
     if is_secure {
         command.args(["-global", "driver=cfi.pflash01,property=secure,value=on"]);
         command.args(["-global", "ICH9-LPC.disable_s3=1"]);

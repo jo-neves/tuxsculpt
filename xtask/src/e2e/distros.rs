@@ -373,6 +373,10 @@ const SYSTEMS: [System; 25] = [
             "claude-code",
             "codex",
             "docker-desktop",
+            "helm",
+            "k9s",
+            "kind",
+            "kubectl",
             "lazydocker",
             "lazygit",
             "opencode",
@@ -395,7 +399,15 @@ const SYSTEMS: [System; 25] = [
         swap: "file",
         network: Some("networkmanager"),
         loader: "grub",
-        apps: &["claude-code", "docker-desktop", "lazygit"],
+        apps: &[
+            "claude-code",
+            "docker-desktop",
+            "helm",
+            "k9s",
+            "kind",
+            "kubectl",
+            "lazygit",
+        ],
         kernel: None,
         kernel_mark: "",
         is_image: false,
@@ -540,7 +552,7 @@ fn config(system: &System) -> Value {
         .then(|| json!({ "luks": true, "encrypted_swap": system.swap == "partition", "passphrase": { "secret": "e2e_disk" } }));
     let firmware = match system.firmware {
         Firmware::Bios => "bios",
-        Firmware::Uefi | Firmware::SecureBoot => "uefi",
+        Firmware::Uefi | Firmware::SecureBoot | Firmware::SetupMode => "uefi",
     };
     let apps: Vec<&str> = ["neovim"]
         .into_iter()
@@ -673,6 +685,7 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
         disks: &disks,
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: MEMORY,
     };
     step("Starting the live system");
@@ -793,6 +806,7 @@ fn signs_in(
         disks: &[disk(root, name)],
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: MEMORY,
     };
     let mut vm = Vm::start(root, &setup)?;
@@ -1152,6 +1166,8 @@ fn app_checks(system: &System) -> Vec<String> {
             app @ ("codex" | "lazydocker" | "lazygit" | "opencode" | "yazi" | "zellij") => {
                 checks.push(format!("{app} --version"));
             }
+            "kubectl" => checks.push("kubectl version --client".to_owned()),
+            app @ ("helm" | "k9s" | "kind") => checks.push(format!("{app} version")),
             other => checks.push(format!("false 'no check for {other}'")),
         }
     }

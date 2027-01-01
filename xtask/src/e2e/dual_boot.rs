@@ -84,7 +84,9 @@ impl System {
 
     fn limine_menu(&self) -> &'static str {
         match self.firmware {
-            Firmware::Uefi | Firmware::SecureBoot => "/boot/efi/EFI/limine/limine.conf",
+            Firmware::Uefi | Firmware::SecureBoot | Firmware::SetupMode => {
+                "/boot/efi/EFI/limine/limine.conf"
+            }
             Firmware::Bios => "/boot/limine.conf",
         }
     }
@@ -106,7 +108,7 @@ fn answers(firmware: Firmware, at_start: &str) -> String {
     };
     let rest = "<Extend>true</Extend>";
     let (created, formatted, windows) = match firmware {
-        Firmware::Uefi | Firmware::SecureBoot => (
+        Firmware::Uefi | Firmware::SecureBoot | Firmware::SetupMode => (
             [
                 partition(1, "EFI", "<Size>100</Size>"),
                 partition(2, "MSR", "<Size>16</Size>"),
@@ -190,7 +192,7 @@ fn config(system: &System) -> Value {
     let shell = (system.distro == "alpine").then_some("bash");
     let firmware = match system.firmware {
         Firmware::Bios => "bios",
-        Firmware::Uefi | Firmware::SecureBoot => "uefi",
+        Firmware::Uefi | Firmware::SecureBoot | Firmware::SetupMode => "uefi",
     };
     json!({
         "distro": { "name": system.distro },
@@ -231,7 +233,7 @@ fn chosen(names: &[&str]) -> Result<Vec<&'static System>, String> {
 
 fn windows_name(firmware: Firmware) -> &'static str {
     match firmware {
-        Firmware::Uefi | Firmware::SecureBoot => "windows-uefi",
+        Firmware::Uefi | Firmware::SecureBoot | Firmware::SetupMode => "windows-uefi",
         Firmware::Bios => "windows-bios",
     }
 }
@@ -311,6 +313,7 @@ pub(crate) fn install_windows(
                 has_sata: true,
                 has_graphics: false,
                 saves_traffic: false,
+                tpm2: None,
                 memory: MEMORY,
             },
         )?;
@@ -352,6 +355,7 @@ fn machine<'a>(name: &'a str, system: &System, computer: &'a str, disk: &'a Path
         has_sata: true,
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: MEMORY,
     }
 }

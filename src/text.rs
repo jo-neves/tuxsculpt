@@ -1,6 +1,6 @@
 //! Small text helpers.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, net::IpAddr};
 
 /// The lowest similarity, from 0 to 1, that counts as a typing mistake.
 const MIN_SIMILARITY: f64 = 0.8;
@@ -12,6 +12,15 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
         text
     })
+}
+
+/// Reads an address with a prefix length, such as `192.168.1.10/24`.
+pub(crate) fn address(text: &str) -> Option<(IpAddr, u8)> {
+    let (address, prefix) = text.split_once('/')?;
+    let address: IpAddr = address.parse().ok()?;
+    let prefix: u8 = prefix.parse().ok()?;
+    let longest = if address.is_ipv6() { 128 } else { 32 };
+    (prefix <= longest).then_some((address, prefix))
 }
 
 /// Writes a size the way disks are labelled, such as `1 TB`.
@@ -51,6 +60,15 @@ pub(crate) fn count(number: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_needs_a_prefix_that_fits() {
+        assert!(address("192.168.1.10/24").is_some());
+        assert!(address("fd00::2/64").is_some());
+        for wrong in ["192.168.1.10", "192.168.1.10/33", "host/24", "fd00::2/129"] {
+            assert_eq!(address(wrong), None);
+        }
+    }
 
     #[test]
     fn sizes_read_like_disk_labels() {

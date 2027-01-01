@@ -6,22 +6,28 @@ use serde_json::Value;
 use crate::{
     catalog::{Availability, Catalog, Source, Target},
     config::{
+        Config,
         desktop::DesktopEnvironment,
-        hardware::{HybridGraphics, NetworkManager},
+        hardware::NetworkManager,
         security::{AccessControl, Firewall},
-        storage::{Filesystem, SwapKind, UnlockMethod},
+        storage::{DiskScheme, Filesystem, HomeEncryption, SwapKind, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, SecureBoot, SnapshotTool},
     },
+    detect::Hardware,
     diagnostic::Diagnostic,
     plan::{Action, Manager, Mode, Plan, USE_UPGRADE},
-    resolve::{GraphicsDriver, Resolved},
+    resolve::{GraphicsDriver, Resolved, resolve},
 };
 
 /// The entries whose pinned release can be unpacked.
-const RELEASES: [&str; 18] = [
+const RELEASES: [&str; 22] = [
     "apps.catalog.aimp",
     "apps.catalog.deadbeef",
     "apps.catalog.docker-desktop",
+    "apps.catalog.helm",
+    "apps.catalog.k9s",
+    "apps.catalog.kind",
+    "apps.catalog.kubectl",
     "apps.catalog.lazydocker",
     "apps.catalog.lazygit",
     "apps.catalog.neovim",
@@ -39,7 +45,7 @@ const RELEASES: [&str; 18] = [
     "gaming.proton_ge",
 ];
 /// The config fields that can be installed. Everything inside a field counts too.
-const SUPPORTED: [&str; 89] = [
+const SUPPORTED: [&str; 106] = [
     "apple.broadcom_wifi",
     "apple.experimental",
     "apple.facetime_camera",
@@ -73,29 +79,41 @@ const SUPPORTED: [&str; 89] = [
     "encryption.unlock",
     "encryption.passphrase",
     "encryption.encrypted_swap",
+    "disk.lvm",
+    "encryption.keyfile",
+    "encryption.tpm2_pcrs",
+    "encryption.recovery_key",
+    "encryption.encrypted_boot",
+    "encryption.hibernation",
+    "encryption.home",
     "boot.loader",
     "boot.firmware",
     "boot.secure_boot",
+    "boot.splash",
     "boot.timeout_seconds",
     "boot.kernel_parameters",
     "locale.language",
     "locale.timezone",
     "locale.console_keymap",
     "locale.keyboard_layouts",
+    "locale.input_method",
     "locale.ntp",
-    "network.hostname",
-    "network.manager",
-    "network.dns",
-    "hardware.firmware",
-    "hardware.microcode",
+    "network",
+    "hardware.monitors",
+    "hardware.touchpad",
     "hardware.bluetooth",
     "hardware.firmware_updates",
-    "hardware.guest_tools",
+    "hardware.microcode",
     "hardware.power",
+    "hardware.fingerprint",
+    "hardware.mobile_broadband",
+    "hardware.surface",
+    "hardware.guest_tools",
     "graphics",
     "audio",
     "desktop",
     "shell",
+    "snapshots.boot_entries",
     "snapshots.tool",
     "fonts",
     "themes",
@@ -103,7 +121,9 @@ const SUPPORTED: [&str; 89] = [
     "package_management.aur_helper",
     "package_management.flatpak",
     "package_management.flathub",
+    "package_management.homebrew",
     "package_management.parallel_downloads",
+    "package_management.snap",
     "package_management.third_party_repos",
     "users",
     "apps.catalog",
@@ -120,8 +140,11 @@ const SUPPORTED: [&str; 89] = [
     "privacy.tor_bridges",
     "security.access_control",
     "security.automatic_updates",
+    "security.fail2ban",
     "security.firewall",
+    "security.hardened_sysctls",
     "security.ssh",
+    "security.usbguard",
     "gaming",
     "gentoo",
     "config_management.ansible",
@@ -138,8 +161,10 @@ const ARCH_ONLY: [&str; 2] = [
 ];
 
 /// The fields of [`SUPPORTED`] that don't work on Alpine yet.
-const NOT_ON_ALPINE: [&str; 6] = [
+const NOT_ON_ALPINE: [&str; 8] = [
+    "boot.splash",
     "config_management.nix",
+    "hardware.fingerprint",
     "printing",
     "privacy.amnesic",
     "privacy.randomize_hostname",
@@ -175,10 +200,11 @@ const KNOWN_DESKTOPS: [DesktopEnvironment; 6] = [
 
 /// The fields of [`SUPPORTED`] that don't work on Debian without systemd yet. Desktops and sound
 /// start through systemd's user services.
-const NOT_WITHOUT_SYSTEMD: [&str; 14] = [
+const NOT_WITHOUT_SYSTEMD: [&str; 16] = [
     "apple.fan_control",
     "apple.wifi_firmware",
     "audio",
+    "boot.splash",
     "config_management.nix",
     "desktop",
     "printing",
@@ -189,6 +215,7 @@ const NOT_WITHOUT_SYSTEMD: [&str; 14] = [
     "privacy.tor_apps",
     "privacy.tor_bridges",
     "security.automatic_updates",
+    "security.fail2ban",
     "services.cloud_init",
 ];
 
@@ -200,6 +227,21 @@ fn is_supported_field(path: &str, distro: DistroName, init: Init) -> bool {
         && (distro != DistroName::Alpine || !NOT_ON_ALPINE.contains(&path))
         && (distro != DistroName::Gentoo || !NOT_ON_GENTOO.contains(&path))
         && (!is_debian_without_systemd || !NOT_WITHOUT_SYSTEMD.contains(&path))
+}
+
+/// The code for what can't be installed yet.
+pub(crate) const CODE: &str = "not_supported_yet";
+
+/// Returns a problem for everything in `config` that can't be installed yet, for commands that only
+/// have its plan. A change is checked where it's planned, because its plan only has the differences.
+pub(crate) fn problems(
+    plan: &Plan,
+    config: &Config,
+    hardware: Option<&Hardware>,
+    today: Date,
+) -> Vec<Diagnostic> {
+    let resolved = resolve(config, hardware).filter(|_| plan.mode == Mode::Install);
+    resolved.map_or_default(|resolved| unsupported(plan, &resolved, today))
 }
 
 /// Returns a problem for everything in the config that can't be installed yet. `today` is the day
@@ -249,14 +291,17 @@ pub(crate) fn sources(resolved: &Resolved, app: &str) -> Vec<Source> {
     }
 }
 
+/// Where Ubuntu publishes its test kernels. The catalog has the same address.
+pub(crate) const MAINLINE: &str = "https://kernel.ubuntu.com/mainline/";
+
 /// Returns whether the release from the project at `homepage` can be installed.
 pub(crate) fn is_known_release(homepage: &str) -> bool {
     let pinned = Catalog::get().pinned_from(homepage);
-    pinned.is_some_and(|(path, _)| RELEASES.contains(&path))
+    homepage == MAINLINE || pinned.is_some_and(|(path, _)| RELEASES.contains(&path))
 }
 
 fn not_yet(path: &str, message: &str) -> Diagnostic {
-    Diagnostic::error("not_supported_yet", path, message.to_owned())
+    Diagnostic::error(CODE, path, message.to_owned())
         .fix("Remove it from the config, or choose something else. Nothing was changed.")
 }
 
@@ -303,34 +348,20 @@ fn ended_release(resolved: &Resolved, mode: Mode, today: Date) -> Option<Diagnos
         Mode::Install => "Use a release that still gets updates. Nothing was changed.",
         Mode::Manage => USE_UPGRADE,
     };
-    Some(Diagnostic::error("not_supported_yet", "distro.release", message).fix(fix))
+    Some(Diagnostic::error(CODE, "distro.release", message).fix(fix))
 }
 
 /// Finds supported fields with a value that isn't.
 fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
     let config = &resolved.config;
-    let unlock = config
-        .encryption
-        .as_ref()
-        .and_then(|encryption| encryption.unlock.as_ref());
     let manager = config.network.as_ref().and_then(|network| network.manager);
     let tools = config.config_management.as_ref();
     let nix = tools.and_then(|tools| tools.nix.as_ref());
-    let hybrid = config
-        .graphics
-        .as_ref()
-        .and_then(|graphics| graphics.hybrid);
     let console_keymap = config
         .locale
         .as_ref()
         .and_then(|locale| locale.console_keymap.as_ref());
-    let kernel = config.kernel.as_ref();
     let checks = [
-        (
-            kernel.is_none_or(|kernel| kernel.is_from_source() || kernel.version.is_none()),
-            "kernel.version",
-            "A precompiled kernel can't be kept at a version yet.",
-        ),
         (
             // Portage compiles NVIDIA's driver for one kernel, and Gentoo's own stays as a fallback.
             resolved.target.distro != DistroName::Gentoo
@@ -355,32 +386,18 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
             "ZFS can't be installed yet.",
         ),
         (
-            unlock.is_none_or(|methods| {
-                methods
-                    .iter()
-                    .all(|method| *method == UnlockMethod::Passphrase)
-            }),
-            "encryption.unlock",
-            "Only a passphrase can unlock the disk so far.",
-        ),
-        (
             // Their console takes its layout from "locale.keyboard_layouts", and has no keymaps.
             !resolved.target.distro.uses_apt() || console_keymap.is_none(),
             "locale.console_keymap",
             "Debian and Ubuntu can't set a console keymap yet. Use \"locale.keyboard_layouts\".",
         ),
         (
-            matches!(
-                manager,
-                None | Some(NetworkManager::Networkmanager | NetworkManager::SystemdNetworkd)
-            ),
+            !matches!(manager, Some(NetworkManager::Iwd | NetworkManager::Connman))
+                || !resolved.config.privacy.as_ref().is_some_and(|privacy| {
+                    privacy.randomize_mac == Some(true) || resolved.tor_level().filters_traffic()
+                }),
             "network.manager",
-            "Only NetworkManager and systemd-networkd can be set up so far.",
-        ),
-        (
-            matches!(hybrid, None | Some(HybridGraphics::Offload)),
-            "graphics.hybrid",
-            "Only \"offload\" can be set up so far.",
+            "Random hardware addresses and Tor for the whole system need NetworkManager or systemd-networkd so far.",
         ),
         (
             // Its Nix is older than what Home Manager's packages need.
@@ -401,10 +418,136 @@ fn unsupported_values(resolved: &Resolved) -> Vec<Diagnostic> {
         .chain(loader_values(resolved))
         .chain(snapshot_values(resolved))
         .chain(security_values(resolved))
+        .chain(device_values(resolved))
+        .chain(encryption_values(resolved))
+        .chain(volume_values(resolved))
         .chain(checks)
         .filter(|(is_supported, _, _)| !is_supported)
         .map(|(_, path, message)| not_yet(path, message))
         .collect()
+}
+
+/// Finds settings for monitors and touchpads that a desktop doesn't take yet.
+fn device_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 2] {
+    let config = &resolved.config;
+    let devices = config.hardware.as_ref();
+    let monitors = devices.and_then(|devices| devices.monitors.as_ref());
+    let touchpad = devices.and_then(|devices| devices.touchpad.as_ref());
+    let desktop = config.desktop.as_ref();
+    let environments = desktop.and_then(|desktop| desktop.environments.as_deref());
+    let has = |some: &[DesktopEnvironment]| {
+        environments.is_some_and(|all| all.iter().any(|one| some.contains(one)))
+    };
+    [
+        (
+            monitors.is_none()
+                || !has(&[
+                    DesktopEnvironment::Gnome,
+                    DesktopEnvironment::Budgie,
+                    DesktopEnvironment::Cosmic,
+                    DesktopEnvironment::River,
+                ]),
+            "hardware.monitors",
+            "GNOME, Budgie, COSMIC and river can't get their monitors from the config yet. Set them up in the desktop's own settings.",
+        ),
+        (
+            touchpad.is_none() || !has(&[DesktopEnvironment::Cosmic, DesktopEnvironment::River]),
+            "hardware.touchpad",
+            "COSMIC and river can't get their touchpad settings from the config yet.",
+        ),
+    ]
+}
+
+/// Finds ways to unlock the disk that don't work on this system yet.
+fn encryption_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 8] {
+    let encryption = resolved.config.encryption.as_ref();
+    let methods = encryption.and_then(|encryption| encryption.unlock.as_deref());
+    let methods = methods.unwrap_or_default();
+    let has = |method| methods.contains(&method);
+    let distro = resolved.target.distro;
+    let encrypts_boot =
+        encryption.is_some_and(|encryption| encryption.encrypted_boot == Some(true));
+    let hibernates = encryption.is_some_and(|encryption| encryption.hibernation == Some(true));
+    let home = encryption.and_then(|encryption| encryption.home);
+    [
+        (
+            home != Some(HomeEncryption::SystemdHomed),
+            "encryption.home",
+            "systemd-homed can't be set up during an install, because it only creates users on a running system. Use \"fscrypt\".",
+        ),
+        (
+            home.is_none()
+                || matches!(
+                    distro,
+                    DistroName::Arch | DistroName::Debian | DistroName::Ubuntu
+                ),
+            "encryption.home",
+            "Home folders can only be encrypted on Arch, Debian and Ubuntu so far.",
+        ),
+        (
+            methods.is_empty() || has(UnlockMethod::Passphrase),
+            "encryption.unlock",
+            "A passphrase has to be one of the ways to unlock the disk so far. Add \"passphrase\".",
+        ),
+        (
+            methods
+                .iter()
+                .all(|method| *method == UnlockMethod::Passphrase)
+                || matches!(distro, DistroName::Arch | DistroName::Fedora),
+            "encryption.unlock",
+            "Only Arch and Fedora can unlock the disk with something else than a passphrase so far.",
+        ),
+        (
+            !has(UnlockMethod::Tpm2) && !has(UnlockMethod::Fido2) || !resolved.is_image(),
+            "encryption.unlock",
+            "A disk image can't use a TPM2 chip or a security key, because they belong to 1 computer.",
+        ),
+        (
+            !encrypts_boot || distro == DistroName::Arch && resolved.loader == Bootloader::Grub,
+            "encryption.encrypted_boot",
+            "Only Arch with GRUB can encrypt /boot so far.",
+        ),
+        (
+            !hibernates
+                || matches!(
+                    distro,
+                    DistroName::Arch | DistroName::Debian | DistroName::Ubuntu | DistroName::Fedora
+                ) && resolved.init == Init::Systemd
+                    && !resolved.is_image(),
+            "encryption.hibernation",
+            "Hibernation only works on Arch, Debian, Ubuntu and Fedora with systemd so far, and not in a disk image.",
+        ),
+        (
+            !hibernates || resolved.secure_boot() != Some(SecureBoot::Shim),
+            "encryption.hibernation",
+            "With \"shim\", Linux refuses to hibernate. Turn off Secure Boot in the firmware settings, and set \"boot.secure_boot\" to \"none\".",
+        ),
+    ]
+}
+
+/// Finds layouts that LVM doesn't work with yet.
+fn volume_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 2] {
+    let disk = resolved.config.disk.as_ref();
+    let has_volumes = disk.is_some_and(|disk| disk.lvm == Some(true));
+    let is_simple = disk.is_none_or(|disk| {
+        disk.raid.is_none() && disk.kept().is_empty() && disk.scheme != Some(DiskScheme::Manual)
+    });
+    [
+        (
+            !has_volumes || is_simple,
+            "disk.lvm",
+            "LVM doesn't work with \"manual\", RAID or folders to keep yet.",
+        ),
+        (
+            !has_volumes
+                || !matches!(
+                    resolved.target.distro,
+                    DistroName::Alpine | DistroName::Gentoo
+                ),
+            "disk.lvm",
+            "LVM doesn't work on Alpine or Gentoo yet.",
+        ),
+    ]
 }
 
 /// Returns whether the config's own layout has an existing volume, which isn't a partition by itself.
@@ -449,7 +592,7 @@ fn tor_apps_start(resolved: &Resolved) -> bool {
 }
 
 /// Checks the firewall, SSH and access control, like [`distro_values`].
-fn security_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 4] {
+fn security_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 5] {
     let security = resolved.config.security.as_ref();
     let firewall = security.and_then(|security| security.firewall);
     let access_control = security.and_then(|security| security.access_control);
@@ -458,6 +601,12 @@ fn security_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 
         ssh.enable == Some(true) && ssh.port.is_some_and(|port| port.get() != 22)
     });
     [
+        (
+            // It allows the devices of the computer that runs the installer.
+            !(resolved.is_image() && security.is_some_and(|one| one.usbguard == Some(true))),
+            "security.usbguard",
+            "USBGuard would block the keyboard of a computer that starts from an image.",
+        ),
         (
             firewall != Some(Firewall::Ufw)
                 || (resolved.init == Init::Systemd && resolved.target.distro != DistroName::Fedora),
@@ -491,7 +640,7 @@ fn security_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 
 }
 
 /// Checks how snapshots are taken, like [`distro_values`].
-fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 2] {
+fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 3] {
     let config = &resolved.config;
     let snapshots = config.snapshots.as_ref();
     let has_snapshots = snapshots
@@ -513,12 +662,25 @@ fn snapshot_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 
             "snapshots.tool",
             "Snapshots need systemd so far.",
         ),
+        (
+            snapshots.is_none_or(|snapshots| snapshots.boot_entries != Some(true))
+                || (resolved.loader == Bootloader::Grub
+                    && resolved.filesystem == Filesystem::Btrfs
+                    && snapshots.and_then(|snapshots| snapshots.tool)
+                        == Some(SnapshotTool::Snapper)),
+            "snapshots.boot_entries",
+            "Only GRUB can list snapshots so far, and only Snapper's on btrfs.",
+        ),
     ]
 }
 
 /// Checks the bootloader, like [`distro_values`].
-fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 7] {
-    let is_gentoo = resolved.target.distro == DistroName::Gentoo;
+fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 13] {
+    let distro = resolved.target.distro;
+    let is_gentoo = distro == DistroName::Gentoo;
+    let signs = resolved.secure_boot() == Some(SecureBoot::Sbctl);
+    let disk = resolved.config.disk.as_ref();
+    let shares_disk = disk.is_some_and(|disk| disk.scheme == Some(DiskScheme::DualBoot));
     [
         (
             !is_gentoo || resolved.loader != Bootloader::Limine,
@@ -533,17 +695,49 @@ fn loader_values(resolved: &Resolved) -> [(bool, &'static str, &'static str); 7]
             "systemd-boot needs systemd on Gentoo so far. Use GRUB.",
         ),
         (
-            resolved.secure_boot() != Some(SecureBoot::Sbctl),
+            !signs || distro == DistroName::Arch && !resolved.is_image(),
             "boot.secure_boot",
-            "Only the distro's signed files can be used for Secure Boot so far. Use \"shim\" with Debian, Ubuntu or Fedora.",
+            "Your own Secure Boot keys only work on Arch so far, and not in a disk image. Use \"shim\" with Debian, Ubuntu or Fedora.",
         ),
         (
-            matches!(
-                resolved.loader,
-                Bootloader::Grub | Bootloader::SystemdBoot | Bootloader::Limine
-            ),
+            !signs || !matches!(resolved.loader, Bootloader::Grub | Bootloader::Limine),
+            "boot.secure_boot",
+            "Your own Secure Boot keys only work with systemd-boot, rEFInd and EFI stub so far.",
+        ),
+        (
+            resolved.loader != Bootloader::EfiStub
+                || matches!(distro, DistroName::Arch | DistroName::Alpine),
             "boot.loader",
-            "Only GRUB, systemd-boot and Limine can be installed so far.",
+            "The firmware can only start the kernels of Arch and Alpine by itself so far, because others get a new name with each update. Use GRUB.",
+        ),
+        (
+            resolved.loader != Bootloader::EfiStub || !resolved.is_image(),
+            "boot.loader",
+            "An image needs a bootloader, because each computer's firmware keeps its own entries. Use GRUB.",
+        ),
+        (
+            // The kernels get a partition of their own there, and the firmware looks on the EFI one.
+            resolved.loader != Bootloader::EfiStub || !shares_disk,
+            "boot.loader",
+            "EFI stub doesn't work next to another system yet, because its EFI partition is too small for kernels. Use GRUB.",
+        ),
+        (
+            resolved.loader != Bootloader::EfiStub || !resolved.is_t2(),
+            "boot.loader",
+            "A Mac with a T2 chip needs a bootloader, because it can crash when Linux changes its firmware's entries. Use GRUB.",
+        ),
+        (
+            resolved.loader != Bootloader::Refind
+                || !matches!(distro, DistroName::Alpine | DistroName::Gentoo),
+            "boot.loader",
+            "rEFInd can't be installed on Alpine or Gentoo yet. Use GRUB.",
+        ),
+        (
+            resolved.loader != Bootloader::Refind
+                || resolved.init == Init::Systemd
+                || !resolved.uses_kernel_install(),
+            "boot.loader",
+            "rEFInd needs systemd on Debian so far. Use GRUB.",
         ),
         (
             // They don't package Limine, and its release has no program that writes it to a disk.
@@ -732,12 +926,8 @@ fn unsafe_text(resolved: &Resolved) -> Vec<Diagnostic> {
 /// Returns whether `apply` can run a step on `target` so far.
 fn is_supported(action: &Action, target: &Target) -> bool {
     match action {
-        Action::InstallPackages { manager, .. } => {
-            matches!(manager, Manager::Native | Manager::Aur | Manager::Flatpak)
-        }
-        Action::RemovePackages { manager, .. } => {
-            matches!(manager, Manager::Native | Manager::Flatpak)
-        }
+        Action::InstallPackages { manager, .. } => !matches!(manager, Manager::Nix),
+        Action::RemovePackages { manager, .. } => !matches!(manager, Manager::Aur | Manager::Nix),
         // Each repo is added with its own distro's tools, and a config may allow any of them.
         Action::AddRepo { repo, .. } => {
             let from_sources = Catalog::get()
@@ -759,8 +949,6 @@ fn is_supported(action: &Action, target: &Target) -> bool {
                         | (DistroName::Fedora, "rpmfusion")
                 )
         }
-        // Homebrew has a folder that every user shares, so it's for nobody in particular.
-        Action::RunInstaller { users, .. } => !users.is_empty(),
         // LunarVim needs its own installer.
         Action::CloneRepository { url, .. } => !url.ends_with("/LunarVim"),
         Action::Configure { section, .. } => {
@@ -780,6 +968,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
                     | "graphics"
                     | "hardware"
                     | "locale"
+                    | "locale.input_method"
                     | "network"
                     | "network.default"
                     | "package_management"
@@ -797,6 +986,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::Shrink { .. }
         | Action::Partition { .. }
         | Action::Encrypt { .. }
+        | Action::CreateVolumes { .. }
         | Action::Format { .. }
         | Action::Mount
         | Action::Bootstrap { .. }
@@ -814,6 +1004,7 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::Restart
         | Action::CancelUpgrade
         | Action::BuildKernel { .. }
+        | Action::RunInstaller { .. }
         | Action::InstallTool { .. }
         | Action::InstallWithMise { .. }
         | Action::Raid { .. }
@@ -824,7 +1015,6 @@ fn is_supported(action: &Action, target: &Target) -> bool {
         | Action::RemoveOldSettings
         | Action::WriteState
         | Action::Unmount => true,
-        Action::CreateVolumes { .. } => false,
         Action::InstallRelease { url, .. } => is_known_release(url),
     }
 }
@@ -876,20 +1066,42 @@ mod tests {
                 json!({ "distro": { "name": "alpine" }, "init": "runit" }),
                 "init",
             ),
-            (json!({ "disk": { "lvm": true } }), "disk.lvm"),
             (
-                json!({ "encryption": { "luks": true, "unlock": ["passphrase", "tpm2"] } }),
+                json!({ "distro": { "name": "alpine" }, "disk": { "lvm": true } }),
+                "disk.lvm",
+            ),
+            (
+                json!({ "encryption": { "luks": true, "unlock": ["tpm2"] } }),
                 "encryption.unlock",
             ),
             (
-                json!({ "encryption": { "luks": true, "recovery_key": true } }),
-                "encryption.recovery_key",
+                json!({ "encryption": { "luks": true, "home": "systemd-homed" } }),
+                "encryption.home",
             ),
             (
                 json!({ "distro": { "name": "debian" }, "init": "openrc", "apple": { "fan_control": true } }),
                 "apple.fan_control",
             ),
-            (json!({ "boot": { "splash": true } }), "boot.splash"),
+            (
+                json!({ "distro": { "name": "alpine" }, "boot": { "splash": true } }),
+                "boot.splash",
+            ),
+            (
+                json!({ "distro": { "name": "fedora" }, "boot": { "loader": "efi-stub" } }),
+                "boot.loader",
+            ),
+            (
+                json!({
+                    "boot": { "loader": "efi-stub" },
+                    "disk": { "scheme": "dual-boot" },
+                    "dual_boot": { "system": "windows", "linux_size": "100G" },
+                }),
+                "boot.loader",
+            ),
+            (
+                json!({ "boot": { "loader": "grub", "secure_boot": "sbctl" } }),
+                "boot.secure_boot",
+            ),
             // Their package writes to the memory of the T2 chip.
             (
                 json!({
@@ -901,7 +1113,7 @@ mod tests {
                 "boot.loader",
             ),
             (
-                json!({ "security": { "usbguard": true } }),
+                json!({ "disk": { "target": "image", "image": { "path": "a.img", "size": "20G" } }, "security": { "usbguard": true } }),
                 "security.usbguard",
             ),
             (
@@ -921,16 +1133,19 @@ mod tests {
                 "config_management.nix",
             ),
             (
-                json!({ "network": { "manager": "connman" } }),
+                json!({ "network": { "manager": "connman" }, "privacy": { "randomize_mac": true } }),
                 "network.manager",
             ),
             (
-                json!({ "hardware": { "fingerprint": true } }),
+                json!({ "distro": { "name": "alpine" }, "hardware": { "fingerprint": true } }),
                 "hardware.fingerprint",
             ),
             (
-                json!({ "graphics": { "hybrid": "dedicated" } }),
-                "graphics.hybrid",
+                json!({
+                    "desktop": { "environments": ["gnome"] },
+                    "hardware": { "monitors": [{ "name": "DP-1" }] },
+                }),
+                "hardware.monitors",
             ),
             (
                 json!({ "locale": { "keyboard_layouts": ["us\"\nexec"] } }),
@@ -1055,15 +1270,13 @@ mod tests {
 
     #[test]
     fn every_app_can_be_installed_where_the_catalog_has_it() {
-        // From the Snap Store.
-        const NOT_YET: [(&str, &str); 1] = [("chromium", "ubuntu")];
         // It has an installer of its own.
         const NOWHERE: &str = "lunarvim";
         let mut refused = Vec::new();
         for distro in DistroName::ALL {
             let name = distro.to_string().to_lowercase();
             for (app, entry) in Catalog::get().children("apps.catalog") {
-                let is_refused = app == NOWHERE || NOT_YET.contains(&(app, &name));
+                let is_refused = app == NOWHERE;
                 if is_refused || !entry.distros().contains(&distro) {
                     continue;
                 }
@@ -1108,13 +1321,25 @@ mod tests {
     }
 
     #[test]
-    fn packages_from_elsewhere_are_refused() {
-        for changes in [
-            json!({ "apps": { "custom": { "snap": ["x"] } } }),
-            json!({ "apps": { "custom": { "homebrew": ["x"] } } }),
-            json!({ "apps": { "catalog": ["lunarvim"] } }),
-        ] {
-            assert_ne!(paths(&changes), [""; 0], "{changes}");
+    fn packages_from_elsewhere_are_supported_when_something_installs_them() {
+        for manager in ["snap", "homebrew"] {
+            let changes = json!({ "apps": { "custom": { manager: ["x"] } } });
+            assert_eq!(paths(&changes), [""; 0], "{manager}");
+        }
+        let changes = json!({ "apps": { "catalog": ["lunarvim"] } });
+        assert_ne!(paths(&changes), [""; 0]);
+    }
+
+    #[test]
+    fn hardening_is_supported_on_every_distro() {
+        let security = json!({ "fail2ban": true, "usbguard": true, "hardened_sysctls": true });
+        for distro in DistroName::ALL {
+            let name = distro.to_string().to_lowercase();
+            let mut changes = json!({ "distro": { "name": name }, "security": security });
+            if distro == DistroName::Gentoo {
+                changes["gentoo"] = json!({ "accept_licenses": ["@BINARY-REDISTRIBUTABLE"] });
+            }
+            assert_eq!(paths(&changes), [""; 0], "{name}");
         }
     }
 

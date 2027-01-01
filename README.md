@@ -25,7 +25,7 @@ Setting up Linux usually means juggling many tools: a partitioner, `cryptsetup`,
   - Desktop or window manager: KDE Plasma, GNOME, Xfce, LXQt, Cinnamon, COSMIC, Hyprland, Sway, and more. Or none, for servers.
   - File manager: Dolphin, Nautilus, Nemo, Thunar, Sigma File Manager.
   - Shell, fonts, themes, security, gaming.
-- **Apps:** browsers, office, editors (VS Code, Zed, Neovim with NvChad, LazyVim, LunarVim or AstroNvim, Neovide), terminals (WezTerm, Alacritty, Ghostty, Rio), Yazi, Zellij, Git with GitHub and GitLab tools, lazygit, lazydocker, Docker (Engine, Compose, Desktop), OBS Studio, GIMP, Inkscape, Okular, Obsidian, Signal, Bitwarden, 1Password, and AI coding agents (OpenCode, Claude Code, Codex).
+- **Apps:** browsers, office, editors (VS Code, Zed, Neovim with NvChad, LazyVim, LunarVim or AstroNvim, Neovide), terminals (WezTerm, Alacritty, Ghostty, Rio), Yazi, Zellij, Git with GitHub and GitLab tools, lazygit, lazydocker, Docker (Engine, Compose, Desktop), Kubernetes tools (kubectl, Helm, k9s, kind), OBS Studio, GIMP, Inkscape, Okular, Obsidian, Signal, Bitwarden, 1Password, and AI coding agents (OpenCode, Claude Code, Codex).
 - **Git setup:** name, email, SSH key, commit signing and credential helper, ready on first login. See [Git](#git).
 - **Programming environments:** Node.js, Bun, Deno, PHP with Laravel or Symfony, Python, Rust, Go, Java, Kotlin, Scala, Clojure, Elixir with Phoenix, .NET, OCaml, Zig, C/C++ (gcc and clang), Lua, Ruby, Haskell. Optional version management with mise (recommended), each language's own tool, or distro packages. See [programming environments](#programming-environments).
 - **Presets:** start from a distro-like setup and customise it. Examples: Fedora KDE, Linux Mint, Pop!_OS, Manjaro KDE, Omarchy, CachyOS, servers, gaming, privacy.
@@ -33,7 +33,7 @@ Setting up Linux usually means juggling many tools: a partitioner, `cryptsetup`,
 - **Windows dual-boot:** safe shrink, existing EFI partition reused, Windows stays bootable.
 - **Apple machines:** Intel Macs, including T2 models through t2linux, and Apple Silicon M1/M2 (M3 experimental) through Fedora Asahi Remix. macOS can stay installed alongside Linux.
 - **Bootloaders:** GRUB by default; systemd-boot, Limine, rEFInd or EFI stub as options.
-- **Full-disk encryption:** LUKS2, unlocked with a passphrase, TPM2 chip or FIDO2 key.
+- **Encryption:** the whole disk with LUKS2, unlocked with a passphrase, TPM2 chip, FIDO2 key or a file on a USB stick, or only home folders.
 - **Privacy:** optional Tor, from simply installing Tor Browser up to routing all traffic through Tor, Tails-style.
 - **Dotfiles:** use your own repo (stow, chezmoi, yadm, or a plain copy), or a built-in shell profile and theme.
 - **Manage mode:** run `tuxsculpt` again on an installed system to see and change its config, or undo a change. After a `tuxsculpt` update, it migrates the system's recorded config automatically, and shows you the changes first.
@@ -126,7 +126,7 @@ tuxsculpt report -c my.json        # save a problem report
 
 In the wizard, pick a preset or start from scratch, press `?` for help, and save with `s`. New to Linux? Press F3 for beginner mode: help stays open, and lists start with what we recommend. The last step shows what will happen. **Install** asks for passwords, then asks you to agree before anything changes. Run it with `sudo` to install.
 
-Installing needs root access and a Linux live system, [tuxsculpt's toolbox](#ways-to-install), or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, Alpine with OpenRC, and [Gentoo](#build-your-own) with OpenRC or systemd, all with optional disk encryption with a passphrase. Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, or with the toolbox. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP, and Gentoo connects every wired port, with dhcpcd or, with systemd, systemd-networkd. Adding or removing `network.manager` later switches between them. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. Arch, Debian, Ubuntu and Fedora can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all of them except Gentoo with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 6, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora, and NVIDIA's driver on Gentoo with glibc. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on the first 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and precompiled kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
+Installing needs root access and a Linux live system, [tuxsculpt's toolbox](#ways-to-install), or a disk image as the target. So far it installs Arch, Debian, Ubuntu and Fedora with systemd, Debian servers with OpenRC or runit, Alpine with OpenRC, and [Gentoo](#build-your-own) with OpenRC or systemd, all with optional [disk encryption](#encrypt-the-disk). Debian without systemd has no desktops, sound, cloud-init or compressed swap in memory (zram) yet. Alpine can't use systemd-boot. Its desktops are KDE, GNOME, Xfce, LXQt, MATE and Sway, and it has no cloud-init yet. It can only be installed from a live system that packages `apk`, such as Arch or Fedora, or with the toolbox. Without `network.manager`, Alpine connects the first wired port (`eth0`) with DHCP, and Gentoo connects every wired port, with dhcpcd or, with systemd, systemd-networkd. Adding or removing `network.manager` later switches between them. A `password_hash` for Alpine has to be an older type, such as the one from `openssl passwd -6`, because Alpine can't check yescrypt. Arch, Debian, Ubuntu and Fedora can use GRUB or systemd-boot, except a Debian or Ubuntu disk image, which can't use systemd-boot: their package would add the image to the firmware of the computer that builds it. Limine works on all of them except Gentoo with UEFI, and with BIOS on Arch and Alpine. Debian needs systemd for it. Debian, Ubuntu and Fedora don't package Limine, so tuxsculpt downloads a fixed version from its project and only uses it if its checksum matches; updates of the system don't update it. Desktops, shells, themes and dotfiles work on all 6, with what each distro packages: Debian and Ubuntu have no Hyprland that tuxsculpt can set up, niri or river, and Fedora has no Hyprland. Debian 12 and Ubuntu 24.04 can't use the `modern-zsh` and `fish-friendly` profiles or greetd. Fedora can't use those profiles yet: it doesn't package Starship, and its install script isn't supported yet. NVIDIA's own driver and 32-bit graphics libraries work on Arch, Debian, Ubuntu and Fedora, and NVIDIA's driver on Gentoo with glibc. On Debian, RTX 20 to 40 cards get the closed kernel module, because Debian's open one doesn't compile. On Fedora, NVIDIA's driver comes from RPM Fusion, which you have to allow with `package_management.third_party_repos`. GPU computing works on the first 4, except oneAPI on Debian, which doesn't package Intel's driver for it. Fedora's CUDA only runs CUDA apps: Fedora doesn't package CUDA's compiler. Debian 12 and Ubuntu 24.04 don't package ROCm's OpenCL, so add `opencl` there to use Mesa's. On Debian, Ubuntu and Fedora, apps such as Docker, Chrome, Brave, VS Code, 1Password and Signal come from their vendors' own repos, and precompiled kernels from Debian's backports, XanMod, Liquorix and Fedora's kernel-vanilla. XanMod's kernel is built for each processor level: tuxsculpt installs the x86-64-v3 build where the processor runs it, and v2 on older processors or when the computer isn't known, such as for a disk image. Processors older than v2 can't use it. Each repo's key is downloaded while installing and only used if its fingerprint is one that tuxsculpt knows. If a repo's key has changed, the install stops at that step. tuxsculpt refuses anything else it can't install yet before it changes the disk.
 
 ```sh
 export tuxsculpt_my_password='…'
@@ -287,7 +287,7 @@ sudo tuxsculpt migrate --yes
 - An older tuxsculpt refuses a system that a newer one changed.
 - tuxsculpt never checks for updates by itself, and sends nothing about you.
 
-Not possible yet: repairing what changed outside tuxsculpt, undoing a change with Timeshift, btrfs snapshots next to a swap file, and starting an old snapshot from the boot menu.
+Not possible yet: repairing what changed outside tuxsculpt, undoing a change with Timeshift, and btrfs snapshots next to a swap file.
 
 ### Ansible and Nix
 
@@ -332,8 +332,6 @@ Minimal config:
   "dev_envs": { "version_manager": "mise", "envs": { "rust": {}, "node": { "version": "lts" } } }
 }
 ```
-
-This one can be checked and planned, but not installed yet: TPM2 isn't supported so far.
 
 Passwords never go in the config. This one names a secret, `my_password`. Installing reads it from the `tuxsculpt_my_password` environment variable, or from `--secrets-file`.
 
@@ -404,6 +402,7 @@ Gentoo lets you decide what your system is made of. Start from the `build-your-o
 
 - **Where they come from:** mostly the distro's packages, the vendor's own repo, or Flathub. AIMP (on Debian, Ubuntu and Fedora), DeaDBeeF and Ollama (on Debian and Ubuntu) are downloads with a known checksum. Updates of the system don't update those.
 - **Neovim setups:** `lazyvim`, `nvchad` and `astronvim` come with the JetBrains Mono Nerd Font. Set [`fonts.monospace`](#fonts) to use it in your terminal. On Debian and Ubuntu they also get a newer Neovim than the distro has. Both are downloads with a known checksum, except where the distro has the font. Alpine 3.22 has a Neovim that's too old for LazyVim and AstroNvim, and 3.23 one that's too old for AstroNvim.
+- **Kubernetes:** `kubectl`, `helm` and `k9s` control a cluster, and `kind` runs one for testing. `kind` needs `docker` or `podman` too. What your distro doesn't package is a download with a known checksum, which updates of the system don't update: on Debian and Ubuntu, `helm`, `k9s` and, depending on the release, `kubectl` and `kind`, and on Gentoo, `kind`.
 - **Rufus** only runs on Windows. `impression` writes disk images to USB sticks instead.
 - **Without an app for Linux:** Netflix, Canva, CapCut, Figma, Google Meet, Google Gemini and DeepSeek get a menu entry that opens them in your browser, and so does ChatGPT on Alpine and Gentoo. Add a browser too. Netflix needs Firefox or Chrome.
 - **Unofficial apps:** `whatsapp` is ZapZap, and `teams` is Portal for Teams.
@@ -487,6 +486,68 @@ sudo tuxsculpt plan -c my.json
   }
 }
 ```
+
+### Encrypt the disk
+
+```json
+{
+  "disk": { "lvm": true, "swap": { "type": "partition" } },
+  "encryption": {
+    "luks": true,
+    "unlock": ["passphrase", "tpm2"],
+    "recovery_key": true,
+    "hibernation": true
+  }
+}
+```
+
+| `unlock` | What happens when the computer starts | Works on |
+|---|---|---|
+| `passphrase` | You type it. It always has to be one of the ways. | All 6 distros |
+| `tpm2` | The computer's own chip unlocks the disk. The first start still asks for the passphrase, and sets up the chip. | Arch, Fedora |
+| `keyfile` | A USB stick unlocks it. If it isn't there after 10 seconds, you type the passphrase. | Arch, Fedora |
+| `fido2` | You touch a security key. Plug it in before you install, and touch it at the end when it blinks. **Not tested with a real key yet.** | Arch, Fedora |
+
+- **For `keyfile`:** name the USB stick `TUXSCULPT`, and save the secret in `keyfile` on it as `tuxsculpt.key`, without an empty line at the end: `printf %s "$tuxsculpt_disk_key" > tuxsculpt.key`. Format it as FAT.
+- **`recovery_key`** creates a key that also unlocks the disk. It's shown once, at the end of the install, and isn't saved anywhere. Write it down.
+- **`hibernation`** needs a swap partition, and on an encrypted disk also `disk.lvm`, which puts swap inside the encryption. It works on Arch, Debian, Ubuntu and Fedora with systemd, but not with Secure Boot's `shim`, because Linux refuses it then.
+- **`disk.lvm`** works on the same 4 distros, with the `auto` and `dual-boot` layouts.
+- **`encrypted_boot`** also encrypts `/boot`. It needs Arch with GRUB, which asks for the passphrase with a US keyboard layout and takes longer to unlock.
+- **`"home": "fscrypt"`** encrypts only home folders, each with its user's password, on Arch, Debian and Ubuntu with ext4 or F2FS. Signing in with an SSH key doesn't open them. Change the password with `passwd`: if an administrator resets it, the folder stays locked.
+- **Not possible yet:** ZFS, and home folders with systemd-homed.
+
+### Choose how it starts
+
+- **rEFInd** (`boot.loader` set to `refind`) works on Arch, Debian, Ubuntu and Fedora with UEFI, and finds other systems by itself.
+- **No bootloader** (`efi-stub`): the computer's firmware starts Linux. It works on Arch and Alpine, whose kernels keep their names. It doesn't work next to another system yet.
+- **Secure Boot with your own keys** (`boot.secure_boot` set to `sbctl`) works on Arch with systemd-boot, rEFInd or `efi-stub`. First clear the keys in the computer's firmware settings, often called "setup mode". Microsoft's keys are added too, because some graphics cards need them. Turn Secure Boot on in the firmware settings afterwards, if it isn't yet.
+- **A splash screen** (`boot.splash`) hides the messages while the computer starts. It needs systemd.
+- **Snapshots in the boot menu** (`snapshots.boot_entries`) need Arch with GRUB, btrfs and Snapper.
+
+### Set up the network and devices
+
+```json
+{
+  "network": {
+    "manager": "networkmanager",
+    "interfaces": [{ "name": "enp5s0", "dhcp": false, "addresses": ["192.168.1.10/24"], "gateway": "192.168.1.1" }],
+    "wifi": [{ "ssid": "Home", "passphrase": { "secret": "wifi_home" } }]
+  },
+  "hardware": {
+    "monitors": [{ "name": "DP-1", "resolution": "2560x1440", "refresh_hz": 143.9, "scale": 1.25 }],
+    "touchpad": { "tap_to_click": true, "natural_scrolling": true }
+  }
+}
+```
+
+- **Network:** `network.vpn` and `network.proxy` set up VPNs and proxies. Passwords are always [secrets](#usage). Without `network.manager`, you get a warning when nothing would connect the system.
+- **Monitors** can't be set up for GNOME, Budgie, COSMIC and river yet, and touchpads for COSMIC and river. Use the desktop's own settings there.
+- **Laptops and tablets:** `hardware.fingerprint`, `hardware.mobile_broadband` and `hardware.surface` add what they need. These and the monitor settings aren't tested on real hardware yet.
+- **Chinese, Japanese and Korean:** `locale.input_method` adds Fcitx 5 or IBus.
+- **More packages:** `package_management.snap` and `package_management.homebrew`.
+- **Protection:** `security.fail2ban` blocks addresses that guess passwords, `security.hardened_sysctls` makes the kernel stricter, and `security.usbguard` blocks USB devices that weren't plugged in during the install, **also keyboards**.
+
+`tuxsculpt validate` says when your distro can't use one of these.
 
 ### Combine disks with RAID
 
@@ -573,6 +634,7 @@ cargo xtask schema    # after changing the config types in src/config
 - `cargo xtask windows <windows-iso> <tuxsculpt.exe>` runs `tuxsculpt` in Windows: it installs Debian next to it by restarting, starts both, and makes a USB stick and starts from it. It uses the last toolbox from `cargo xtask toolbox`, and needs about 50 GB. Add `reboot` or `usb` to run only one.
 - `cargo xtask manage <iso>` installs Arch, Debian, Fedora, Alpine and Gentoo, changes their desktop and apps, undoes it, and compares the result with the start. `manage-gentoo-kde` adds KDE to a themed Sway, and replaces the sound server. Add names, like `manage-debian`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask storage <iso>` reinstalls 5 systems and checks that the files in `/home` are the same, then installs a RAID 1 system on each distro except Ubuntu, repairs its bootloader, and starts it with each disk alone. It deletes its disks afterwards. Add names, like `mirror-debian`, to run only some.
+- `cargo xtask options <iso>` installs 15 systems with other bootloaders, Secure Boot keys, ways to unlock the disk, LVM, hibernation, encrypted home folders and snapshots in the boot menu, and uses each of them. It deletes its disks afterwards. TPM2 needs [swtpm](https://github.com/stefanberger/swtpm), and USB sticks need `mtools`. Add names, like `lvm-arch`, to run only some.
 - `cargo xtask privacy <iso>` installs Arch, Ubuntu and Alpine with all traffic through Tor, and Fedora with Tor for chosen apps. It checks that traffic exits through Tor, and that the machine sent nothing that Tor can't have sent, such as UDP or name lookups. It can't tell a direct TCP connection from one to Tor in what was sent. Add names, like `arch-tor`, to run only some, or use `--check` instead of the ISO to skip installing again.
 - `cargo xtask toolbox` builds the toolbox and the live ISO for tests, with Podman, in about 3 minutes. `cargo xtask toolbox test` then installs all 6 distros from the ISO with Secure Boot on, breaks and repairs them, installs from a running Linux, and installs over the network. Add names, like `install` or `network`, to run only some. It also needs `python3` and `openssl`. `cargo xtask toolbox --t2` builds the one for Macs with a T2 chip, and `cargo xtask toolbox test t2` starts it.
 - Virtual machines can't replace a Mac. Before each release, go through [the checklist for Macs](docs/mac-checklist.md) and [the one for Windows](docs/windows-checklist.md).

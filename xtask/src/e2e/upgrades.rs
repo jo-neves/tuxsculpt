@@ -221,6 +221,7 @@ fn machine(root: &Path, shared: &Path, disk: &Path, iso: Option<&Path>) -> Resul
             disks: &[disk.to_owned()],
             has_graphics: false,
             saves_traffic: false,
+            tpm2: None,
             memory: MEMORY,
         },
     )

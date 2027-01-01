@@ -13,14 +13,16 @@ Steps:
    3. Format 2 partitions
    4. Mount the new system
    5. Install the Arch base system
-   6. Install 6 packages
-      linux linux-firmware amd-ucode e2fsprogs systemd sudo
-   7. Install 2 packages
+   6. Install 7 packages
+      linux linux-firmware amd-ucode e2fsprogs systemd networkmanager sudo
+   7. Set up the network
+   8. Install 2 packages
       grub efibootmgr
-   8. Install the bootloader
-   9. Create the user me
-  10. Record what was installed
-  11. Unmount the new system
+   9. Install the bootloader
+  10. Create the user me
+  11. Turn on 1 service: NetworkManager
+  12. Record what was installed
+  13. Unmount the new system
 
 What it needs from you:
   --i-understand-data-risk: It changes disks that hold data, or may hold data. Erased data can't be recovered.

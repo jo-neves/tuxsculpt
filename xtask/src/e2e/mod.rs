@@ -7,6 +7,7 @@ pub(crate) mod distros;
 pub(crate) mod dual_boot;
 pub(crate) mod kernels;
 pub(crate) mod manage;
+pub(crate) mod options;
 pub(crate) mod privacy;
 pub(crate) mod storage;
 pub(crate) mod upgrades;
@@ -72,6 +73,7 @@ pub(crate) fn run(iso: &Path) -> Result<String, String> {
         disks: &disks,
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: "3G",
     };
     step("Starting the live system");
@@ -170,6 +172,7 @@ pub(crate) fn check() -> Result<String, String> {
             disks: std::slice::from_ref(disk),
             has_graphics: false,
             saves_traffic: false,
+            tpm2: None,
             memory: "3G",
         };
         starts(&root, &setup, encrypted)?;

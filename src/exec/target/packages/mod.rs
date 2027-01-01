@@ -1,12 +1,17 @@
 //! Packages that don't come from the distro's main repos, and the package managers' settings.
 
 pub(in crate::exec::target) mod apps;
+pub(in crate::exec) mod mainline;
+pub(in crate::exec) mod managers;
 pub(in crate::exec) mod releases;
 pub(in crate::exec) mod repos;
 
 use super::{builder, chroot::Chroot};
 use crate::{
-    config::software::{AurHelper, PackageManagement},
+    config::{
+        software::{AurHelper, PackageManagement},
+        system::DistroName,
+    },
     exec::{
         Failure,
         command::{Cmd, run_with_retries},
@@ -45,7 +50,11 @@ pub(in crate::exec) fn add_repo(chroot: Chroot, repo: &str) -> Result<(), Failur
 pub(in crate::exec) fn configure(
     chroot: Chroot,
     options: &PackageManagement,
+    distro: DistroName,
 ) -> Result<(), Failure> {
+    if options.snap == Some(true) {
+        managers::link_snap_folder(chroot, distro)?;
+    }
     let Some(downloads) = options.parallel_downloads else {
         return Ok(());
     };

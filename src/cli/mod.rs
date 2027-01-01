@@ -49,6 +49,7 @@ use crate::{
     diagnostic::{Diagnostic, Severity},
     host::with_portable_names,
     plan::{Mode, Plan, plan},
+    readiness::support,
     record::{
         crash::{self, Crash},
         log,
@@ -522,12 +523,16 @@ fn detect(json: bool) -> Reply {
 fn validate_config(args: &ConfigArgs, json: bool) -> Reply {
     let (result, note) = plan_config(args);
     let is_valid = result.is_ok();
+    let mut code = 0;
     let (problems, runs_code) = match result {
         Ok(plan) => (plan.warnings, plan.runs_code),
-        Err(unplanned) if unplanned.code != INVALID => {
+        Err(unplanned) if !unplanned.is_about_config => {
             return Reply::failure(json, &unplanned.problems, unplanned.code);
         }
-        Err(unplanned) => (unplanned.problems, Vec::new()),
+        Err(unplanned) => {
+            code = unplanned.code;
+            (unplanned.problems, Vec::new())
+        }
     };
     let stdout = if json {
         to_json(&json!({ "valid": is_valid, "problems": problems, "runs_code": runs_code }))
@@ -537,7 +542,7 @@ fn validate_config(args: &ConfigArgs, json: bool) -> Reply {
     let reply = Reply {
         stdout,
         stderr: String::new(),
-        code: if is_valid { 0 } else { INVALID },
+        code,
     };
     with_note(reply, &note)
 }
@@ -546,6 +551,8 @@ fn validate_config(args: &ConfigArgs, json: bool) -> Reply {
 struct Unplanned {
     problems: Vec<Diagnostic>,
     code: u8,
+    /// Whether another config would help, rather than another computer or more rights.
+    is_about_config: bool,
 }
 
 impl Unplanned {
@@ -553,6 +560,27 @@ impl Unplanned {
         Self {
             problems,
             code: INVALID,
+            is_about_config: true,
+        }
+    }
+
+    /// The config is right, but `apply` can't carry it out yet.
+    fn unsupported(problems: Vec<Diagnostic>) -> Self {
+        Self {
+            problems,
+            code: NOT_READY,
+            is_about_config: true,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stopped(stop: exec::Stop) -> Self {
+        let code = reply::exit_code(stop.reason);
+        let is_unsupported = |problem: &Diagnostic| problem.code == support::CODE;
+        Self {
+            is_about_config: code == INVALID || stop.problems.iter().any(is_unsupported),
+            problems: stop.problems,
+            code,
         }
     }
 }
@@ -600,17 +628,21 @@ fn plan_config(args: &ConfigArgs) -> (Result<Plan, Unplanned>, String) {
         _ => config,
     };
     let today = Zoned::now().date();
-    let plan = plan(&config, hardware.as_ref(), today);
-    (plan.map_err(Unplanned::invalid), note)
+    let plan = plan(&config, hardware.as_ref(), today).map_err(Unplanned::invalid);
+    let plan = plan.and_then(|plan| {
+        let found = support::problems(&plan, &config, hardware.as_ref(), today);
+        if found.is_empty() {
+            return Ok(plan);
+        }
+        Err(Unplanned::unsupported([found, plan.warnings].concat()))
+    });
+    (plan, note)
 }
 
 /// Plans the change to this computer's system. Returns `None` when the config is for a new one.
 #[cfg(target_os = "linux")]
 fn plan_change(config: &Config, mode: Option<Mode>) -> Result<Option<Plan>, Unplanned> {
-    exec::plan_change(config, mode).map_err(|stop| Unplanned {
-        code: reply::exit_code(stop.reason),
-        problems: stop.problems,
-    })
+    exec::plan_change(config, mode).map_err(Unplanned::stopped)
 }
 
 /// Finds the folders to keep on this computer, and adds them to `hardware`.
@@ -621,10 +653,7 @@ fn find_kept(config: &Config, hardware: &mut Hardware) -> Result<(), Unplanned> 
         hardware,
         &crate::readiness::Secrets::from_environment(),
     )
-    .map_err(|stop| Unplanned {
-        code: reply::exit_code(stop.reason),
-        problems: stop.problems,
-    })
+    .map_err(Unplanned::stopped)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -645,6 +674,7 @@ fn plan_change(_config: &Config, mode: Option<Mode>) -> Result<Option<Plan>, Unp
     Err(Unplanned {
         problems: vec![Diagnostic::general("unsupported_host", message)],
         code: UNSUPPORTED_HOST,
+        is_about_config: false,
     })
 }
 

@@ -1,12 +1,16 @@
 //! Finds what keeps a plan from being applied, before anything is changed. Installing from Linux,
 //! Windows and macOS needs the same answers.
 
+pub(crate) mod proxy;
 mod secrets;
 pub(crate) mod support;
 
 pub(crate) use self::secrets::Secrets;
 use crate::{
-    config::{system::Firmware, text::SecretRef},
+    config::{
+        system::{Firmware, SecureBoot},
+        text::SecretRef,
+    },
     diagnostic::Diagnostic,
     plan::{Mode, Need, NeedKind, Plan},
     resolve::Resolved,
@@ -70,6 +74,9 @@ pub(crate) fn missing(plan: &Plan, agreed: &[&str], secrets: Option<&Secrets>) -
     missing
 }
 
+/// The code of [`needs_setup_mode`].
+pub(crate) const SETUP_MODE_CODE: &str = "needs_setup_mode";
+
 /// Finds a passphrase that `ssh-keygen` would refuse, which would stop an install near its end.
 fn short_passphrase(plan: &Plan, secrets: &Secrets) -> Option<Diagnostic> {
     const PATH: &str = "apps.git.ssh_key_passphrase";
@@ -91,11 +98,21 @@ fn short_passphrase(plan: &Plan, secrets: &Secrets) -> Option<Diagnostic> {
     Some(problem.fix(format!("Use {MIN_LENGTH} characters or more.")))
 }
 
+/// Returns the problem of a firmware that only takes new Secure Boot keys once its own are gone.
+pub(crate) fn needs_setup_mode() -> Diagnostic {
+    let message = "Secure Boot already has keys, so the new system's own can't be added.";
+    Diagnostic::error(SETUP_MODE_CODE, "boot.secure_boot", message.to_owned())
+        .fix("In this computer's firmware settings, clear the Secure Boot keys. Some call it \"setup mode\". Then try again.")
+}
+
 /// Finds out whether the new system would start with Secure Boot on. A config that turns it down
 /// says that the user takes care of it.
 pub(crate) fn secure_boot(resolved: &Resolved) -> Option<Diagnostic> {
     let hardware = resolved.hardware.as_ref()?;
     let is_on = hardware.secure_boot == Some(true) && resolved.target.firmware == Firmware::Uefi;
+    if is_on && resolved.secure_boot() == Some(SecureBoot::Sbctl) {
+        return Some(needs_setup_mode());
+    }
     if !is_on || resolved.secure_boot().is_some() {
         return None;
     }

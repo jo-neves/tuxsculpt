@@ -1,6 +1,7 @@
 //! Desktops, sign-in screens and sound.
 
 pub(in crate::exec::target) mod fonts;
+pub(in crate::exec::target) mod input;
 pub(in crate::exec::target) mod palette;
 pub(in crate::exec::target) mod shell;
 pub(in crate::exec) mod theme;
@@ -10,9 +11,9 @@ use std::fmt::Write as _;
 use self::{
     palette::Palette,
     shell::bar_command,
-    theme::{WALLPAPER, has_wallpaper},
+    theme::{MONITORS_START, WALLPAPER, has_wallpaper},
 };
-use super::{chroot::Chroot, users::home};
+use super::{chroot::Chroot, hardware::devices, users::home};
 use crate::{
     config::{
         desktop::{DesktopEnvironment, DisplayManager},
@@ -78,9 +79,9 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
             DesktopEnvironment::Niri => niri(chroot, resolved)?,
             DesktopEnvironment::River => river(chroot, resolved)?,
             DesktopEnvironment::Bspwm => bspwm(chroot, resolved)?,
+            DesktopEnvironment::Kde => plasma_monitors(chroot, resolved)?,
             // These work without a config.
-            DesktopEnvironment::Kde
-            | DesktopEnvironment::Gnome
+            DesktopEnvironment::Gnome
             | DesktopEnvironment::Xfce
             | DesktopEnvironment::Lxqt
             | DesktopEnvironment::Cinnamon
@@ -89,6 +90,22 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
             | DesktopEnvironment::Cosmic
             | DesktopEnvironment::I3 => {}
         }
+    }
+    Ok(())
+}
+
+/// Sets up the monitors once, when Plasma starts. Later changes in its settings then stay.
+fn plasma_monitors(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let Some(command) = devices::plasma_command(resolved) else {
+        return Ok(());
+    };
+    for home in home::homes(chroot, resolved) {
+        let file = format!("{}/{MONITORS_START}", home.path());
+        let start = format!(
+            "[Desktop Entry]\nType=Application\nName=Set up the monitors\nOnlyShowIn=KDE;\n\
+             Exec=sh -c \"{command}; rm -- {file}\"\n"
+        );
+        home.replace(MONITORS_START, start)?;
     }
     Ok(())
 }
@@ -243,12 +260,13 @@ fn wallpaper(resolved: &Resolved) -> Option<String> {
 }
 
 /// Returns the programs that window managers start: the one that asks for the administrator's
-/// password, sound, `wallpaper` and the bar.
+/// password, sound, the input method, `wallpaper` and the bar.
 fn startup(resolved: &Resolved, wallpaper: Option<String>) -> Vec<String> {
     let bar = bar_command(resolved).map(str::to_owned);
     [password_prompt(resolved.target.distro).to_owned()]
         .into_iter()
         .chain(sound_program(resolved).map(str::to_owned))
+        .chain(input::program(resolved).map(str::to_owned))
         .chain(wallpaper)
         .chain(bar)
         .collect()
@@ -266,7 +284,8 @@ fn hyprland(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
         ("startup", commands.join(", ")),
     ];
     let values = values.each_ref().map(|(name, text)| (*name, text.as_str()));
-    let added = Palette::of(resolved.config.themes.as_ref()).fill_in(HYPRLAND, &values);
+    let mut added = Palette::of(resolved.config.themes.as_ref()).fill_in(HYPRLAND, &values);
+    added += &devices::hyprland(resolved);
     for home in home::homes(chroot, resolved) {
         home.write(".config/hypr/hyprland.lua", format!("{default}{added}"))?;
     }
@@ -326,7 +345,7 @@ fn niri(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     } else {
         format!("{default}\n{commands}")
     };
-    let settings = started.replacen(
+    let settings = devices::niri(&started, resolved).replacen(
         "xkb {\n",
         &format!("xkb {{\n            layout \"{}\"\n", keyboard(resolved)),
         1,

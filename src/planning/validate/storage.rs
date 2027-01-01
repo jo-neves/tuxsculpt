@@ -10,8 +10,9 @@ use super::{Checker, is_partition};
 use crate::{
     config::{
         storage::{
-            Clock, Disk, DiskScheme, DualBoot, Encryption, Filesystem, OtherSystem, Raid,
-            RaidBackend, RaidDisks, RaidLevel, Subvolume, SwapKind, UnlockMethod,
+            Clock, Disk, DiskScheme, DualBoot, Encryption, Filesystem, HomeEncryption, OtherSystem,
+            PartitionAction, Raid, RaidBackend, RaidDisks, RaidLevel, Subvolume, SwapKind,
+            UnlockMethod,
         },
         system::{Bootloader, Firmware, SnapshotTool},
         text::{AbsolutePath, DevicePath, DiskTarget, Size},
@@ -896,6 +897,58 @@ impl Checker<'_> {
             );
         }
         self.hibernation(encryption);
+        if encryption.home == Some(HomeEncryption::Fscrypt) {
+            self.encrypted_homes();
+        }
+    }
+
+    /// Checks what fscrypt needs: a filesystem that it works with, and passwords to open folders with.
+    fn encrypted_homes(&mut self) {
+        let disk = self.config.disk.as_ref();
+        let partitions = disk.and_then(|disk| disk.partitions.as_ref());
+        let home = partitions.into_iter().flatten().find(|partition| {
+            let mount = partition.mount.as_ref();
+            mount.is_some_and(|mount| mount.as_str().trim_end_matches('/') == "/home")
+        });
+        let filesystem = home
+            .and_then(|home| home.filesystem)
+            .unwrap_or(self.resolved.filesystem);
+        let keeps_home = disk.is_some_and(|disk| !disk.kept().is_empty())
+            || home.is_some_and(|home| home.action == PartitionAction::Keep);
+        for (is_fine, message, fix) in [
+            (
+                matches!(filesystem, Filesystem::Ext4 | Filesystem::F2fs),
+                "fscrypt only works on ext4 and F2FS.",
+                "Set \"disk.filesystem\" to \"ext4\", or encrypt the whole disk with \"luks\".",
+            ),
+            (
+                !keeps_home,
+                "Home folders with files in them can't be encrypted.",
+                "Remove \"encryption.home\", or don't keep \"/home\".",
+            ),
+        ] {
+            if !is_fine {
+                let problem = Diagnostic::error("conflict", "encryption.home", message.to_owned());
+                self.report(problem.fix(fix));
+            }
+        }
+        let users = self.config.users.as_ref();
+        let accounts = users.and_then(|users| users.accounts.as_ref());
+        let without: Vec<_> = accounts
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, account)| account.password.is_none())
+            .map(|(index, _)| format!("users.accounts[{index}].password"))
+            .collect();
+        for path in without {
+            self.require(
+                false,
+                &path,
+                "This user's home folder is encrypted with their password, which has to be known.",
+                "Set \"password\" to a secret, like { \"secret\": \"my_password\" }.",
+            );
+        }
     }
 
     /// Reports settings that would leave the disk open while the config looks encrypted.
@@ -927,15 +980,32 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|disk| disk.swap.as_ref())
             .and_then(|swap| swap.kind);
-        let swap_is_on_disk = matches!(swap, Some(SwapKind::Partition | SwapKind::File));
+        let swap_is_on_disk = swap == Some(SwapKind::Partition);
         if encryption.hibernation == Some(true) && !swap_is_on_disk {
             self.report(
                 Diagnostic::error(
                     "hibernation_needs_swap",
                     "encryption.hibernation",
-                    "Hibernation saves memory to swap on the disk, and there's none.".to_owned(),
+                    "Hibernation saves memory to a swap partition, and there's none.".to_owned(),
                 )
-                .fix("Set \"disk.swap.type\" to \"partition\" or \"file\"."),
+                .fix("Set \"disk.swap.type\" to \"partition\"."),
+            );
+        }
+        let disk = self.config.disk.as_ref();
+        let has_volumes = disk.is_some_and(|disk| disk.lvm == Some(true));
+        if encryption.hibernation == Some(true)
+            && swap == Some(SwapKind::Partition)
+            && encryption.luks == Some(true)
+            && !has_volumes
+        {
+            self.report(
+                Diagnostic::error(
+                    "hibernation_needs_lvm",
+                    "encryption.hibernation",
+                    "An encrypted swap partition gets a new key on each start, so what it held is lost."
+                        .to_owned(),
+                )
+                .fix("Set \"disk.lvm\" to true, which puts swap inside the encrypted disk."),
             );
         }
     }

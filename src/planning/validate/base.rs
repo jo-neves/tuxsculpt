@@ -7,6 +7,7 @@ use crate::{
     catalog::Catalog,
     config::{
         hardware::NetworkManager,
+        software::PackageManager,
         storage::{HomeEncryption, UnlockMethod},
         system::{Bootloader, DistroName, Firmware, Init, Kernel, KernelBase, Libc, SecureBoot},
     },
@@ -209,6 +210,18 @@ impl Checker<'_> {
                 "systemd-networkd",
                 "Use \"networkmanager\"",
             ),
+            (
+                self.uses(PackageManager::Snap),
+                "package_management.snap",
+                "Snap",
+                "Use \"flatpak\"",
+            ),
+            (
+                network_manager == Some(NetworkManager::Iwd),
+                "network.manager",
+                "Setting up iwd",
+                "Use \"networkmanager\"",
+            ),
         ] {
             if is_used {
                 self.report(
@@ -245,6 +258,9 @@ impl Checker<'_> {
                     .fix("Remove \"version\", or set \"build\" to \"source\" to compile that version."),
                 );
             }
+            if keeps_old_versions {
+                self.mainline_version(kernel.version.as_deref());
+            }
             return;
         }
         self.require(
@@ -266,6 +282,23 @@ impl Checker<'_> {
         self.kernel_source(kernel);
         self.kernel_config_base(kernel.base());
         self.kernel_cost(kernel);
+    }
+
+    /// Checks the version of a kernel that Ubuntu built for testing. There's no newest one to choose:
+    /// many of them never built.
+    fn mainline_version(&mut self, version: Option<&str>) {
+        if version.and_then(released_version).is_some() {
+            return;
+        }
+        let message = version.map_or_else(
+            || "Ubuntu's test kernels need a version.".to_owned(),
+            |version| format!("\"{version}\" isn't a released version of Linux."),
+        );
+        self.report(
+            Diagnostic::error("invalid_version", "kernel.version", message).fix(
+                "Set \"version\", like \"7.3.11\". https://kernel.ubuntu.com/mainline/ lists them.",
+            ),
+        );
     }
 
     /// Checks that there can be a kernel with this version where it comes from.

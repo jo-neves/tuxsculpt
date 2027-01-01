@@ -24,6 +24,7 @@
         "/dev/disk/by-id/nvme-Example_SSD_1TB_S0000001"
       ]
     },
+    "lvm": true,
     "keep": ["/home"]
   },
   "encryption": {

@@ -13,8 +13,10 @@ use crate::{
             boot::limine,
             chroot::Chroot,
             distros::{apt, fedora, inventory},
+            packages::mainline,
         },
     },
+    readiness::support::MAINLINE,
 };
 
 /// Where a release is downloaded to on the new system. This computer may only have memory to keep
@@ -54,6 +56,8 @@ enum Layout {
     Fonts(&'static str),
     /// Take programs out of it, by their paths in it, for every user.
     Programs(&'static [&'static str]),
+    /// It's a program itself, and gets this name.
+    Program(&'static str),
     /// Unpack it into [`LOCAL`], where it only has these paths.
     Local(&'static [&'static str]),
     /// Install it as a package.
@@ -86,6 +90,10 @@ fn known(homepage: &str) -> Option<(&'static PinnedRelease, Layout)> {
             writable: Some(AIMP),
         },
         "apps.catalog.deadbeef" => package("deadbeef-static"),
+        "apps.catalog.helm" => Layout::Programs(&["linux-amd64/helm"]),
+        "apps.catalog.k9s" => Layout::Programs(&["k9s"]),
+        "apps.catalog.kind" => Layout::Program("kind"),
+        "apps.catalog.kubectl" => Layout::Program("kubectl"),
         "apps.catalog.lazydocker" => Layout::Programs(&["lazydocker"]),
         "apps.catalog.lazygit" => Layout::Programs(&["lazygit"]),
         "apps.catalog.ollama" => Layout::Local(&["bin/ollama", "lib/ollama"]),
@@ -143,6 +151,7 @@ pub(in crate::exec::target) fn install(
         }),
         Layout::Fonts(folder) => unpack_fonts(chroot, &path, folder),
         Layout::Programs(programs) => take_programs(chroot, &path, programs),
+        Layout::Program(name) => install_program(chroot, &path, name),
         Layout::Local(paths) => unpack_local(chroot, &path, paths),
         Layout::Package { writable, .. } => install_package(chroot, distro, &path, writable),
     });
@@ -158,6 +167,9 @@ pub(in crate::exec) fn remove(
     distro: DistroName,
     homepage: &str,
 ) -> Result<(), Failure> {
+    if homepage == MAINLINE {
+        return mainline::remove(chroot, distro, None);
+    }
     let Some((_, layout)) = known(homepage) else {
         return Ok(());
     };
@@ -180,6 +192,9 @@ pub(in crate::exec) fn remove(
                 .run("rm", args.chain(paths.iter().map(String::as_str)))
                 .map(|_| ())
         }
+        Layout::Program(name) => chroot
+            .run("rm", ["--force", "--", &installed_at(name)])
+            .map(|_| ()),
         Layout::Local(paths) => remove_local(chroot, paths),
         Layout::Package { name, .. } => {
             inventory::remove(chroot, distro, &[name.to_owned()], &BTreeSet::new())
@@ -282,18 +297,28 @@ fn install_package(
         .map(|_| ())
 }
 
-/// Unpacks only the programs of an archive.
+/// Installs a downloaded program for every user.
+fn install_program(chroot: Chroot, file: &str, name: &str) -> Result<(), Failure> {
+    chroot.run("mkdir", ["--parents", "--", PROGRAMS])?;
+    let program = installed_at(name);
+    // Short options, because Alpine's install only knows those.
+    let args = ["-o", "root", "-g", "root", "-m", "0755", file, &program];
+    chroot.run("install", args).map(|_| ())
+}
+
+/// Unpacks only the programs of an archive, without their folders.
 fn take_programs(chroot: Chroot, archive: &str, programs: &[&str]) -> Result<(), Failure> {
     chroot.run("mkdir", ["--parents", "--", PROGRAMS])?;
+    let depth = programs.first().map_or(0, |path| path.matches('/').count());
+    let strip = format!("--strip-components={depth}");
     let programs = programs.iter().copied();
     if Path::new(archive).extension() == Some(OsStr::new("zip")) {
-        // Without their folders.
         let args = ["-q", "-o", "-j", archive].into_iter().chain(programs);
         return chroot
             .run("unzip", args.chain(["-d", PROGRAMS]))
             .map(|_| ());
     }
-    let args = ["-xzf", archive, "-C", PROGRAMS, "-o"];
+    let args = ["-xzf", archive, "-C", PROGRAMS, "-o", &strip];
     chroot
         .run("tar", args.into_iter().chain(programs))
         .map(|_| ())
@@ -366,13 +391,28 @@ mod tests {
         let install = |homepage| install(chroot, DistroName::Fedora, homepage).unwrap();
         install("https://github.com/jesseduffield/lazygit");
         runner.find(&format!(
-            "tar -xzf {DOWNLOAD}.gz -C /usr/local/bin -o lazygit"
+            "tar -xzf {DOWNLOAD}.gz -C /usr/local/bin -o --strip-components=0 lazygit"
         ));
+        install("https://github.com/helm/helm");
+        runner.find("-o --strip-components=1 linux-amd64/helm");
         install("https://github.com/sxyazi/yazi");
         let yazi = runner.find("unzip").to_string();
         assert!(yazi.ends_with("/yazi -d /usr/local/bin"), "{yazi}");
         remove(chroot, DistroName::Fedora, "https://github.com/sxyazi/yazi").unwrap();
         runner.find("rm --force -- /usr/local/bin/ya /usr/local/bin/yazi");
+    }
+
+    #[test]
+    fn a_release_can_be_the_program_itself() {
+        const KIND: &str = "https://github.com/kubernetes-sigs/kind";
+        let runner = Recorder::default();
+        let chroot = Chroot { runner: &runner };
+        install(chroot, DistroName::Gentoo, KIND).unwrap();
+        runner.find(&format!(
+            "install -o root -g root -m 0755 {DOWNLOAD}.kind-linux-amd64 /usr/local/bin/kind"
+        ));
+        remove(chroot, DistroName::Gentoo, KIND).unwrap();
+        runner.find("rm --force -- /usr/local/bin/kind");
     }
 
     #[test]

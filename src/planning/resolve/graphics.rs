@@ -3,7 +3,7 @@
 use crate::{
     config::{
         Config,
-        hardware::{Gpu as GpuConfig, GpuDriver, GraphicsPolicy},
+        hardware::{Gpu as GpuConfig, GpuDriver, GraphicsPolicy, HybridGraphics},
         system::DistroName,
     },
     detect::{Gpu, GpuVendor, Hardware},
@@ -88,7 +88,13 @@ pub(super) fn drivers(
             .collect();
     };
     let policy = graphics.policy.unwrap_or(GraphicsPolicy::Auto);
-    let detected = hardware.gpus.iter().map(|gpu| {
+    let is_used = |gpu: &&Gpu| {
+        graphics.hybrid != Some(HybridGraphics::Integrated)
+            || gpu.vendor != GpuVendor::Nvidia
+            // Validation says that the config asks for both.
+            || choice_for(gpu, chosen).is_some()
+    };
+    let detected = hardware.gpus.iter().filter(is_used).map(|gpu| {
         choice_for(gpu, chosen).map_or_else(
             || GraphicsDriver {
                 gpu: Some(gpu.clone()),

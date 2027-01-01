@@ -81,6 +81,8 @@ tuxsculpt catalog search editor --distro fedora --json
 tuxsculpt validate -c my.json --json
 ```
 
+Exit code 3 with `not_supported_yet` means that the config is right, but `apply` can't install it yet. `plan` and `validate` both report it, and `valid` is `false`. `message` says what does work.
+
 `runs_code` lists the code from outside the distro that the config runs or installs. Show it to the user. `user` says who it runs as: tools for programming run as each user, never as `root`.
 
 **4. Plan it.**
@@ -143,6 +145,27 @@ For a disk image, set `disk.target` to `image`. The result has its path in `imag
 | `missing_secret` | 5 | The disk is encrypted, and its passphrase is missing. |
 | `extended_partition_changes` | 3 | On an MBR disk, a partition to keep is inside an extended partition that would change. Also with `manual`. |
 
+**Encryption:** with `encryption.recovery_key`, the result has `recovery_key`. It unlocks the disk, and it's nowhere else. **Show it to the user, and ask them to write it down.** Don't save it in a file or a log. With `fido2` in `encryption.unlock`, someone has to touch the security key at the end of the install.
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `hibernation_needs_swap` | 2 | Hibernation needs a swap partition. |
+| `hibernation_needs_lvm` | 2 | On an encrypted disk, it also needs `disk.lvm`. |
+| `needs_setup_mode` | 3 | With `boot.secure_boot` set to `sbctl`, the user has to clear the Secure Boot keys in the computer's firmware settings first. |
+
+**Network, devices and protection:**
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `invalid_address`, `invalid_name`, `duplicate_name` | 2 | The option at `path` under `network` can't be used. |
+| `needs_network_manager` | 2 | The option needs another `network.manager`, or one at all. |
+| `no_network_manager` | 0 | A warning. Nothing connects the system to a network. |
+| `proxy_password_readable`, `trusts_certificate` | 0 | Warnings about `network.proxy`. **Tell the user.** |
+| `monitor_option_unused` | 0 | A warning. The desktop doesn't use this setting of a monitor. |
+| `blocks_usb_devices` | 0 | A warning. With `security.usbguard`, only what's plugged in during the install works. **Tell the user before you start.** |
+
+Homebrew on a system with `musl` is refused with `needs_glibc`, and a `kernel.version` that Ubuntu doesn't offer with `invalid_version`. Both exit with 2.
+
 **RAID** (`disk.raid`):
 
 | Code | Exit code | Meaning |
@@ -171,6 +194,8 @@ Codes about programming environments and Git:
 | `tools_kept`, `ssh_key_kept` | 0 | Warnings for installed systems. Files in home folders are never removed. |
 
 **Apps in the browser:** some entries of `apps.catalog`, such as `netflix`, only add a menu entry that opens a site. When the config has no browser, the warning is `needs_browser`, with exit code 0.
+
+**Kubernetes:** `kind` in `apps.catalog` runs its clusters in containers. When the config has no Docker or Podman, the warning is `needs_container_engine`, with exit code 0.
 
 **Fonts:** `fonts.monospace` only accepts fonts whose letters all have the same width. For others, the code is `not_monospaced`, with exit code 2.
 

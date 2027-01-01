@@ -97,7 +97,10 @@ impl<'a> Checker<'a> {
         let (loader, wanted) = match self.resolved.loader {
             Bootloader::Grub if is_uefi => ("GRUB", "/boot/efi"),
             Bootloader::Grub => ("GRUB", ""),
-            Bootloader::SystemdBoot | Bootloader::Limine => {
+            Bootloader::SystemdBoot
+            | Bootloader::Limine
+            | Bootloader::Refind
+            | Bootloader::EfiStub => {
                 let mount = match (self.resolved.uses_kernel_install(), is_uefi) {
                     (true, true) => "/boot/efi",
                     (true, false) => KERNELS,
@@ -105,8 +108,6 @@ impl<'a> Checker<'a> {
                 };
                 ("This bootloader", mount)
             }
-            // They can't be installed yet.
-            Bootloader::Refind | Bootloader::EfiStub => return,
         };
         let is_at = |partition: &&Partition, path: &str| {
             let mount = partition.mount.as_ref().map(AbsolutePath::as_str);

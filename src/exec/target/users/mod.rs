@@ -4,6 +4,7 @@ pub(in crate::exec::target) mod dotfiles;
 pub(crate) mod git;
 pub(in crate::exec::target) mod handover;
 pub(in crate::exec::target) mod home;
+pub(in crate::exec::target) mod private;
 pub(in crate::exec::target) mod user_tools;
 
 use std::{ops::RangeInclusive, path::Path};

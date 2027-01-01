@@ -306,6 +306,19 @@ fn web_apps_need_a_browser() {
 }
 
 #[test]
+fn kind_needs_something_that_runs_containers() {
+    let apps = |apps: &[&str]| json!({ "apps": { "catalog": apps } });
+    assert_warning(
+        "arch",
+        &apps(&["kind"]),
+        "needs_container_engine",
+        "apps.catalog[0]",
+    );
+    assert_fine("arch", &apps(&["kind", "podman"]));
+    assert_fine("arch", &apps(&["kubectl", "helm", "k9s"]));
+}
+
+#[test]
 fn steam_as_an_app_asks_for_the_same_as_in_gaming() {
     let steam = json!({ "apps": { "catalog": ["steam"] } });
     assert_fine("arch", &steam);

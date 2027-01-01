@@ -110,6 +110,7 @@ impl Machine {
             has_sata: true,
             has_graphics: false,
             saves_traffic: false,
+            tpm2: None,
             memory: "5G",
         };
         Vm::start(&self.root, &setup)
@@ -302,6 +303,7 @@ fn starts_from_the_stick(machine: &Machine) -> Result<(), String> {
         has_sata: true,
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: "4G",
     };
     let mut live = Vm::start(&machine.root, &setup)?;

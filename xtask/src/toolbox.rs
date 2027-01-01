@@ -386,6 +386,7 @@ fn setup<'a>(
         has_sata: false,
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: MEMORY,
     }
 }
@@ -721,6 +722,7 @@ fn network() -> Result<(), String> {
     let disks = [disk(NETWORK)];
     let setup = Setup {
         network_start: Some(&start),
+        tpm2: None,
         memory: "6G",
         ..setup("network", Firmware::Bios, None, &disks)
     };

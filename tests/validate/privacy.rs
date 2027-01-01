@@ -191,7 +191,7 @@ fn a_random_name_replaces_the_chosen_one() {
 
 #[test]
 fn a_random_hardware_address_needs_a_network_manager() {
-    let changes = json!({ "privacy": { "randomize_mac": true } });
+    let changes = json!({ "network": { "manager": null }, "privacy": { "randomize_mac": true } });
     assert_error("arch", &changes, "missing_field", "network.manager");
     let changes = json!({ "network": { "manager": "systemd-networkd" }, "privacy": { "randomize_mac": true } });
     assert_fine("arch", &changes);

@@ -106,8 +106,13 @@ fn initramfs_hooks(resolved: &Resolved) -> String {
         ""
     };
     let unlock = if is_encrypted { "sd-encrypt " } else { "" };
+    let volumes = if resolved.has("disk.lvm") {
+        "lvm2 "
+    } else {
+        ""
+    };
     format!(
-        "HOOKS=(base systemd {detect}microcode modconf kms keyboard sd-vconsole block {combine}{unlock}filesystems fsck)\n"
+        "HOOKS=(base systemd {detect}microcode modconf kms keyboard sd-vconsole block {combine}{unlock}{volumes}filesystems fsck)\n"
     )
 }
 
@@ -278,7 +283,8 @@ pub(in crate::exec) fn configure_network(
         .map(crate::config::text::IpAddress::as_str)
         .collect();
     match network.manager {
-        Some(NetworkManager::SystemdNetworkd) => {
+        // iwd only connects Wi-Fi, so the wired ports are left to networkd.
+        Some(NetworkManager::SystemdNetworkd | NetworkManager::Iwd) => {
             let servers: String = dns.iter().fold(String::new(), |mut lines, server| {
                 let _ = writeln!(lines, "DNS={server}");
                 lines
@@ -424,7 +430,7 @@ fn ssh_settings(ssh: &SshServer) -> String {
 }
 
 /// Returns the port of the SSH server.
-fn ssh_port(ssh: &SshServer) -> u16 {
+pub(super) fn ssh_port(ssh: &SshServer) -> u16 {
     ssh.port.map_or(SSH_PORT, NonZeroU16::get)
 }
 

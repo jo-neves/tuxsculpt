@@ -10,9 +10,17 @@ use tuxsculpt::{
 pub const DISK: &str = "/dev/disk/by-id/nvme-Example";
 pub const GIB: u64 = 1 << 30;
 
-/// Returns a complete config for `distro` with `changes` merged in.
+/// Returns a complete config for `distro` with `changes` merged in. It connects to a network where
+/// nothing else would.
 pub fn config(distro: &str, changes: &Value) -> Config {
+    let has_default = ["alpine", "gentoo"].contains(&distro);
+    let network = if has_default {
+        json!({})
+    } else {
+        json!({ "manager": "networkmanager" })
+    };
     let mut config = json!({
+        "network": network,
         "distro": { "name": distro },
         "disk": { "target": DISK },
         "users": { "accounts": [{ "name": "me", "admin": true, "password": { "secret": "me" } }] },

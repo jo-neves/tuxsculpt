@@ -226,6 +226,7 @@ pub(crate) fn run(iso: &Path, names: &[&str]) -> Result<String, String> {
             disks: &[disk(&root, name)],
             has_graphics: false,
             saves_traffic: false,
+            tpm2: None,
             memory: MEMORY,
         };
         step(&format!("Installing: {name}"));
@@ -277,6 +278,7 @@ fn starts(root: &Path, system: &System) -> Result<(), String> {
         disks: &[disk(root, system.name)],
         has_graphics: false,
         saves_traffic: true,
+        tpm2: None,
         memory: MEMORY,
     };
     let mut vm = Vm::start(root, &setup)?;

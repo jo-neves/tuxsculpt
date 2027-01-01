@@ -3,8 +3,7 @@
 use std::fmt::Write as _;
 
 use super::{
-    Startup, add_kernels, entry_token, firmware_entry, kernel, kernel_options, kernels_in_boot,
-    no_kernel, timeout, windows,
+    Startup, entries, firmware_entry, kernel_options, kernels_in_boot, no_kernel, timeout, windows,
 };
 use crate::{
     config::system::{DistroName, Firmware},
@@ -23,8 +22,16 @@ const FOLDER: &str = "/EFI/limine";
 const FALLBACK_FOLDER: &str = "/EFI/BOOT";
 const PROGRAM: &str = "BOOTX64.EFI";
 const MENU: &str = "limine.conf";
-/// kernel-install runs this after it added or removed a kernel.
-const MENU_SCRIPT: &str = "/etc/kernel/install.d/95-limine.install";
+const STYLE: entries::Style = entries::Style {
+    name: "limine",
+    menu: MENU,
+    print: r#"print "\n/" value["title"] " (" value["version"] ")"
+                print "    protocol: linux"
+                print "    path: " volume value["linux"]
+                print "    cmdline: " value["options"]
+                n = split(modules, files, "\n")
+                for (i = 1; i < n; i++) print "    module_path: " volume files[i]"#,
+};
 
 /// Installs Limine and writes its menu.
 pub(super) fn install(
@@ -39,7 +46,11 @@ pub(super) fn install(
         install_for_uefi(chroot, resolved, startup)?
     };
     if resolved.uses_kernel_install() {
-        return write_changing_menu(chroot, resolved, startup, &folders);
+        let volume = kernel_volume(startup);
+        let end = startup.windows.map_or_default(windows::limine_entry);
+        let start = menu_start(resolved);
+        let text = (volume.as_str(), start.as_str(), end.as_str());
+        return entries::keep_menu(chroot, resolved, startup, &STYLE, text, &folders);
     }
     let menu = fixed_menu(chroot, resolved, startup)?;
     folders
@@ -124,107 +135,6 @@ fn menu_start(resolved: &Resolved) -> String {
     format!("# Written by tuxsculpt.\ntimeout: {seconds}\n")
 }
 
-/// Sets up the menu for Debian, Ubuntu and Fedora, where each kernel update has a new name. A
-/// script writes the menu again whenever kernel-install adds or removes a kernel.
-fn write_changing_menu(
-    chroot: Chroot,
-    resolved: &Resolved,
-    startup: &Startup,
-    folders: &[String],
-) -> Result<(), Failure> {
-    let script = menu_script(
-        &format!("{}/loader/entries", startup.kernels),
-        &entry_token(resolved),
-        &kernel_volume(startup),
-        &menu_start(resolved),
-        &startup.windows.map_or_default(windows::limine_entry),
-        folders,
-    );
-    chroot.write(MENU_SCRIPT, "0755", script)?;
-    if resolved.target.distro.uses_apt() {
-        for (path, hook) in APT_HOOKS {
-            chroot.write(path, "0755", hook)?;
-        }
-    }
-    add_kernels(chroot, resolved, startup)?;
-    // kernel-install can succeed when a script of its fails.
-    folders.iter().try_for_each(|folder| {
-        let menu = format!("{folder}/{MENU}");
-        chroot
-            .run("grep", ["--quiet", "--", "module_path: ", &menu])
-            .map(|_| ())
-    })
-}
-
-/// Debian's and Ubuntu's kernels only tell kernel-install about themselves when systemd-boot's
-/// package is there. These do the same after a kernel or its initramfs changed.
-const APT_HOOKS: [(&str, &str); 3] = [
-    ("/etc/kernel/postinst.d/zz-limine", ADD_HOOK),
-    ("/etc/initramfs/post-update.d/limine", ADD_HOOK),
-    (
-        "/etc/kernel/postrm.d/zz-limine",
-        "#!/bin/sh\n# Written by tuxsculpt. Removes a kernel from Limine's menu.\nset -eu\nkernel-install remove \"$1\" >&2\n",
-    ),
-];
-const ADD_HOOK: &str = "#!/bin/sh
-# Written by tuxsculpt. Adds a kernel to Limine's menu.
-set -eu
-kernel=\"/boot/vmlinuz-$1\"
-initramfs=\"/boot/initrd.img-$1\"
-# The kernel is installed first, and can't start without its initramfs.
-[ -f \"$kernel\" ] && [ -f \"$initramfs\" ] || exit 0
-kernel-install add \"$1\" \"$kernel\" \"$initramfs\" >&2
-";
-
-/// Returns the script that turns kernel-install's entries in the folder `entries` into Limine's
-/// menu, and writes it to each of `folders`. The kernel that `tuxsculpt` compiled comes first, and then
-/// the newest one.
-fn menu_script(
-    entries: &str,
-    token: &str,
-    volume: &str,
-    start: &str,
-    end: &str,
-    folders: &[String],
-) -> String {
-    let folders = folders.join(" ");
-    let own = kernel::NAME;
-    format!(
-        r#"#!/bin/sh
-# Written by tuxsculpt. Lists every kernel that kernel-install added in Limine's menu.
-set -eu
-umask 077
-menu() {{
-    cat <<'END'
-{start}END
-    {{
-        find {entries} -name '{token}-*{own}.conf'
-        find {entries} -name '{token}-*.conf' ! -name '*{own}.conf' | sort --version-sort --reverse
-    }} | while read -r entry; do
-        awk -v volume='{volume}' '
-            {{ key = $1; sub(/^[^ \t]+[ \t]+/, "") }}
-            key == "initrd" {{ modules = modules "    module_path: " volume $0 "\n"; next }}
-            {{ value[key] = $0 }}
-            END {{
-                print "\n/" value["title"] " (" value["version"] ")"
-                print "    protocol: linux"
-                print "    path: " volume value["linux"]
-                print "    cmdline: " value["options"]
-                printf "%s", modules
-            }}' "$entry"
-    done
-    cat <<'END'
-{end}END
-}}
-for folder in {folders}; do
-    # Half a menu would start nothing.
-    menu > "$folder/{MENU}.new"
-    mv "$folder/{MENU}.new" "$folder/{MENU}"
-done
-"#
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::{fs, process::Command};
@@ -256,6 +166,8 @@ mod tests {
             arrays: &[],
             root_id: "1111-2222",
             luks_id: None,
+            root_volume: None,
+            resume: None,
             subvolume: None,
             has_firmware_access: true,
             esp: "/boot",
@@ -394,7 +306,12 @@ mod tests {
             let entry = format!("title Debian\nversion {version}\n");
             fs::write(format!("{root}/debian-{version}.conf"), entry).unwrap();
         }
-        let script = menu_script(root, "debian", "boot():", "", "", &[root.to_owned()]);
+        let script = entries::menu_script(
+            &STYLE,
+            (root, "debian"),
+            ("boot():", "", ""),
+            &[root.to_owned()],
+        );
         let status = Command::new("sh").args(["-c", &script]).status().unwrap();
         assert!(status.success());
         let menu = fs::read_to_string(format!("{root}/limine.conf")).unwrap();
@@ -433,8 +350,11 @@ mod tests {
                 found.unwrap_or_else(|| panic!("{text}: {lines:#?}"))
             };
             // The script has to be there before the first kernel is added.
-            assert!(at(MENU_SCRIPT) < at("kernel-install add"), "{distro}");
-            at("grep --quiet -- \"module_path: \" /boot/efi/EFI/limine/limine.conf");
+            assert!(
+                at("/etc/kernel/install.d/95-limine.install") < at("kernel-install add"),
+                "{distro}"
+            );
+            at("module_path:) \" /boot/efi/EFI/limine/limine.conf");
             let has_hooks = lines.concat().contains("/etc/kernel/postinst.d/zz-limine");
             assert_eq!(has_hooks, uses_apt, "{distro}");
             assert!(!lines.concat().contains("bootctl"), "{distro}");
@@ -459,12 +379,10 @@ mod tests {
             fs::create_dir(folder).unwrap();
         }
         let end = windows::limine_entry(&windows());
-        let script = menu_script(
-            &entries,
-            "debian",
-            "guid(aaaa-3):",
-            "timeout: 5\n",
-            &end,
+        let script = entries::menu_script(
+            &STYLE,
+            (&entries, "debian"),
+            ("guid(aaaa-3):", "timeout: 5\n", &end),
             &folders,
         );
         let status = Command::new("sh").args(["-c", &script]).status().unwrap();

@@ -372,6 +372,8 @@ mod tests {
                 arrays: &[],
                 root_id: "root-id",
                 luks_id: Some("luks-id"),
+                root_volume: None,
+                resume: None,
                 subvolume,
                 has_firmware_access: false,
                 esp: "",

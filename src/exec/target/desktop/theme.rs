@@ -25,6 +25,8 @@ pub(in crate::exec) const DCONF_FOLDER: &str = "/etc/dconf/db/";
 const QT_THEME_VARIABLE: &str = "QT_QPA_PLATFORMTHEME=";
 const QT_THEME: &str = "QT_QPA_PLATFORMTHEME=qt6ct";
 
+/// Sets up the monitors in Plasma once, at the first start.
+pub(super) const MONITORS_START: &str = ".config/autostart/tuxsculpt-monitors.desktop";
 /// Start Plasma's theme once, and then remove themselves.
 const KDE_START: &str = ".config/autostart/tuxsculpt-theme.desktop";
 const KDE_SCRIPT: &str = ".local/share/tuxsculpt-theme.sh";
@@ -354,7 +356,7 @@ fn kde(home: Home, colors: &str, terminal_colors: &str) -> Result<(), Failure> {
 
 /// Returns whether a file is meant to be gone after the first start.
 pub(in crate::exec) fn removes_itself(path: &str) -> bool {
-    [KDE_START, KDE_SCRIPT]
+    [KDE_START, KDE_SCRIPT, MONITORS_START]
         .iter()
         .any(|file| path.ends_with(&format!("/{file}")))
 }

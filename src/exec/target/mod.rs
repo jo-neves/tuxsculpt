@@ -5,8 +5,11 @@ mod builder;
 pub(super) mod chroot;
 pub(in crate::exec) mod desktop;
 pub(in crate::exec) mod distros;
+mod environment;
+mod hardening;
 pub(in crate::exec) mod hardware;
 pub(super) mod init;
+pub(in crate::exec) mod network;
 pub(in crate::exec) mod packages;
 pub(super) mod privacy;
 pub(super) mod storage;
@@ -17,6 +20,7 @@ pub(crate) mod users;
 use std::{
     collections::BTreeSet,
     fs,
+    io::Read as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
@@ -26,13 +30,13 @@ use self::{
     chroot::Chroot,
     desktop::{fonts, shell, theme},
     distros::{alpine, apt, fedora, gentoo, inventory},
-    hardware::{apple, graphics, printing},
-    packages::{apps, releases, repos},
-    storage::Storage,
+    hardware::{apple, devices, graphics, printing},
+    packages::{apps, mainline, managers, releases, repos},
+    storage::{Storage, Unlock},
     users::{
         dotfiles::{self, Dotfiles},
         git::{self, GitSetup},
-        handover, user_tools,
+        handover, private, user_tools,
     },
 };
 use super::{
@@ -51,11 +55,12 @@ use crate::{
         hardware::Network,
         security::{Account, PrivilegeTool},
         software::Git,
-        storage::{Filesystem, SwapKind},
+        storage::{Filesystem, HomeEncryption, SwapKind, UnlockMethod},
         system::{DistroName, Init, Locale, SnapshotTool},
     },
     plan::{Action, Manager, PasswordSource, Plan, Step},
-    readiness::Secrets,
+    readiness::{Secrets, support::MAINLINE},
+    record::secret,
     resolve::{DEFAULT_NETWORK, Resolved},
 };
 
@@ -73,6 +78,8 @@ pub(in crate::exec) struct Installer<'a> {
     storage: Storage<'a>,
     installed: Installed,
     git_setup: Option<GitSetup>,
+    /// A new key that unlocks the disk.
+    recovery_key: Option<String>,
 }
 
 /// What's known about the system that an [`Installer`] works on.
@@ -98,7 +105,9 @@ impl<'a> Installer<'a> {
             packages: package_names(plan),
             secrets,
             chroot: Chroot { runner },
-            storage: Storage::new(runner, resolved, plan, passphrase),
+            storage: Storage::new(runner, resolved, plan, passphrase)
+                .with_unlock(unlock(resolved, secrets)),
+            recovery_key: None,
             installed: Installed {
                 layout: Layout::default(),
                 may_create_ssh_key: true,
@@ -171,6 +180,7 @@ impl<'a> Installer<'a> {
             return Ok(false);
         }
         self.storage.open()?;
+        self.storage.activate_volumes()?;
         succeeded(self.storage.mount())
     }
 
@@ -225,18 +235,21 @@ impl<'a> Installer<'a> {
                 let finds_printers = printing::finds_printers(self.resolved);
                 let distro = self.resolved.target.distro;
                 let tor_rules = privacy::firewall_rules(self.resolved);
-                system::configure_security(chroot, security, distro, finds_printers, &tor_rules)
+                system::configure_security(chroot, security, distro, finds_printers, &tor_rules)?;
+                hardening::configure(chroot, (distro, self.resolved.init), security)
             }),
             "privacy" => privacy::configure(chroot, self.resolved),
             "package_management" => config
                 .package_management
                 .as_ref()
-                .map_or(Ok(()), |options| packages::configure(chroot, options)),
+                .map_or(Ok(()), |options| {
+                    packages::configure(chroot, options, self.resolved.target.distro)
+                }),
             "gentoo" => gentoo::configure(chroot, self.resolved),
             "apple" => apple::configure(chroot, self.resolved),
             "graphics" => graphics::configure(chroot, self.resolved),
-            // Its packages and services are all it needs.
-            "hardware" => Ok(()),
+            "hardware" => devices::configure(chroot, self.resolved),
+            "locale.input_method" => desktop::input::configure(chroot, self.resolved),
             "audio" => desktop::configure_audio(chroot, self.resolved),
             "desktop" => desktop::configure(chroot, self.resolved),
             "shell" => shell::configure(chroot, self.resolved),
@@ -303,6 +316,8 @@ impl<'a> Installer<'a> {
     /// Sets the computer's name and how it connects, the way the distro does it.
     fn configure_network(&self, network: &Network) -> Result<(), Failure> {
         let (chroot, init) = (self.chroot, self.resolved.init);
+        let distro = self.resolved.target.distro;
+        network::configure(chroot, (distro, init), network, self.secrets)?;
         match self.resolved.target.distro {
             DistroName::Arch | DistroName::Fedora => {
                 system::configure_network(chroot, init, network)
@@ -368,6 +383,9 @@ impl<'a> Installer<'a> {
         let kernels = storage.find("boot");
         let kernels_mount = kernels.as_ref().and_then(|kernels| kernels.mount);
         let windows = storage.windows()?;
+        let encryption = self.resolved.config.encryption.as_ref();
+        let hibernates = encryption.is_some_and(|encryption| encryption.hibernation == Some(true));
+        let resume = hibernates.then(|| storage.resume_device()).transpose()?;
         let (disk, copies) = storage.start_disks()?;
         let esp_ids = storage.ids_of("esp").map(str::to_owned);
         then(&Startup {
@@ -377,6 +395,8 @@ impl<'a> Installer<'a> {
             arrays: &storage.arrays()?,
             root_id: &storage.root_id()?,
             luks_id: luks_id.as_deref(),
+            root_volume: storage.root_volume()?.as_deref(),
+            resume: resume.flatten().as_deref(),
             subvolume: storage.root_subvolume(),
             // A T2 chip can crash when Linux changes what it remembers.
             has_firmware_access: !self.resolved.starts_elsewhere()
@@ -403,6 +423,27 @@ impl<'a> Installer<'a> {
     /// Returns what [`Self::look_at_git`] found.
     pub(in crate::exec) fn into_git_setup(self) -> Option<GitSetup> {
         self.git_setup
+    }
+
+    /// Returns the key that unlocks the disk when everything else fails. It's only known now.
+    pub(in crate::exec) fn take_recovery_key(&mut self) -> Option<String> {
+        self.recovery_key.take()
+    }
+
+    /// Adds the keys that need the finished system: the security key, and a recovery key.
+    fn add_last_keys(&mut self) -> Result<(), Failure> {
+        self.storage.add_security_key()?;
+        self.add_recovery_key()
+    }
+
+    fn add_recovery_key(&mut self) -> Result<(), Failure> {
+        let encryption = self.resolved.config.encryption.as_ref();
+        if encryption.is_some_and(|encryption| encryption.recovery_key == Some(true)) {
+            let key = recovery_key()?;
+            self.storage.add_recovery_key(&key)?;
+            self.recovery_key = Some(key);
+        }
+        Ok(())
     }
 
     /// Returns the config's user with this name.
@@ -432,7 +473,36 @@ impl<'a> Installer<'a> {
             .password
             .as_ref()
             .and_then(|password| self.secrets.get(password));
-        users::set_password(self.chroot, account, password, distro)
+        users::set_password(self.chroot, account, password, distro)?;
+        match password.filter(|_| encrypts_homes(self.resolved)) {
+            Some(password) => private::encrypt(self.chroot, name, password, distro),
+            None => Ok(()),
+        }
+    }
+
+    /// Opens a user's home folder again, when it's encrypted.
+    fn open_home(&self, name: &str) -> Result<(), Failure> {
+        let password = self
+            .account(name)
+            .and_then(|account| account.password.as_ref());
+        let password = password.and_then(|password| self.secrets.get(password));
+        match password.filter(|_| encrypts_homes(self.resolved)) {
+            Some(password) => private::open(self.chroot, name, password),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs the last step on the new system.
+    fn finish(&mut self) -> Result<(), Failure> {
+        self.add_last_keys()?;
+        self.look_at_git()?;
+        self.write_state()?;
+        // Last, so that everything written so far gets a label.
+        if self.resolved.target.distro == DistroName::Fedora {
+            let (labeled, unlabeled) = self.storage.mount_points()?;
+            fedora::label_files(self.chroot, &labeled, &unlabeled)?;
+        }
+        Ok(())
     }
 
     /// Records what was installed, so that `tuxsculpt` can change it later.
@@ -476,8 +546,15 @@ impl Installer<'_> {
                 return packages::install_from_aur(chroot, packages, helper);
             }
             Manager::Flatpak => return packages::install_flatpaks(chroot, packages),
-            // The other managers are refused before the first step.
-            _ => {}
+            Manager::Snap => {
+                let distro = self.resolved.target.distro;
+                return managers::install_snaps(chroot, distro, packages);
+            }
+            Manager::Homebrew => {
+                return managers::install_with_homebrew(chroot, self.resolved, packages);
+            }
+            // Packages of Nix are refused before the first step.
+            Manager::Nix | Manager::Native => {}
         }
         match self.resolved.target.distro {
             distro if distro.uses_apt() => {
@@ -503,6 +580,7 @@ impl Work for Installer<'_> {
             Action::Partition { .. } => self.storage.partition(),
             Action::Raid { .. } => self.storage.combine(),
             Action::Encrypt { .. } => self.storage.encrypt(),
+            Action::CreateVolumes { .. } => self.storage.create_volumes(),
             Action::Format { .. } => self.storage.format(),
             Action::Shrink { .. } => self.storage.shrink(),
             Action::Mount => self.storage.mount(),
@@ -517,8 +595,15 @@ impl Work for Installer<'_> {
             }
             Action::Configure { section, .. } => self.configure(section),
             // Unknown ones are refused before the first step.
+            Action::InstallRelease { url, version } if url == MAINLINE => {
+                mainline::install(chroot, version.as_deref().unwrap_or_default())
+            }
             Action::InstallRelease { url, .. } => {
                 releases::install(chroot, self.resolved.target.distro, url)
+            }
+            // It has a folder that every user shares, so it's for nobody in particular.
+            Action::RunInstaller { url, users } if users.is_empty() => {
+                managers::install_homebrew(chroot, self.resolved, url)
             }
             Action::RunInstaller { url, users } => {
                 user_tools::run_installer(chroot, self.resolved, users, url)
@@ -584,16 +669,7 @@ impl Work for Installer<'_> {
                     packages,
                 },
             ),
-            Action::WriteState => {
-                self.look_at_git()?;
-                self.write_state()?;
-                // Last, so that everything written so far gets a label.
-                if self.resolved.target.distro == DistroName::Fedora {
-                    let (labeled, unlabeled) = self.storage.mount_points()?;
-                    fedora::label_files(chroot, &labeled, &unlabeled)?;
-                }
-                Ok(())
-            }
+            Action::WriteState => self.finish(),
             // Refused before the first step.
             _ => Err(Failure::problem(
                 "not_supported_yet",
@@ -608,6 +684,7 @@ impl Work for Installer<'_> {
             Action::Partition { .. } => self.storage.find_partitions(),
             Action::Raid { .. } => self.storage.assemble(),
             Action::Encrypt { .. } => self.storage.open(),
+            Action::CreateVolumes { .. } => self.storage.activate_volumes(),
             Action::Mount => {
                 self.storage.mount()?;
                 match self.resolved.target.distro {
@@ -615,8 +692,13 @@ impl Work for Installer<'_> {
                     _ => Ok(()),
                 }
             }
+            Action::CreateUser { name, .. } => self.open_home(name),
             Action::Unmount => self.storage.release(),
-            Action::WriteState => self.look_at_git(),
+            Action::WriteState => {
+                // The one from before was never shown.
+                self.add_recovery_key()?;
+                self.look_at_git()
+            }
             _ => Ok(()),
         }
     }
@@ -632,6 +714,51 @@ impl Work for Installer<'_> {
     fn release(&mut self) -> Result<(), Failure> {
         self.storage.release()
     }
+}
+
+/// Returns the ways in the config to unlock the disk besides its passphrase.
+fn unlock(resolved: &Resolved, secrets: &Secrets) -> Unlock {
+    let Some(encryption) = &resolved.config.encryption else {
+        return Unlock::default();
+    };
+    let methods = encryption.unlock.as_deref().unwrap_or_default();
+    let keyfile = encryption.keyfile.as_ref();
+    let keyfile = keyfile.filter(|_| methods.contains(&UnlockMethod::Keyfile));
+    Unlock {
+        keyfile: keyfile.and_then(|keyfile| secrets.get(keyfile).map(str::to_owned)),
+        methods: methods.to_vec(),
+        encrypts_boot: encryption.encrypted_boot == Some(true),
+        encrypts_homes: encrypts_homes(resolved),
+    }
+}
+
+fn encrypts_homes(resolved: &Resolved) -> bool {
+    let encryption = resolved.config.encryption.as_ref();
+    encryption.and_then(|encryption| encryption.home) == Some(HomeEncryption::Fscrypt)
+}
+
+/// Returns a new random key that can be typed: 8 groups of 8 letters, which are in the same place on
+/// most keyboards.
+fn recovery_key() -> Result<String, Failure> {
+    const LETTERS: [u8; 16] = *b"cbdefghijklnrtuv";
+    let mut random = [0; 32];
+    let read = fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random));
+    read.map_err(|error| {
+        let message = format!("Couldn't create a recovery key: {error}.");
+        Failure::problem("no_recovery_key", message)
+    })?;
+    let groups: Vec<String> = random
+        .chunks(4)
+        .map(|bytes| {
+            let halves = bytes.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+            halves
+                .map(|half| char::from(LETTERS[usize::from(half)]))
+                .collect()
+        })
+        .collect();
+    let key = groups.join("-");
+    secret::never_show([key.clone()]);
+    Ok(key)
 }
 
 /// Borrows each of `items` as a `&str`, the form the init backends take.

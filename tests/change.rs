@@ -295,7 +295,8 @@ fn a_config_can_leave_out_what_cannot_change() {
     let setup = json!({ "disk": { "filesystem": "btrfs" }, "apps": { "catalog": ["firefox"] } });
     let from = installed("arch", &setup);
     let users = json!([{ "name": "me", "admin": true, "password": { "secret": "me" } }]);
-    let to = json!({ "apps": { "catalog": ["firefox"] }, "users": { "accounts": users } });
+    let network = json!({ "manager": "networkmanager" });
+    let to = json!({ "apps": { "catalog": ["firefox"] }, "network": network, "users": { "accounts": users } });
     let to: Config = serde_json::from_value(to).unwrap();
     let plan = change_to(&from, &to).unwrap().plan;
     assert_eq!(ids(&plan), [""; 0]);

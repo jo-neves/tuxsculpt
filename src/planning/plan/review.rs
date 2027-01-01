@@ -346,6 +346,8 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         add(CodeKind::KernelPatch, patch, ROOT, "kernel.patches");
     }
 
+    let admin = accounts(config).iter().find(|one| one.admin == Some(true));
+    let homebrew_user = admin.map_or(ROOT, |account| account.name.as_str());
     let groups = packages::groups(resolved);
     for repo in third_party_repos(config, &groups) {
         add(
@@ -366,7 +368,7 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
             add(CodeKind::AurPackage, package, ROOT, path);
         }
         if let Some(url) = &group.homebrew {
-            add(CodeKind::InstallScript, url, ROOT, path);
+            add(CodeKind::InstallScript, url, homebrew_user, path);
         }
         for url in &group.repositories {
             add(CodeKind::Repository, url, ROOT, path);
@@ -394,8 +396,12 @@ pub(super) fn runs_code(resolved: &Resolved) -> Vec<RunsCode> {
         if *manager == PackageManager::Aur {
             continue;
         }
+        let user = match manager {
+            PackageManager::Homebrew => homebrew_user,
+            _ => ROOT,
+        };
         for name in names {
-            add(CodeKind::CustomPackage, name.as_str(), ROOT, "apps.custom");
+            add(CodeKind::CustomPackage, name.as_str(), user, "apps.custom");
         }
     }
     found

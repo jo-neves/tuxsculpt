@@ -77,6 +77,7 @@ pub(super) const PAGES: &[Page] = &[
             f("disk.filesystem", Choice),
             f("disk.swap.type", Choice),
             f("disk.swap.size", Line),
+            f("disk.lvm", Toggle),
         ],
     },
     Page {
@@ -85,6 +86,11 @@ pub(super) const PAGES: &[Page] = &[
             f("encryption.luks", Toggle),
             f("encryption.unlock", Many),
             f("encryption.passphrase", Secret("disk_passphrase")),
+            f("encryption.keyfile", Secret("disk_key")),
+            f("encryption.recovery_key", Toggle),
+            f("encryption.encrypted_boot", Toggle),
+            f("encryption.hibernation", Toggle),
+            f("encryption.home", Choice),
         ],
     },
     Page {
@@ -211,6 +217,8 @@ pub(super) const PAGES: &[Page] = &[
             f("package_management.aur_helper", Choice),
             f("package_management.flatpak", Toggle),
             f("package_management.flathub", Toggle),
+            f("package_management.snap", Toggle),
+            f("package_management.homebrew", Toggle),
         ],
     },
     Page {
@@ -227,6 +235,9 @@ pub(super) const PAGES: &[Page] = &[
             f("security.firewall", Choice),
             f("security.access_control", Choice),
             f("security.automatic_updates", Toggle),
+            f("security.fail2ban", Toggle),
+            f("security.usbguard", Toggle),
+            f("security.hardened_sysctls", Toggle),
             f("security.ssh.enable", Toggle),
             f("security.ssh.password_login", Toggle),
             f("privacy.tor", Choice),

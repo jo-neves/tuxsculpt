@@ -309,6 +309,8 @@ fn partitions_have_their_own_mount() {
 fn a_manual_layout_has_the_partitions_that_the_bootloader_needs() {
     let grub = json!({ "boot": { "loader": "grub" } });
     let systemd = json!({ "boot": { "loader": "systemd-boot" } });
+    let refind = json!({ "boot": { "loader": "refind" } });
+    let stub = json!({ "boot": { "loader": "efi-stub" } });
     for (distro, esp, other, is_fine) in [
         ("arch", "/boot/efi", &grub, true),
         ("arch", "/boot", &grub, false),
@@ -317,6 +319,11 @@ fn a_manual_layout_has_the_partitions_that_the_bootloader_needs() {
         ("arch", "/boot/efi", &systemd, false),
         ("fedora", "/boot/efi", &systemd, true),
         ("fedora", "/boot", &systemd, false),
+        ("arch", "/boot", &refind, true),
+        ("arch", "/boot/efi", &refind, false),
+        ("fedora", "/boot/efi", &refind, true),
+        ("arch", "/boot", &stub, true),
+        ("arch", "/boot/efi", &stub, false),
     ] {
         let found = check_on(distro, &new_layout(esp, &[], other), Some(&computer(&[])));
         let has_error = found
@@ -525,6 +532,7 @@ fn hibernation_needs_swap_on_the_disk() {
         Value::Null,
         json!({ "type": "zram" }),
         json!({ "type": "none" }),
+        json!({ "type": "file" }),
     ] {
         assert_error(
             "arch",
@@ -533,7 +541,59 @@ fn hibernation_needs_swap_on_the_disk() {
             "encryption.hibernation",
         );
     }
-    assert_fine("arch", &hibernation(json!({ "type": "file" })));
+    assert_fine("arch", &hibernation(json!({ "type": "partition" })));
+}
+
+#[test]
+fn encrypted_homes_need_a_filesystem_and_passwords() {
+    let config = |filesystem: &str, account: Value| {
+        json!({
+            "disk": { "filesystem": filesystem },
+            "encryption": { "home": "fscrypt" },
+            "users": { "accounts": [account] },
+        })
+    };
+    let ana = json!({ "name": "ana", "password": { "secret": "ana" } });
+    assert_fine("debian", &config("ext4", ana.clone()));
+    assert_error(
+        "debian",
+        &config("btrfs", ana),
+        "conflict",
+        "encryption.home",
+    );
+    assert_error(
+        "debian",
+        &config("ext4", json!({ "name": "ana" })),
+        "missing_field",
+        "users.accounts[0].password",
+    );
+    let kept = json!({
+        "disk": { "scheme": "manual", "filesystem": "ext4", "partitions": [
+            { "action": "create", "size": "1G", "filesystem": "vfat", "mount": "/boot/efi" },
+            { "action": "create", "size": "40G", "filesystem": "ext4", "mount": "/" },
+            { "action": "keep", "device": "/dev/sdb1", "mount": "/home" },
+        ] },
+        "encryption": { "home": "fscrypt" },
+        "users": { "accounts": [{ "name": "ana", "password": { "secret": "ana" } }] },
+    });
+    assert_error("debian", &kept, "conflict", "encryption.home");
+}
+
+#[test]
+fn hibernation_on_an_encrypted_disk_needs_lvm() {
+    let config = |lvm: bool| {
+        json!({
+            "disk": { "swap": { "type": "partition" }, "lvm": lvm },
+            "encryption": { "luks": true, "hibernation": true },
+        })
+    };
+    assert_error(
+        "arch",
+        &config(false),
+        "hibernation_needs_lvm",
+        "encryption.hibernation",
+    );
+    assert_fine("arch", &config(true));
 }
 
 #[test]

@@ -39,7 +39,7 @@ pub(crate) const USE_UPGRADE: &str = "Upgrade it with \"tuxsculpt system-upgrade
 const RELEASE: &str = "distro.release";
 
 /// The options that each step reads besides its own section. It runs again when one changes.
-const READS: [(&str, &[&str]); 14] = [
+const READS: [(&str, &[&str]); 16] = [
     (
         "configure.gentoo",
         &[
@@ -60,9 +60,20 @@ const READS: [(&str, &[&str]); 14] = [
             "themes",
             "shell",
             "locale.keyboard_layouts",
+            "locale.input_method",
+            "hardware.monitors",
+            "hardware.touchpad",
             "audio",
             NEW_USERS,
         ],
+    ),
+    (
+        "configure.hardware",
+        &["desktop.environments", "users.privilege_tool"],
+    ),
+    (
+        "configure.locale.input_method",
+        &["desktop.environments", "locale.keyboard_layouts"],
     ),
     ("configure.fonts", &["desktop.environments"]),
     ("configure.shell", &["themes", NEW_USERS]),
@@ -255,9 +266,11 @@ pub struct Change {
 }
 
 /// The programs that remove packages: on Arch, `pacman` also removes what came from the AUR.
-const REMOVERS: [(Manager, &[Manager]); 2] = [
-    // First, because the program itself goes with the last app.
+const REMOVERS: [(Manager, &[Manager]); 4] = [
+    // First, because the programs themselves go with their last app.
     (Manager::Flatpak, &[Manager::Flatpak]),
+    (Manager::Snap, &[Manager::Snap]),
+    (Manager::Homebrew, &[Manager::Homebrew]),
     (Manager::Native, &[Manager::Native, Manager::Aur]),
 ];
 
@@ -749,6 +762,8 @@ impl Work {
         for (manager, packages) in self.removed_first {
             let id = match manager {
                 Manager::Flatpak => "packages.remove.flatpak",
+                Manager::Snap => "packages.remove.snap",
+                Manager::Homebrew => "packages.remove.homebrew",
                 _ => "packages.remove",
             };
             steps.push(removal(Phase::Packages, id, manager, packages));

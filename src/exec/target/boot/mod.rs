@@ -1,9 +1,15 @@
 //! Bootloaders.
 
 mod copies;
+mod direct;
+mod entries;
 pub(in crate::exec) mod kernel;
 pub(in crate::exec) mod limine;
+mod refind;
+mod signing;
 pub(in crate::exec) mod snapshots;
+mod splash;
+mod unlock;
 mod windows;
 
 use std::{fmt::Write as _, iter};
@@ -37,6 +43,10 @@ pub(in crate::exec) struct Startup<'a> {
     pub(in crate::exec) root_id: &'a str,
     /// The ID of the encrypted partition the root filesystem is in.
     pub(in crate::exec) luks_id: Option<&'a str>,
+    /// Where the root filesystem is, when it's one of LVM's volumes.
+    pub(in crate::exec) root_volume: Option<&'a str>,
+    /// Where the kernel finds what it saved when it hibernated.
+    pub(in crate::exec) resume: Option<&'a str>,
     /// The btrfs subvolume with the root folder.
     pub(in crate::exec) subvolume: Option<&'a str>,
     /// Whether this computer's firmware can remember the new system. Not for a disk image, which
@@ -58,6 +68,16 @@ impl Startup<'_> {
     fn disks(&self) -> impl Iterator<Item = StartDisk<'_>> {
         iter::once(self.disk).chain(self.copies.iter().copied())
     }
+
+    /// Returns the number of the partition that the firmware looks for.
+    fn esp_number(&self) -> Result<u32, Failure> {
+        self.disk.esp_number.ok_or_else(|| {
+            Failure::problem(
+                "no_efi_partition",
+                "The disk has no EFI partition to start from.".to_owned(),
+            )
+        })
+    }
 }
 
 /// Builds the initramfs, then installs the bootloader on each disk.
@@ -67,9 +87,13 @@ pub(in crate::exec) fn install(
     startup: &Startup,
 ) -> Result<(), Failure> {
     apple::prepare_start(chroot, resolved)?;
+    splash::prepare(chroot, resolved)?;
+    unlock::prepare(chroot, resolved, startup)?;
+    signing::prepare(chroot, resolved)?;
     copies::describe_arrays(chroot, resolved, startup.arrays)?;
     copies::add_firmware_entries(chroot, startup)?;
     install_on_first_disk(chroot, resolved, startup)?;
+    signing::finish(chroot, resolved, startup)?;
     copies::keep_updated(chroot, resolved, startup)
 }
 
@@ -81,6 +105,7 @@ fn install_on_first_disk(
     if resolved.uses_kernel_install() {
         return match resolved.loader {
             Bootloader::Limine => limine::install(chroot, resolved, startup),
+            Bootloader::Refind => refind::install(chroot, resolved, startup),
             _ => systemd_boot_with_kernel_install(chroot, resolved, startup),
         };
     }
@@ -102,8 +127,9 @@ fn install_on_first_disk(
     match resolved.loader {
         Bootloader::SystemdBoot => systemd_boot(chroot, resolved, startup),
         Bootloader::Limine => limine::install(chroot, resolved, startup),
-        // Others are refused before anything is changed.
-        _ => grub(chroot, resolved, startup),
+        Bootloader::Refind => refind::install(chroot, resolved, startup),
+        Bootloader::EfiStub => direct::install(chroot, resolved, startup),
+        Bootloader::Grub => grub(chroot, resolved, startup),
     }
 }
 
@@ -134,11 +160,26 @@ fn parameters(resolved: &Resolved, startup: &Startup) -> Vec<String> {
             DistroName::Fedora => array.device.ends_with("-root"),
             _ => false,
         });
+    let unlock = startup
+        .luks_id
+        .map_or_default(|id| unlock::parameters(resolved, id));
+    // dracut only turns on the volumes that it's told about.
+    let volumes = [startup.root_volume, startup.resume].into_iter().flatten();
+    let volumes = volumes.filter(|_| resolved.target.distro == DistroName::Fedora);
+    let volumes = volumes.filter_map(|device| {
+        let (group, volume) = device.strip_prefix("/dev/mapper/")?.split_once('-')?;
+        Some(format!("rd.lvm.lv={group}/{volume}"))
+    });
+    let resume = startup.resume.map(|device| format!("resume={device}"));
     let boot = resolved.config.boot.as_ref();
     let chosen = boot.and_then(|boot| boot.kernel_parameters.clone());
     find.into_iter()
+        .chain(unlock)
+        .chain(volumes)
+        .chain(resume)
         .chain(arrays.map(|array| format!("rd.md.uuid={}", array.id)))
         .chain(apple::parameters(resolved))
+        .chain(splash::parameters(resolved))
         .chain(chosen.into_iter().flatten())
         .collect()
 }
@@ -165,7 +206,11 @@ pub(super) fn kernel_options(resolved: &Resolved, startup: &Startup) -> String {
         .iter()
         .take_while(|option| option.starts_with("rd.luks"))
         .count();
-    options.insert(unlocks, format!("root=UUID={}", startup.root_id));
+    let root = startup.root_volume.map_or_else(
+        || format!("root=UUID={}", startup.root_id),
+        |device| format!("root={device}"),
+    );
+    options.insert(unlocks, root);
     if let Some(subvolume) = startup.subvolume {
         options.push(format!("rootflags=subvol=/{subvolume}"));
     }
@@ -461,12 +506,7 @@ fn firmware_entry(
     if starts_first(chroot, startup, loader)? {
         return Ok(());
     }
-    let number = startup.disk.esp_number.ok_or_else(|| {
-        Failure::problem(
-            "no_efi_partition",
-            "The disk has no EFI partition to start from.".to_owned(),
-        )
-    })?;
+    let number = startup.esp_number()?;
     let args = [
         "--create",
         "--disk",
@@ -496,6 +536,10 @@ fn timeout(resolved: &Resolved) -> Option<u16> {
 
 fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Failure> {
     let name = resolved.target.distro.to_string();
+    if unlock::encrypts_boot(resolved) {
+        // grub-install refuses an encrypted /boot without it, and the rest comes after.
+        chroot.write("/etc/default/grub", "0644", "GRUB_ENABLE_CRYPTODISK=y\n")?;
+    }
     if resolved.target.firmware == Firmware::Bios {
         for disk in startup.disks() {
             chroot.run("grub-install", ["--target=i386-pc", "--", disk.path])?;
@@ -535,6 +579,9 @@ fn grub(chroot: Chroot, resolved: &Resolved, startup: &Startup) -> Result<(), Fa
          GRUB_DISABLE_RECOVERY=true\n",
         timeout(resolved).unwrap_or(5)
     );
+    if unlock::encrypts_boot(resolved) {
+        settings.push_str("GRUB_ENABLE_CRYPTODISK=y\n");
+    }
     if resolved.compiled_kernel().is_some() {
         let kernels = kernels_in_boot(chroot)?;
         let own = kernels.iter().find(|name| kernel::is_own(name));
@@ -636,6 +683,8 @@ mod tests {
             arrays: &[],
             root_id: "1111-2222",
             luks_id: Some("3333-4444"),
+            root_volume: None,
+            resume: None,
             subvolume: None,
             has_firmware_access: true,
             esp: "/boot/efi",

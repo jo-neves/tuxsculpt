@@ -33,7 +33,7 @@ use crate::{
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
     plan::{self, Action, Change, Mode, Plan, Recorded},
-    readiness::support,
+    readiness::{proxy, support},
     record::log,
     resolve::{Resolved, resolve},
 };
@@ -309,7 +309,7 @@ impl Managed<'_> {
                 edited: &edited,
                 today,
             };
-            state.change_to(config, &now).map(|change| change.plan)
+            supported(state.change_to(config, &now)?, today)
         })
     }
 
@@ -349,7 +349,8 @@ impl Managed<'_> {
     /// Plans the change to `config`.
     pub(crate) fn plan(&self, config: &Config) -> Result<Plan, Stop> {
         self.is_migrated()?;
-        self.change(config).map(|change| change.plan)
+        supported(self.change(config)?, self.today)
+            .map_err(|problems| Stop::new(Reason::NotReady, problems))
     }
 
     fn conditions<'c>(&'c self, edited: &'c BTreeMap<String, Vec<String>>) -> Conditions<'c> {
@@ -785,6 +786,7 @@ impl Managed<'_> {
             // The restart may have been tried already, and dnf forgets an upgrade that failed.
             journal.forget(|step| step.starts_with("upgrade."));
         }
+        proxy::choose(&change.resolved.config, request.secrets);
         self.is_possible(&change, &record, &journal)?;
 
         let folder = Record::folder(&self.root, record.number);
@@ -983,6 +985,15 @@ fn stopped(failure: Failure, record: &Record, log: &Path) -> Stop {
 fn cancelled(record: &Record) -> Diagnostic {
     let message = format!("Change {} was stopped before it finished.", record.number);
     Diagnostic::general("cancelled", message)
+}
+
+/// Returns the plan of a change to another config, or what it can't carry out yet.
+fn supported(change: Change, today: Date) -> Planned {
+    let found = support::unsupported(&change.complete, &change.resolved, today);
+    if found.is_empty() {
+        return Ok(change.plan);
+    }
+    Err([found, change.plan.warnings].concat())
 }
 
 #[cfg(test)]

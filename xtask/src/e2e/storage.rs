@@ -201,7 +201,7 @@ impl System {
             .then(|| json!({ "luks": true, "passphrase": { "secret": "e2e_disk" } }));
         let firmware = match self.firmware {
             Firmware::Bios => "bios",
-            Firmware::Uefi | Firmware::SecureBoot => "uefi",
+            Firmware::Uefi | Firmware::SecureBoot | Firmware::SetupMode => "uefi",
         };
         json!({
             "distro": { "name": distro },
@@ -341,6 +341,7 @@ fn machine(
             disks,
             has_graphics: false,
             saves_traffic: false,
+            tpm2: None,
             memory: system.memory(),
         },
     )

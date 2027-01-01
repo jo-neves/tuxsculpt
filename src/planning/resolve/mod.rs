@@ -305,8 +305,10 @@ impl Resolved {
     /// Limine read. The kernels of Arch and Alpine are already there, because it's their `/boot`.
     #[must_use]
     pub fn uses_kernel_install(&self) -> bool {
-        matches!(self.loader, Bootloader::SystemdBoot | Bootloader::Limine)
-            && !matches!(self.target.distro, DistroName::Arch | DistroName::Alpine)
+        matches!(
+            self.loader,
+            Bootloader::SystemdBoot | Bootloader::Limine | Bootloader::Refind
+        ) && !matches!(self.target.distro, DistroName::Arch | DistroName::Alpine)
     }
 
     /// Returns whether Gentoo builds every package with extra protection.

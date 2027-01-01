@@ -20,6 +20,7 @@ use crate::{
     detect::{Disk, Gpu, Hardware},
     diagnostic::Diagnostic,
     plan::{Plan, plan},
+    readiness::support,
     validate::is_set_by_asahi,
 };
 
@@ -331,6 +332,17 @@ impl Draft {
         }
     }
 
+    /// Plans an install, if `apply` can carry it out.
+    fn install(&self, config: &Config) -> Result<Plan, Vec<Diagnostic>> {
+        let hardware = self.hardware.as_ref();
+        let plan = plan(config, hardware, self.today)?;
+        let found = support::problems(&plan, config, hardware, self.today);
+        if found.is_empty() {
+            return Ok(plan);
+        }
+        Err([found, plan.warnings].concat())
+    }
+
     /// Checks the document again, through the same pipeline as "plan".
     fn refresh(&mut self) {
         self.check = match self.config() {
@@ -338,7 +350,7 @@ impl Draft {
                 self.merged = serde_json::to_value(&config).unwrap_or_default();
                 match &self.system {
                     Some(system) => (system.planner)(&config),
-                    None => plan(&config, self.hardware.as_ref(), self.today),
+                    None => self.install(&config),
                 }
             }
             Err(problem) => Err(vec![problem]),

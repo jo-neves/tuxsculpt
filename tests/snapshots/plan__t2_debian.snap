@@ -10,9 +10,10 @@ expression: steps(&plan)
   configure.package_management: Set up the package managers
   repo.debian-non-free-firmware: Add the Debian non-free firmware repo
   repo.t2linux: Add the t2linux repo
-  system.packages: Install 3 packages [e2fsprogs systemd-sysv sudo]
+  system.packages: Install 5 packages [e2fsprogs systemd-sysv network-manager wpasupplicant sudo]
   system.repo.debian-non-free-firmware: Install 3 packages from Debian non-free firmware [firmware-linux firmware-brcm80211 intel-microcode]
   system.repo.t2linux: Install 2 packages from t2linux [linux-t2 apple-firmware-script]
+  configure.network: Set up the network
   configure.dual_boot: Set up dual-boot
   configure.apple: Set up Apple hardware
   boot.packages: Install 3 packages [grub2-common grub-efi-amd64 efibootmgr]
@@ -21,6 +22,6 @@ expression: steps(&plan)
   packages.native: Install 3 packages [pipewire wireplumber pipewire-pulse]
   packages.repo.t2linux: Install 2 packages from t2linux [apple-t2-audio-config t2fanrd]
   configure.audio: Set up sound
-  services.enable: Turn on 2 services: t2fanrd, tuxsculpt-apple-firmware
+  services.enable: Turn on 3 services: NetworkManager, t2fanrd, tuxsculpt-apple-firmware
   state.write: Record what was installed
   disk.unmount: Unmount the new system

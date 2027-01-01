@@ -2400,7 +2400,7 @@
       "oneOf": [
         {
           "const": "integrated",
-          "description": "Only the integrated GPU. Best battery life.",
+          "description": "Only the integrated GPU. The NVIDIA GPU is off. Best battery life.",
           "type": "string"
         },
         {
@@ -2410,7 +2410,7 @@
         },
         {
           "const": "dedicated",
-          "description": "Only the NVIDIA GPU.",
+          "description": "The NVIDIA GPU runs every app. The integrated GPU only shows the picture.",
           "type": "string"
         }
       ]

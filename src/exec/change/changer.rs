@@ -27,6 +27,8 @@ use crate::{
             distros::{apt, fedora, inventory, upgrade},
             hardware::{apple, graphics::NVIDIA_FILES},
             init::{self, is_enabled},
+            network,
+            packages::managers,
             users,
         },
     },
@@ -284,6 +286,10 @@ impl Changer<'_> {
                 Failure::problem("file_not_restored", message)
             })?;
         }
+        let certificate = network::certificate(self.distro());
+        if paths.iter().any(|path| path == certificate) {
+            network::update_trust(self.chroot(), self.distro())?;
+        }
         Ok(())
     }
 
@@ -381,7 +387,12 @@ impl Changer<'_> {
             .iter()
             .any(|path| path.starts_with(theme::DCONF_FOLDER));
         let has_keys = unused.iter().any(|path| path == apple::KEYS_FILE);
+        let certificate = network::certificate(self.distro());
+        let has_certificate = unused.iter().any(|path| path == certificate);
         self.remove_settings(unused)?;
+        if has_certificate {
+            network::update_trust(self.chroot(), self.distro())?;
+        }
         if has_dconf {
             theme::update_dconf(self.chroot())?;
         }
@@ -532,8 +543,16 @@ impl Work for Changer<'_> {
             Action::BackUpBoot => self.back_up_boot(),
             Action::DisableServices { services } => self.turn_off(services),
             Action::RemovePackages { manager, packages } => {
-                if *manager == Manager::Flatpak {
-                    return inventory::remove_flatpaks(self.chroot(), packages);
+                match manager {
+                    Manager::Flatpak => {
+                        return inventory::remove_flatpaks(self.chroot(), packages);
+                    }
+                    Manager::Snap => return managers::remove_snaps(self.chroot(), packages),
+                    Manager::Homebrew => {
+                        let resolved = &self.change.resolved;
+                        return managers::remove_from_homebrew(self.chroot(), resolved, packages);
+                    }
+                    Manager::Native | Manager::Aur | Manager::Nix => {}
                 }
                 if self.stops_pipewire(packages) {
                     desktop::stop_pipewire(self.chroot())?;

@@ -71,11 +71,11 @@ pub enum GpuDriver {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum HybridGraphics {
-    /// Only the integrated GPU. Best battery life.
+    /// Only the integrated GPU. The NVIDIA GPU is off. Best battery life.
     Integrated,
     /// The NVIDIA GPU runs only the apps you choose.
     Offload,
-    /// Only the NVIDIA GPU.
+    /// The NVIDIA GPU runs every app. The integrated GPU only shows the picture.
     Dedicated,
 }
 

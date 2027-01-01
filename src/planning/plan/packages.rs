@@ -113,6 +113,20 @@ impl Group {
         }
     }
 
+    /// Adds what an entry of the catalog installs.
+    fn add_entry(&mut self, key: &str, resolved: &Resolved) {
+        let entry = Catalog::get().entry(key);
+        match entry.map(|entry| entry.availability(&resolved.target)) {
+            Some(Availability::Available(sources)) => {
+                for source in sources {
+                    self.add(source);
+                }
+            }
+            // Validation refuses the config before.
+            Some(Availability::Unavailable(_)) | None => {}
+        }
+    }
+
     /// Adds a release to download, unless it's there already.
     fn add_release(&mut self, url: String, version: Option<String>) {
         let release = Release { url, version };
@@ -341,16 +355,12 @@ fn add_managers(group: &mut Group, resolved: &Resolved) {
         || group.packages.contains_key(&Manager::Snap)
         || custom(PackageManager::Snap);
     if needs_snap {
-        let name = "snapd".to_owned();
-        group.add(if resolved.target.distro == DistroName::Arch {
-            Source::Aur(name)
-        } else {
-            Source::Package(name)
-        });
+        group.add_entry("package_management.snap", resolved);
     }
     let needs_homebrew = options.is_some_and(|options| options.homebrew == Some(true))
         || custom(PackageManager::Homebrew);
     if needs_homebrew {
+        group.add_entry("package_management.homebrew", resolved);
         group.homebrew = Some(HOMEBREW_INSTALLER.to_owned());
     }
     match options.and_then(|options| options.aur_helper) {

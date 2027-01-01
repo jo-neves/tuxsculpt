@@ -2,9 +2,12 @@
 
 use std::path::Path;
 
-use crate::exec::{
-    Failure, TARGET,
-    command::{Cmd, Runner},
+use crate::{
+    exec::{
+        Failure, TARGET,
+        command::{Cmd, Runner},
+    },
+    readiness::proxy,
 };
 
 /// Runs programs and writes files inside the new system.
@@ -47,8 +50,9 @@ impl Chroot<'_> {
             // Only Alpine has programs in `/bin` that aren't in `/usr/bin` too.
             "PATH=/usr/local/bin:/usr/bin:/bin".to_owned(),
             "LANG=C.UTF-8".to_owned(),
-            program.to_owned(),
         ];
+        let proxy = proxy::variables().into_iter();
+        let proxy = proxy.map(|(name, value)| format!("{name}={value}"));
         let args = args.into_iter().map(str::to_owned);
         Cmd::new(
             "arch-chroot",
@@ -56,6 +60,8 @@ impl Chroot<'_> {
                 .map(str::to_owned)
                 .into_iter()
                 .chain(login)
+                .chain(proxy)
+                .chain([program.to_owned()])
                 .chain(args),
         )
     }

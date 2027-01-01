@@ -5,7 +5,7 @@ use std::{borrow::Cow, collections::BTreeSet, env, ffi::OsStr, fs, path::Path};
 use crate::{
     catalog::Catalog,
     config::{
-        storage::{Filesystem, ImageFormat},
+        storage::{Filesystem, ImageFormat, UnlockMethod},
         system::DistroName,
     },
     exec::{
@@ -92,6 +92,12 @@ const BTRFS: [Tool; 2] = [
 ];
 /// It combines disks.
 const RAID: Tool = tool("mdadm", ["mdadm"; 4]);
+const LVM: [Tool; 2] = [tool("vgcreate", ["lvm2"; 4]), tool("vgchange", ["lvm2"; 4])];
+/// It adds security keys.
+const ENROLL: Tool = tool(
+    "systemd-cryptenroll",
+    ["systemd", "systemd-cryptsetup", "systemd-udev", ""],
+);
 const XFS: Tool = tool("mkfs.xfs", ["xfsprogs"; 4]);
 const F2FS: Tool = tool("mkfs.f2fs", ["f2fs-tools"; 4]);
 /// They make a Windows partition smaller, and check that it's safe to.
@@ -166,6 +172,10 @@ pub(in crate::exec) fn required(resolved: &Resolved, plan: &Plan) -> Vec<Tool> {
         match step.action {
             Action::Shrink { .. } => tools.extend(NTFS),
             Action::Raid { .. } => tools.push(RAID),
+            Action::CreateVolumes { .. } => tools.extend(LVM),
+            Action::Encrypt { ref unlock, .. } if unlock.contains(&UnlockMethod::Fido2) => {
+                tools.push(ENROLL);
+            }
             Action::Format { ref partitions, .. } => {
                 let used: BTreeSet<_> = partitions
                     .iter()
@@ -416,6 +426,8 @@ mod tests {
             "raid": { "level": "raid1", "disks": ["/dev/disk/by-id/x", "/dev/disk/by-id/y"] },
         } });
         assert!(names(&needed(&raid)).contains(&"mdadm".to_owned()));
+        let volumes = json!({ "disk": { "lvm": true } });
+        assert!(names(&needed(&volumes)).contains(&"vgcreate".to_owned()));
         let manual = json!({ "disk": { "scheme": "manual", "partitions": [
             { "action": "create", "mount": "/boot/efi", "filesystem": "vfat", "size": "1G" },
             { "action": "create", "mount": "/", "filesystem": "ext4", "size": "20G" },

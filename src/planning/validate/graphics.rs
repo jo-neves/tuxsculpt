@@ -3,7 +3,7 @@
 use super::Checker;
 use crate::{
     config::{
-        hardware::{ComputePlatform, GpuDriver, Graphics, GraphicsPolicy},
+        hardware::{ComputePlatform, GpuDriver, Graphics, GraphicsPolicy, HybridGraphics},
         system::DistroName,
     },
     detect::{Gpu, GpuVendor, Hardware},
@@ -21,6 +21,7 @@ impl Checker<'_> {
             self.driver(driver);
         }
         self.nouveau_beside_nvidia();
+        self.hybrid(graphics);
         if graphics.policy == Some(GraphicsPolicy::OpenSource) {
             self.open_source_only(graphics);
         }
@@ -35,6 +36,53 @@ impl Checker<'_> {
                 .fix("Run tuxsculpt on that computer, or choose a driver in \"graphics.gpus\"."),
             );
         }
+    }
+
+    /// Checks that a laptop's card can be turned off, or used for everything.
+    fn hybrid(&mut self, graphics: &Graphics) {
+        const PATH: &str = "graphics.hybrid";
+        let is_for_nvidia =
+            |driver: &GraphicsDriver| driver.is_nvidia() || driver.driver == GpuDriver::Nouveau;
+        let has_nvidia = self.resolved.graphics.iter().any(is_for_nvidia);
+        let is_known = self.resolved.hardware.is_some() || graphics.gpus.is_some();
+        match graphics.hybrid {
+            Some(HybridGraphics::Integrated) if has_nvidia => self.report(
+                Diagnostic::error(
+                    "conflict",
+                    PATH,
+                    "The config turns off the NVIDIA card, and also installs its driver.".to_owned(),
+                )
+                .fix("Remove the NVIDIA card from \"graphics.gpus\", or set this to \"offload\"."),
+            ),
+            Some(HybridGraphics::Integrated) if self.has_only_nvidia() => self.report(
+                Diagnostic::error(
+                    "gpu_not_found",
+                    PATH,
+                    "This computer only has an NVIDIA card, so turning it off would leave no picture.".to_owned(),
+                )
+                .fix("Remove this option."),
+            ),
+            Some(HybridGraphics::Dedicated) if is_known && !has_nvidia => self.report(
+                Diagnostic::error(
+                    "gpu_not_found",
+                    PATH,
+                    "There's no NVIDIA card to use for every app.".to_owned(),
+                )
+                .fix("Remove this option, or choose the card's driver in \"graphics.gpus\"."),
+            ),
+            _ => {}
+        }
+    }
+
+    fn has_only_nvidia(&self) -> bool {
+        let hardware = self.resolved.hardware.as_ref();
+        hardware.is_some_and(|hardware| {
+            !hardware.gpus.is_empty()
+                && hardware
+                    .gpus
+                    .iter()
+                    .all(|gpu| gpu.vendor == GpuVendor::Nvidia)
+        })
     }
 
     /// Checks that each choice matches a card, and that no card is chosen twice.

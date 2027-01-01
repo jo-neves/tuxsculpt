@@ -254,6 +254,7 @@ fn machine(root: &Path, shared: &Path, system: &System, iso: Option<&Path>) -> R
             disks: &[root.join(format!("{}.img", system.name))],
             has_graphics: false,
             saves_traffic: false,
+            tpm2: None,
             memory: MEMORY,
         },
     )

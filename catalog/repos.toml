@@ -184,6 +184,11 @@ homepage = "https://artixlinux.org"
 name = "linux-surface"
 owner = "community"
 homepage = "https://github.com/linux-surface/linux-surface"
+keys = ["87DEFA4AB94A99A4C8C3112556C464BAAC421453"]
+sources.arch = [{ url = "https://pkg.surfacelinux.com/arch/", key = "https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc" }]
+sources.debian = [{ url = "https://pkg.surfacelinux.com/debian", suite = "release", components = ["main"], key = "https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc" }]
+sources.ubuntu = [{ url = "https://pkg.surfacelinux.com/debian", suite = "release", components = ["main"], key = "https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc" }]
+sources.fedora = [{ url = "https://pkg.surfacelinux.com/fedora/f$releasever/", key = "https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc" }]
 
 [arch-mact2]
 name = "arch-mact2"

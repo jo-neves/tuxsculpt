@@ -1,8 +1,11 @@
 //! Graphics drivers.
 
 use crate::{
-    config::system::DistroName,
-    exec::{Failure, succeeded, target::chroot::Chroot},
+    config::{hardware::HybridGraphics, system::DistroName},
+    exec::{
+        Failure, succeeded,
+        target::{chroot::Chroot, environment},
+    },
     resolve::{GraphicsDriver, Resolved},
 };
 
@@ -14,12 +17,26 @@ const DRACUT_SETTINGS: &str = "/etc/dracut.conf.d/20-tuxsculpt-graphics.conf";
 /// What NVIDIA's driver needs, and what would break or slow down a system without it.
 pub(in crate::exec) const NVIDIA_FILES: [&str; 3] =
     [MODULE_SETTINGS, INITRAMFS_SETTINGS, DRACUT_SETTINGS];
+const NO_NVIDIA_MODULES: &str = "# Written by tuxsculpt.\nblacklist nouveau\nblacklist nova_core\nblacklist nvidia\nblacklist nvidia_drm\nblacklist nvidia_modeset\nblacklist nvidia_uvm\n";
+/// The card itself, and its parts for sound, USB and USB-C.
+const NO_NVIDIA_CARD: &str = "# Written by tuxsculpt.\n\
+ACTION==\"add\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x03[0-9]*\", ATTR{power/control}=\"auto\", ATTR{remove}=\"1\"\n\
+ACTION==\"add\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x040300\", ATTR{power/control}=\"auto\", ATTR{remove}=\"1\"\n\
+ACTION==\"add\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x0c0330\", ATTR{power/control}=\"auto\", ATTR{remove}=\"1\"\n\
+ACTION==\"add\", SUBSYSTEM==\"pci\", ATTR{vendor}==\"0x10de\", ATTR{class}==\"0x0c8000\", ATTR{power/control}=\"auto\", ATTR{remove}=\"1\"\n";
 /// Debian names its modules after the driver series it packages, and loads them under this name.
 const DEBIAN_MODULE: &str = "nvidia-current";
 
 /// Sets up the drivers, after their packages are installed. Mesa needs nothing.
 pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
     let drivers = &resolved.graphics;
+    let options = resolved.config.graphics.as_ref();
+    match options.and_then(|options| options.hybrid) {
+        Some(HybridGraphics::Integrated) => return turn_off_nvidia(chroot, resolved),
+        Some(HybridGraphics::Dedicated) => prefer_nvidia(chroot, resolved)?,
+        // Its packages have the program that starts an app on the other card.
+        Some(HybridGraphics::Offload) | None => {}
+    }
     if !drivers.iter().any(GraphicsDriver::is_nvidia) {
         return Ok(());
     }
@@ -33,6 +50,45 @@ pub(in crate::exec) fn configure(chroot: Chroot, resolved: &Resolved) -> Result<
         // Refused before the first step.
         DistroName::Alpine => Ok(()),
     }
+}
+
+/// Removes NVIDIA's card while the computer starts, so that it doesn't use power.
+fn turn_off_nvidia(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    chroot.write(
+        "/etc/modprobe.d/tuxsculpt-integrated.conf",
+        "0644",
+        NO_NVIDIA_MODULES,
+    )?;
+    chroot.write(
+        "/etc/udev/rules.d/50-tuxsculpt-integrated.rules",
+        "0644",
+        NO_NVIDIA_CARD,
+    )?;
+    let distro = resolved.target.distro;
+    match distro {
+        DistroName::Arch => chroot.run("mkinitcpio", ["--allpresets"]).map(|_| ()),
+        DistroName::Debian | DistroName::Ubuntu => update_initramfs(chroot),
+        // Its initramfs only loads what the disk needs.
+        DistroName::Alpine => Ok(()),
+        DistroName::Fedora | DistroName::Gentoo => {
+            rebuild_with_dracut(chroot, resolved, &kernel_versions(chroot, distro)?)
+        }
+    }
+}
+
+/// Makes every app draw with NVIDIA's card. The other one still shows the picture, because most
+/// laptops connect their screen to it.
+fn prefer_nvidia(chroot: Chroot, resolved: &Resolved) -> Result<(), Failure> {
+    let variables: &[(&str, &str)] = if resolved.graphics.iter().any(GraphicsDriver::is_nvidia) {
+        &[
+            ("__NV_PRIME_RENDER_OFFLOAD", "1"),
+            ("__GLX_VENDOR_LIBRARY_NAME", "nvidia"),
+            ("__VK_LAYER_NV_optimus", "NVIDIA_only"),
+        ]
+    } else {
+        &[("DRI_PRIME", "1")]
+    };
+    environment::set(chroot, resolved.init, "graphics", variables)
 }
 
 /// Blocks Nouveau, which would take the card first, and turns on modesetting.
@@ -90,6 +146,14 @@ fn use_nvidia(chroot: Chroot, resolved: &Resolved, versions: &[String]) -> Resul
     // each update, and a copy in the initramfs would be older than the driver's libraries.
     chroot.write(DRACUT_SETTINGS, "0644", "omit_drivers+=\" nouveau \"\n")?;
     check_modules(chroot, versions, "nvidia")?;
+    rebuild_with_dracut(chroot, resolved, versions)
+}
+
+fn rebuild_with_dracut(
+    chroot: Chroot,
+    resolved: &Resolved,
+    versions: &[String],
+) -> Result<(), Failure> {
     if !resolved.uses_kernel_install() {
         return chroot
             .run("dracut", ["--force", "--regenerate-all"])
@@ -239,6 +303,30 @@ mod tests {
             changes["package_management"] = json!({ "third_party_repos": ["rpmfusion"] });
         }
         resolved(&changes)
+    }
+
+    #[test]
+    fn a_laptop_can_use_only_one_of_its_cards() {
+        let runner = Recorder::default();
+        let integrated = resolved(&json!({ "graphics": { "hybrid": "integrated" } }));
+        configure(Chroot { runner: &runner }, &integrated).unwrap();
+        assert!(
+            runner
+                .find("50-tuxsculpt-integrated.rules")
+                .has_input("ATTR{remove}=\"1\"")
+        );
+        assert!(
+            runner
+                .find("tuxsculpt-integrated.conf")
+                .has_input("blacklist nouveau\n")
+        );
+        runner.find("mkinitcpio --allpresets");
+
+        let runner = Recorder::default();
+        let gpus = json!([{ "match": "nvidia", "driver": "nouveau" }]);
+        let dedicated = resolved(&json!({ "graphics": { "hybrid": "dedicated", "gpus": gpus } }));
+        configure(Chroot { runner: &runner }, &dedicated).unwrap();
+        assert!(runner.find("profile.d").has_input("export DRI_PRIME='1'"));
     }
 
     const BOOT: &str = "vmlinuz-7.0.0-48-generic\nvmlinuz-7.0.0-40-generic\n";

@@ -109,7 +109,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
 tuxsculpt = { path = ".", version = "1.0.0" }
 unic-langid = "0.9.6"
-ureq = "3.6"
+ureq = { version = "3.6", features = ["socks-proxy"] }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]

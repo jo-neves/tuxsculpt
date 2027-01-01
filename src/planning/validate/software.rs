@@ -16,6 +16,13 @@ use crate::{
 };
 
 const NEOVIM_DISTRIBUTIONS: &str = "Neovim distributions";
+const KIND: &str = "apps.catalog.kind";
+/// What kind can run its clusters with.
+const CONTAINER_ENGINES: [&str; 3] = [
+    "apps.catalog.docker",
+    "apps.catalog.docker-desktop",
+    "apps.catalog.podman",
+];
 const BROWSERS: &str = "Browsers";
 const ROOT: &str = "root";
 /// Users and groups that the distros create themselves. A new user can't have the name of either,
@@ -136,6 +143,7 @@ impl Checker<'_> {
         }
         self.neovim_distributions();
         self.browser();
+        self.container_engine();
         self.monospaced_font();
     }
 
@@ -299,6 +307,26 @@ impl Checker<'_> {
         }
     }
 
+    /// Points out kind when the config has nothing that runs its containers.
+    fn container_engine(&mut self) {
+        let chosen = &self.resolved.selections;
+        let has_engine = chosen
+            .iter()
+            .any(|selection| CONTAINER_ENGINES.contains(&selection.key.as_str()));
+        let Some(kind) = chosen.iter().find(|selection| selection.key == KIND) else {
+            return;
+        };
+        if has_engine {
+            return;
+        }
+        let message =
+            "kind runs clusters in containers, and the config has nothing that runs them.";
+        self.report(
+            Diagnostic::warning("needs_container_engine", &kind.field, message.to_owned())
+                .fix("Add \"docker\" or \"podman\" to \"apps.catalog\"."),
+        );
+    }
+
     /// Neovim distributions all use `~/.config/nvim`.
     fn neovim_distributions(&mut self) {
         let chosen: Vec<_> = self
@@ -400,18 +428,50 @@ impl Checker<'_> {
         );
     }
 
+    /// Returns whether the config turns a package manager on, or installs something with it.
+    pub(super) fn uses(&self, manager: PackageManager) -> bool {
+        let options = self.config.package_management.as_ref();
+        let is_on = options.is_some_and(|options| match manager {
+            PackageManager::Snap => options.snap == Some(true),
+            PackageManager::Homebrew => options.homebrew == Some(true),
+            _ => false,
+        });
+        let apps = self.config.apps.as_ref();
+        let custom = apps.and_then(|apps| apps.custom.as_ref());
+        is_on || custom.is_some_and(|custom| custom.contains_key(&manager))
+    }
+
+    /// Checks that someone can own Homebrew, which refuses to run as root.
+    fn homebrew(&mut self) {
+        const PATH: &str = "package_management.homebrew";
+        if !self.uses(PackageManager::Homebrew) {
+            return;
+        }
+        if self.resolved.target.is_musl {
+            self.report(
+                Diagnostic::error(
+                    "needs_glibc",
+                    PATH,
+                    "Homebrew doesn't work with musl.".to_owned(),
+                )
+                .fix("Use the distro's packages instead."),
+            );
+        }
+        let users = self.config.users.as_ref();
+        let accounts = users.and_then(|users| users.accounts.as_ref());
+        let mut accounts = accounts.into_iter().flatten();
+        let has_admin = accounts.any(|account| account.admin == Some(true));
+        self.require(
+            has_admin,
+            PATH,
+            "Homebrew needs a user who is an administrator.",
+            "Set \"admin\" to true for a user in \"users.accounts\".",
+        );
+    }
+
     pub(super) fn packages(&mut self) {
+        self.homebrew();
         if let Some(packages) = &self.config.package_management {
-            if packages.snap == Some(true) && self.distro == DistroName::Alpine {
-                self.report(
-                    Diagnostic::error(
-                        "unavailable",
-                        "package_management.snap",
-                        "Snap needs systemd, which Alpine doesn't have.".to_owned(),
-                    )
-                    .fix("Use \"flatpak\" instead."),
-                );
-            }
             let has_helper = packages
                 .aur_helper
                 .is_some_and(|helper| helper != AurHelper::None);

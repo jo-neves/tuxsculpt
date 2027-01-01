@@ -510,6 +510,12 @@ pub(in crate::exec::target) fn install_packages(
     chroot: Chroot,
     packages: &[String],
 ) -> Result<(), Failure> {
+    if packages.iter().any(|name| name == "refind") {
+        // Otherwise it writes to the EFI partition and the firmware by itself.
+        let answer = "refind refind/install_to_esp boolean false\n";
+        let answer = Chroot::command("debconf-set-selections", [""; 0]).input(answer);
+        chroot.runner.run(&answer)?;
+    }
     chroot.write(SERVICE_POLICY, "0755", SERVICE_POLICY_SCRIPT)?;
     let installed = install_without_services(chroot, packages);
     // Also after a failure, so that services can start on the new system.

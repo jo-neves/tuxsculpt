@@ -167,8 +167,11 @@ install.alpine = ["fprintd", "fprintd-pam"]
 install.gentoo = ["sys-auth/fprintd"]
 
 ["hardware.mobile_broadband"]
-install.any = ["modemmanager"]
-install.fedora = ["ModemManager"]
+install.arch = ["modemmanager", "mobile-broadband-provider-info", "usb_modeswitch"]
+install.debian = ["modemmanager", "mobile-broadband-provider-info", "usb-modeswitch"]
+install.ubuntu = ["modemmanager", "mobile-broadband-provider-info", "usb-modeswitch"]
+install.fedora = ["ModemManager", "NetworkManager-wwan", "mobile-broadband-provider-info", "usb_modeswitch"]
+install.alpine = ["modemmanager", "networkmanager-wwan", "usb-modeswitch"]
 install.gentoo = ["net-misc/modemmanager"]
 services.any = ["ModemManager"]
 services.alpine = ["modemmanager"]
@@ -301,16 +304,20 @@ install.gentoo = ["sys-apps/systemd"]
 services.any = ["systemd-networkd"]
 
 ["network.manager.iwd"]
-details = "A small Wi-Fi manager that can also get an address for the connection."
-install.any = ["iwd"]
+details = "A small Wi-Fi manager. systemd-networkd connects the wired ports next to it."
+install.arch = ["iwd"]
+install.debian = ["iwd", "systemd-resolved"]
+install.ubuntu = ["iwd", "systemd-resolved"]
+install.fedora = ["iwd", "systemd-networkd", "systemd-resolved"]
 install.gentoo = ["net-wireless/iwd"]
-services.any = ["iwd"]
+unsupported.alpine = "iwd needs systemd here, which Alpine doesn't have. Use \"networkmanager\" instead."
+services.any = ["iwd", "systemd-networkd"]
 
 ["network.manager.connman"]
-install.arch = ["connman"]
-install.debian = ["connman"]
-install.ubuntu = ["connman"]
-install.alpine = ["connman"]
+install.arch = ["connman", "wpa_supplicant"]
+install.debian = ["connman", "wpasupplicant"]
+install.ubuntu = ["connman", "wpasupplicant"]
+install.alpine = ["connman", "wpa_supplicant"]
 install.gentoo = ["net-misc/connman"]
 services.any = ["connman"]
 
@@ -412,9 +419,14 @@ install.fedora = ["selinux-policy-targeted"]
 
 ["security.fail2ban"]
 pick_if = "Your SSH server can be reached from the internet."
-install.any = ["fail2ban"]
-install.gentoo = ["net-analyzer/fail2ban"]
+# It blocks addresses with nftables, and reads the log of systemd with Python.
+install.any = ["fail2ban", "nftables"]
+install.debian = ["fail2ban", "nftables", "python3-systemd"]
+install.ubuntu = ["fail2ban", "nftables", "python3-systemd"]
+# Gentoo has no log of its own without systemd.
+install.gentoo = ["net-analyzer/fail2ban", "net-firewall/nftables", "app-admin/syslog-ng"]
 services.any = ["fail2ban"]
+init_scripts.gentoo = ["syslog-ng", "fail2ban"]
 
 ["security.ssh.enable"]
 pick_if = "You want to manage this computer from another one."
@@ -442,6 +454,23 @@ details = "New USB devices, including keyboards, stay blocked until you allow th
 install.any = ["usbguard"]
 install.gentoo = ["sys-apps/usbguard"]
 services.any = ["usbguard"]
+
+["package_management.snap"]
+install.any = ["snapd"]
+install.arch = ["aur:snapd"]
+install.gentoo = ["app-containers/snapd"]
+services.any = ["snapd.socket"]
+unsupported.alpine = "Snap needs systemd, which Alpine doesn't have."
+
+["package_management.homebrew"]
+details = "It belongs to the first administrator, and other users can't change what it installs."
+# What its installer needs.
+install.arch = ["base-devel", "curl", "file", "git", "procps-ng"]
+install.debian = ["build-essential", "curl", "file", "git", "procps"]
+install.ubuntu = ["build-essential", "curl", "file", "git", "procps"]
+install.fedora = ["gcc", "curl", "file", "git-core", "procps-ng", "util-linux"]
+install.gentoo = ["dev-vcs/git", "net-misc/curl", "sys-apps/file", "sys-process/procps"]
+unsupported.alpine = "Homebrew needs glibc, which Alpine doesn't have."
 
 ["gaming.launchers.steam"]
 not_on_apple_silicon = true

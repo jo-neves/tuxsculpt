@@ -408,8 +408,12 @@ install.alpine = ["font-inter"]
 
 ["locale.input_method.framework.fcitx5"]
 pick_if = "You use KDE Plasma or a window manager."
-install.any = ["fcitx5"]
-install.gentoo = ["app-i18n/fcitx"]
+install.arch = ["fcitx5", "fcitx5-configtool", "fcitx5-gtk", "fcitx5-qt"]
+install.debian = ["fcitx5", "fcitx5-config-qt", "fcitx5-frontend-gtk3", "fcitx5-frontend-gtk4", "fcitx5-frontend-qt5", "fcitx5-frontend-qt6"]
+install.ubuntu = ["fcitx5", "fcitx5-config-qt", "fcitx5-frontend-gtk3", "fcitx5-frontend-gtk4", "fcitx5-frontend-qt5", "fcitx5-frontend-qt6"]
+install.fedora = ["fcitx5", "fcitx5-autostart", "fcitx5-configtool", "fcitx5-gtk", "fcitx5-qt"]
+install.alpine = ["fcitx5", "fcitx5-configtool", "fcitx5-gtk", "fcitx5-qt"]
+install.gentoo = ["app-i18n/fcitx", "app-i18n/fcitx-configtool", "app-i18n/fcitx-gtk", "app-i18n/fcitx-qt"]
 
 ["locale.input_method.framework.ibus"]
 pick_if = "You use GNOME."

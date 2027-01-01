@@ -816,6 +816,7 @@ fn start_live(
         has_sata: false,
         has_graphics: false,
         saves_traffic: false,
+        tpm2: None,
         memory: MEMORY,
     };
     step("Starting the live system");
@@ -877,6 +878,7 @@ fn starts(root: &Path, desktop: &Desktop) -> Result<(), String> {
         disks: &[disk(root, name)],
         has_graphics: true,
         saves_traffic: false,
+        tpm2: None,
         memory: MEMORY,
     };
     let mut vm = Vm::start(root, &setup)?;

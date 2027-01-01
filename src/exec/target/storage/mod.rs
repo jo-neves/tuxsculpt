@@ -1,17 +1,19 @@
 //! Disks: partitions, encryption, filesystems and mounting.
 
 mod edited;
+mod lvm;
 mod raid;
 mod shared;
 mod table;
 
 use std::fmt::Write as _;
 
+pub(in crate::exec) use self::lvm::GROUP;
 pub(in crate::exec) use self::raid::ArrayId;
 pub(in crate::exec) use self::shared::{KEPT, Windows};
-use self::{edited::Edited, raid::Array, shared::Shared, table::Table};
+use self::{edited::Edited, lvm::Volumes, raid::Array, shared::Shared, table::Table};
 use crate::{
-    config::storage::{Filesystem, ImageFormat, PartitionTable, Subvolume},
+    config::storage::{Filesystem, ImageFormat, PartitionTable, Subvolume, UnlockMethod},
     diagnostic::Diagnostic,
     exec::{
         Failure, TARGET,
@@ -35,6 +37,13 @@ const SWAP: &str = "swap";
 const ESP: &str = "esp";
 /// Where the new system has the keys of its other encrypted partitions. systemd looks there too.
 const KEYS: &str = "/etc/cryptsetup-keys.d";
+/// The key that the new system adds its TPM2 chip with. It removes both afterwards.
+pub(in crate::exec) const ENROLL_KEY: &str = "/etc/cryptsetup-keys.d/tuxsculpt-enroll.key";
+/// The key that unlocks the disk again after GRUB did. The initramfs looks there for a volume with
+/// this name.
+pub(in crate::exec) const BOOT_KEY: &str = "/etc/cryptsetup-keys.d/root.key";
+/// Holds the keyfile while it's added. It's in memory.
+const NEW_KEY: &str = "/run/tuxsculpt-new-key";
 /// The name of the partition with the root folder.
 const ROOT: &str = "root";
 
@@ -81,6 +90,10 @@ pub(in crate::exec) struct Storage<'a> {
     /// Names of the encrypted partitions.
     encrypted: Vec<String>,
     passphrase: Option<String>,
+    /// The ways to unlock the disk.
+    unlock: Unlock,
+    /// The volumes in the partition for the root, with LVM.
+    lvm: Option<Volumes>,
     /// What the names of open LUKS volumes start with.
     volume_prefix: &'static str,
     layout: Layout,
@@ -116,7 +129,21 @@ enum InUse {
     Loop(String),
     Array(String),
     Volume(String),
+    /// The group with LVM's volumes.
+    Group(String),
     Mount,
+}
+
+/// The ways to unlock the disk besides its passphrase.
+#[derive(Debug, Clone, Default)]
+pub(in crate::exec) struct Unlock {
+    /// What's in the keyfile.
+    pub(in crate::exec) keyfile: Option<String>,
+    pub(in crate::exec) methods: Vec<UnlockMethod>,
+    /// Whether GRUB unlocks the disk too.
+    pub(in crate::exec) encrypts_boot: bool,
+    /// Whether home folders are encrypted, which the filesystem has to allow.
+    pub(in crate::exec) encrypts_homes: bool,
 }
 
 /// Where a filesystem goes, and how it's mounted.
@@ -157,6 +184,8 @@ impl<'a> Storage<'a> {
             subvolumes: Vec::new(),
             encrypted: Vec::new(),
             passphrase: passphrase.map(str::to_owned),
+            unlock: Unlock::default(),
+            lvm: None,
             volume_prefix: VOLUME_PREFIX,
             layout: Layout::default(),
             placed: Vec::new(),
@@ -179,6 +208,9 @@ impl<'a> Storage<'a> {
                         serde_json::from_value(subvolumes.clone()).unwrap_or_default();
                 }
                 Action::Encrypt { partitions, .. } => storage.encrypted.clone_from(partitions),
+                Action::CreateVolumes { swap, .. } => {
+                    storage.lvm = Some(Volumes { swap: swap.clone() });
+                }
                 Action::Raid {
                     level,
                     backend,
@@ -194,6 +226,12 @@ impl<'a> Storage<'a> {
             }
         }
         storage
+    }
+
+    /// Adds the ways to unlock the disk besides its passphrase.
+    pub(in crate::exec) fn with_unlock(mut self, unlock: Unlock) -> Self {
+        self.unlock = unlock;
+        self
     }
 
     /// Writes down which partitions were created.
@@ -322,9 +360,12 @@ impl<'a> Storage<'a> {
     /// Creates the partitions, and remembers them. Replaces the partition table, unless the disk is
     /// shared with another system.
     pub(in crate::exec) fn partition(&mut self) -> Result<(), Failure> {
+        self.free_replaced()?;
         if self.shared.is_some() {
             self.add_partitions()?;
-            return self.read_layout();
+            self.read_layout()?;
+            // An interrupted install may have created volumes in it.
+            return self.free_volumes(&[&self.partition_device(ROOT)?]);
         }
         if self.edited.is_some() {
             self.edit_partitions()?;
@@ -473,20 +514,23 @@ impl<'a> Storage<'a> {
     pub(in crate::exec) fn encrypt(&mut self) -> Result<(), Failure> {
         for name in self.new_volumes() {
             let device = self.partition_device(&name)?;
-            let format = [
-                "luksFormat",
-                "--type",
-                "luks2",
-                "--batch-mode",
-                "--key-file",
-                "-",
-                "--",
-                &device,
-            ];
+            let format = ["luksFormat", "--type", "luks2", "--batch-mode"];
+            let format = format.iter().chain(self.key_options()).copied();
+            let format = format.chain(["--key-file", "-", "--", &device]);
             self.runner
                 .run(&Cmd::new("cryptsetup", format).input(self.passphrase()?))?;
         }
         self.open()
+    }
+
+    /// Returns how keys are protected. GRUB can't read the other ways to turn a passphrase into a key,
+    /// and someone may have to type the recovery key there.
+    fn key_options(&self) -> &'static [&'static str] {
+        if self.unlock.encrypts_boot {
+            &["--pbkdf", "pbkdf2"]
+        } else {
+            &[]
+        }
     }
 
     /// Unlocks the encrypted partitions.
@@ -542,6 +586,11 @@ impl<'a> Storage<'a> {
                 Filesystem::Zfs => continue,
             };
             let mut options = options.to_vec();
+            if self.unlock.encrypts_homes
+                && matches!(filesystem, Filesystem::Ext4 | Filesystem::F2fs)
+            {
+                options.extend(["-O", "encrypt"]);
+            }
             if let Some(label) = &partition.label {
                 options.extend([label_option(filesystem), label]);
             }
@@ -555,6 +604,9 @@ impl<'a> Storage<'a> {
             if partition.name == ESP {
                 self.format_other_esps(&options, &devices[0])?;
             }
+        }
+        if self.has_swap_volume() {
+            self.run("mkswap", ["--", &self.volume(SWAP)?])?;
         }
         self.create_subvolumes()
     }
@@ -782,7 +834,30 @@ impl<'a> Storage<'a> {
             };
             let _ = writeln!(fstab, "{device} none swap defaults 0 0");
         }
+        if self.has_swap_volume() {
+            let _ = writeln!(fstab, "{} none swap defaults 0 0", self.volume(SWAP)?);
+        }
         Ok(fstab)
+    }
+
+    /// Returns where the kernel finds what it saved in swap when it hibernated, if it can still be read
+    /// after a restart.
+    pub(in crate::exec) fn resume_device(&self) -> Result<Option<String>, Failure> {
+        if self.has_swap_volume() {
+            return self.volume(SWAP).map(Some);
+        }
+        let mut partitions = self.partitions.iter();
+        if self.is_encrypted(SWAP) || !partitions.any(|partition| partition.name == SWAP) {
+            return Ok(None);
+        }
+        let id = self.filesystem_id(&self.partition_device(SWAP)?)?;
+        Ok(Some(format!("UUID={id}")))
+    }
+
+    /// Returns where the root is, when it's one of LVM's volumes.
+    pub(in crate::exec) fn root_volume(&self) -> Result<Option<String>, Failure> {
+        let volumes = self.lvm.as_ref();
+        volumes.map(|_| self.volume(ROOT)).transpose()
     }
 
     /// Returns where encrypted swap is, which gets a new random key on each start.
@@ -811,50 +886,100 @@ impl<'a> Storage<'a> {
             .collect()
     }
 
+    /// Adds the other ways to unlock the root. Running it again changes nothing.
+    fn add_ways_to_unlock(&self) -> Result<(), Failure> {
+        if !self.is_encrypted(ROOT) {
+            return Ok(());
+        }
+        let device = self.partition_device(ROOT)?;
+        if let Some(keyfile) = &self.unlock.keyfile {
+            self.add_typed_key(&device, keyfile)?;
+        }
+        if self.unlock.methods.contains(&UnlockMethod::Tpm2) {
+            self.create_key(&device, &format!("{TARGET}{ENROLL_KEY}"))?;
+        }
+        if self.unlock.encrypts_boot {
+            self.create_key(&device, &format!("{TARGET}{BOOT_KEY}"))?;
+        }
+        Ok(())
+    }
+
+    /// Lets `key` unlock the root.
+    pub(in crate::exec) fn add_recovery_key(&self, key: &str) -> Result<(), Failure> {
+        self.add_typed_key(&self.partition_device(ROOT)?, key)
+    }
+
+    /// Lets text unlock `device`.
+    fn add_typed_key(&self, device: &str, key: &str) -> Result<(), Failure> {
+        let save = ["--mode", "0600", "--", "/dev/stdin", NEW_KEY];
+        self.runner.run(&Cmd::new("install", save).input(key))?;
+        let added = self.add_key(device, NEW_KEY);
+        let remove = Cmd::new("rm", ["--force", "--", NEW_KEY]);
+        self.runner.run(&remove.must_finish())?;
+        added
+    }
+
+    /// Lets the security key that's plugged in unlock the root. It blinks until someone touches it.
+    pub(in crate::exec) fn add_security_key(&self) -> Result<(), Failure> {
+        if !self.unlock.methods.contains(&UnlockMethod::Fido2) {
+            return Ok(());
+        }
+        let device = self.partition_device(ROOT)?;
+        let add = [
+            "--unlock-key-file=/dev/stdin",
+            "--wipe-slot=fido2",
+            "--fido2-device=auto",
+            "--fido2-with-client-pin=no",
+            &device,
+        ];
+        let add = Cmd::new("systemd-cryptenroll", add).input(self.passphrase()?);
+        self.runner.run(&add).map(|_| ())
+    }
+
     /// Creates a key for each encrypted partition with data, so that 1 passphrase unlocks everything.
     /// The keys are on the root, which is encrypted too.
     pub(in crate::exec) fn create_keys(&self) -> Result<(), Failure> {
+        self.add_ways_to_unlock()?;
         for volume in self.data_volumes()? {
             let device = self.partition_device(&volume.name)?;
-            let key = format!("{TARGET}{}", volume.key);
-            let test = [
-                "open",
-                "--test-passphrase",
-                "--key-file",
-                &key,
-                "--",
-                &device,
-            ];
-            if succeeded(self.run("cryptsetup", test))? {
-                continue;
-            }
-            let folder = format!("{TARGET}{KEYS}");
-            self.run("install", ["--directory", "--mode", "0700", "--", &folder])?;
-            let output = format!("of={key}");
-            self.run(
-                "dd",
-                [
-                    "if=/dev/urandom",
-                    &output,
-                    "bs=64",
-                    "count=1",
-                    "status=none",
-                ],
-            )?;
-            self.run("chmod", ["0400", "--", &key])?;
-            let add = [
-                "luksAddKey",
-                "--batch-mode",
-                "--key-file",
-                "-",
-                "--",
-                &device,
-                &key,
-            ];
-            self.runner
-                .run(&Cmd::new("cryptsetup", add).input(self.passphrase()?))?;
+            self.create_key(&device, &format!("{TARGET}{}", volume.key))?;
         }
         Ok(())
+    }
+
+    /// Creates a random key at `key` that unlocks `device`, unless there's one already.
+    fn create_key(&self, device: &str, key: &str) -> Result<(), Failure> {
+        let test = ["open", "--test-passphrase", "--key-file", key, "--", device];
+        if succeeded(self.run("cryptsetup", test))? {
+            return Ok(());
+        }
+        let folder = format!("{TARGET}{KEYS}");
+        self.run("install", ["--directory", "--mode", "0700", "--", &folder])?;
+        let output = format!("of={key}");
+        let create = [
+            "if=/dev/urandom",
+            &output,
+            "bs=64",
+            "count=1",
+            "status=none",
+        ];
+        self.run("dd", create)?;
+        self.run("chmod", ["0400", "--", key])?;
+        self.add_key(device, key)
+    }
+
+    /// Lets the key in the file `key` unlock `device`, unless it does already.
+    fn add_key(&self, device: &str, key: &str) -> Result<(), Failure> {
+        let test = ["open", "--test-passphrase", "--key-file", key, "--", device];
+        if succeeded(self.run("cryptsetup", test))? {
+            return Ok(());
+        }
+        let add = ["luksAddKey", "--batch-mode"]
+            .into_iter()
+            .chain(self.key_options().iter().copied())
+            .chain(["--key-file", "-", "--", device, key]);
+        let add = Cmd::new("cryptsetup", add).input(self.passphrase()?);
+        self.runner.run(&add).map(|_| ())
     }
 
     /// Returns the new system's `/etc/crypttab`, with its encrypted swap and data. The initramfs
@@ -897,6 +1022,7 @@ impl<'a> Storage<'a> {
         };
         while let Some(used) = self.in_use.pop() {
             let command = match used {
+                InUse::Group(group) => Self::deactivate(&group),
                 InUse::Mount => Cmd::new("umount", ["--recursive", "--", TARGET]),
                 InUse::Array(device) => Cmd::new("mdadm", ["--stop", &device]),
                 InUse::Volume(name) => Cmd::new("cryptsetup", ["close", "--", &name]),
@@ -958,6 +1084,14 @@ impl<'a> Storage<'a> {
 
     /// Returns where a partition's filesystem is, which is inside the encryption if there's any.
     fn filesystem_device(&self, name: &str) -> Result<String, Failure> {
+        if name == ROOT && self.lvm.is_some() {
+            return self.volume(ROOT);
+        }
+        self.container_device(name)
+    }
+
+    /// Returns where a partition's contents are, unlocked if it's encrypted.
+    fn container_device(&self, name: &str) -> Result<String, Failure> {
         if self.is_encrypted(name) {
             return Ok(format!("/dev/mapper/{}{name}", self.volume_prefix));
         }
@@ -1177,6 +1311,8 @@ mod tests {
             subvolumes: Vec::new(),
             encrypted: Vec::new(),
             passphrase: None,
+            unlock: Unlock::default(),
+            lvm: None,
             volume_prefix: VOLUME_PREFIX,
             layout: Layout::default(),
             placed: Vec::new(),

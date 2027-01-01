@@ -692,6 +692,32 @@ fn a_change_protects_the_other_system_s_fallback_bootloader() {
 
 /// mkinitcpio fails for modules that aren't there.
 #[test]
+fn a_removed_proxy_is_not_trusted_anymore() {
+    let computer = Computer::new(&json!({}));
+    let source = computer.root.path().join("corp.crt");
+    fs::write(&source, "certificate").unwrap();
+    let proxy = json!({ "http": "http://proxy:8080", "ca_certificate": source });
+    computer.apply(&json!({ "network": { "proxy": proxy } }));
+    let trusted = computer
+        .root
+        .path()
+        .join("etc/ca-certificates/trust-source/anchors/tuxsculpt-proxy.crt");
+    assert!(trusted.exists());
+    let updates = || {
+        let lines = computer.lines.borrow();
+        let is_update = |line: &&String| line.contains("trust extract-compat");
+        lines.iter().filter(is_update).count()
+    };
+    assert_eq!(updates(), 1);
+    computer.apply(&json!({}));
+    assert!(!trusted.exists());
+    assert_eq!(updates(), 2);
+    computer.undo(None).unwrap();
+    assert!(trusted.exists());
+    assert!(updates() > 2);
+}
+
+#[test]
 fn the_settings_of_a_removed_driver_go_before_the_initramfs_is_built() {
     let nvidia =
         json!({ "graphics": { "gpus": [{ "match": "nvidia", "driver": "nvidia-open" }] } });
@@ -1162,7 +1188,8 @@ fn a_migration_can_use_another_config_when_the_saved_one_is_refused() {
         .migrate(&request(&NO_SECRETS))
         .unwrap_err();
     assert_eq!(stop.reason, Reason::InvalidConfig);
-    let fix = stop.problems[0].fix.as_ref().unwrap();
+    let error = stop.problems.iter().find(|problem| problem.is_error());
+    let fix = error.unwrap().fix.as_ref().unwrap();
     assert!(fix.contains("tuxsculpt migrate -c"), "{fix}");
     let config = config(&apps(&["vlc"]));
     let request = Request {
@@ -1301,7 +1328,7 @@ fn an_upgrade_that_waits_for_a_restart_can_be_cancelled() {
 
 #[test]
 fn arch_updates_every_package() {
-    let computer = Computer::new(&apps(&["vlc"]));
+    let computer = Computer::new(&json!({ "network": { "manager": "networkmanager" } }));
     let updated = computer.upgrade(None).unwrap();
     assert!(updated.did_change && !updated.reboot_required);
     assert!(computer.ran("pacman --sync --sysupgrade"));

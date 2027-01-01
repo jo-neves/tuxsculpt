@@ -510,7 +510,7 @@ mod tests {
             ("docker", "docker-ce"),
             Some(("docker", "docker-ce")),
         );
-        assert_placed(&debian, ("linux-surface", "linux-image-surface"), None);
+        assert_placed(&debian, ("artix", "openrc"), None);
     }
 
     #[test]
@@ -630,7 +630,7 @@ mod tests {
             repo: repo.to_owned(),
             package: "steam".to_owned(),
         };
-        let wanted: Wanted = [source("rpmfusion"), source("linux-surface")]
+        let wanted: Wanted = [source("rpmfusion"), source("artix")]
             .into_iter()
             .map(|source| (source, BTreeSet::from(["example"])))
             .collect();

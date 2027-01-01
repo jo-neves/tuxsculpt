@@ -12,7 +12,9 @@ mod windows_host;
 use std::{path::Path, process::ExitCode};
 
 #[cfg(unix)]
-use self::e2e::{desktops, distros, dual_boot, kernels, manage, privacy, storage, upgrades};
+use self::e2e::{
+    desktops, distros, dual_boot, kernels, manage, options, privacy, storage, upgrades,
+};
 
 const SCHEMA_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -36,6 +38,7 @@ const USAGE: &str = "Usage:
   cargo xtask upgrades --check [name...]  Only migrate and upgrade what the last run installed
   cargo xtask privacy <iso> [name...]   Install with Tor and the other privacy options, and look for leaks
   cargo xtask privacy --check [name...] Only check what the last run installed
+  cargo xtask options <iso> [name...]   Try the ways to start, unlock and hibernate. TPM2 needs swtpm
   cargo xtask storage <iso> [name...]   Reinstall without losing /home, and start a mirror with 1 disk
   cargo xtask toolbox [--release] [--t2]  Build the toolbox and the live ISO, with Podman. --t2 is for Macs with a T2 chip
   cargo xtask toolbox sources [--t2]    Download the source code of everything in the last build
@@ -102,6 +105,7 @@ fn machine_task(args: &[&str]) -> Result<String, String> {
         ["upgrades", iso, names @ ..] => upgrades::run(Path::new(iso), None, names),
         ["privacy", "--check", names @ ..] => privacy::check(names),
         ["privacy", iso, names @ ..] => privacy::run(Path::new(iso), names),
+        ["options", iso, names @ ..] => options::run(Path::new(iso), names),
         ["storage", iso, names @ ..] => storage::run(Path::new(iso), names),
         ["toolbox", "test", names @ ..] => toolbox::test(names),
         ["toolbox", "sources", "--check", options @ ..] => toolbox::sources(options, true),

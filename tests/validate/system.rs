@@ -141,6 +141,90 @@ fn a_version_can_only_be_pinned_where_old_ones_are_kept() {
         &json!({ "kernel": { "source": "mainline", "version": "6.12.8" } }),
     );
     assert!(!mainline.iter().any(Diagnostic::is_error), "{mainline:#?}");
+    // There's no newest one to choose.
+    for version in [json!(null), json!("7.4-rc7")] {
+        assert_error(
+            "ubuntu",
+            &json!({ "kernel": { "source": "mainline", "version": version } }),
+            "invalid_version",
+            "kernel.version",
+        );
+    }
+}
+
+#[test]
+fn monitors_have_to_fit_together() {
+    let with = |monitors: Value| json!({ "hardware": { "monitors": monitors } });
+    for (monitors, code, path) in [
+        (
+            json!([{ "name": "DP 1" }]),
+            "invalid_name",
+            "hardware.monitors[0].name",
+        ),
+        (
+            json!([{ "name": "DP-1" }, { "name": "DP-1" }]),
+            "duplicate_name",
+            "hardware.monitors[1].name",
+        ),
+        (
+            json!([{ "name": "DP-1", "refresh_hz": 144 }]),
+            "missing_field",
+            "hardware.monitors[0].resolution",
+        ),
+        (
+            json!([{ "name": "DP-1", "primary": true }, { "name": "DP-2", "primary": true }]),
+            "conflict",
+            "hardware.monitors",
+        ),
+    ] {
+        assert_error("arch", &with(monitors), code, path);
+    }
+    let mut scaled = with(json!([{ "name": "DP-1", "scale": 1.5 }]));
+    scaled["desktop"] = json!({ "environments": ["xfce"] });
+    assert_warning(
+        "arch",
+        &scaled,
+        "monitor_option_unused",
+        "hardware.monitors",
+    );
+}
+
+#[test]
+fn some_devices_need_more_than_their_own_option() {
+    assert_error(
+        "arch",
+        &json!({ "hardware": { "mobile_broadband": true }, "network": { "manager": "systemd-networkd" } }),
+        "needs_network_manager",
+        "hardware.mobile_broadband",
+    );
+    assert_warning(
+        "arch",
+        &json!({ "security": { "usbguard": true } }),
+        "blocks_usb_devices",
+        "security.usbguard",
+    );
+}
+
+#[test]
+fn snap_and_homebrew_need_what_they_run_on() {
+    let snap = json!({ "init": "openrc", "apps": { "custom": { "snap": ["hello"] } } });
+    assert_error("debian", &snap, "needs_systemd", "package_management.snap");
+    let homebrew = json!({
+        "package_management": { "homebrew": true },
+        "users": { "accounts": [{ "name": "me", "admin": false }] },
+    });
+    assert_error(
+        "arch",
+        &homebrew,
+        "missing_field",
+        "package_management.homebrew",
+    );
+    assert_error(
+        "alpine",
+        &homebrew,
+        "needs_glibc",
+        "package_management.homebrew",
+    );
 }
 
 #[test]
@@ -427,4 +511,98 @@ fn xanmod_needs_a_processor_it_was_built_for() {
         "kernel.source",
     );
     assert_fine("debian", &xanmod);
+}
+
+#[test]
+fn a_system_that_nothing_connects_is_a_warning() {
+    for distro in ["arch", "debian", "ubuntu", "fedora"] {
+        let changes = json!({ "network": { "manager": null } });
+        assert_warning(distro, &changes, "no_network_manager", "network.manager");
+    }
+    let has_warning = |distro: &str, changes: &Value| {
+        let found = check(distro, changes);
+        found
+            .iter()
+            .any(|problem| problem.code == "no_network_manager")
+    };
+    // Something else connects them.
+    assert!(!has_warning("alpine", &json!({})));
+    assert!(!has_warning("gentoo", &json!({})));
+    let manager = json!({ "network": { "manager": "networkmanager" } });
+    assert!(!has_warning("debian", &manager));
+}
+
+#[test]
+fn the_network_settings_have_to_fit_together() {
+    let codes = |network: Value| {
+        let config = config("arch", &json!({ "network": network }));
+        let found = validate(&config, None, TODAY);
+        let found = found
+            .into_iter()
+            .filter_map(|problem| Some((problem.code, problem.path?)));
+        found
+            .filter(|(_, path)| path.starts_with("network"))
+            .collect::<Vec<_>>()
+    };
+    let one = |network| {
+        let found = codes(network);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].0
+    };
+    let wifi = json!([{ "ssid": "Home", "passphrase": { "secret": "wifi" } }]);
+    let fixed = json!([{ "name": "eth0", "addresses": ["10.0.0.2/24"], "gateway": "10.0.0.1" }]);
+    let manager = "networkmanager";
+    assert_eq!(
+        codes(json!({ "manager": manager, "wifi": wifi, "interfaces": fixed })),
+        []
+    );
+    assert_eq!(
+        codes(json!({ "manager": "iwd", "wifi": wifi, "interfaces": fixed })),
+        []
+    );
+    assert_eq!(
+        one(json!({ "manager": null, "wifi": wifi })),
+        "needs_network_manager"
+    );
+    assert_eq!(
+        one(json!({ "manager": "systemd-networkd", "wifi": wifi })),
+        "conflict"
+    );
+    assert_eq!(
+        one(json!({ "manager": "connman", "interfaces": fixed })),
+        "conflict"
+    );
+    for (interface, code) in [
+        (json!({ "name": "../x" }), "invalid_name"),
+        (
+            json!({ "name": "eth0", "addresses": ["10.0.0.2"] }),
+            "invalid_address",
+        ),
+        (json!({ "name": "eth0", "dhcp": false }), "missing_field"),
+        (
+            json!({ "name": "eth0", "addresses": ["10.0.0.2/24"], "gateway": "fd00::1" }),
+            "missing_field",
+        ),
+    ] {
+        assert_eq!(
+            one(json!({ "manager": manager, "interfaces": [interface] })),
+            code
+        );
+    }
+    let twice = json!([{ "name": "eth0", "dhcp": true }, { "name": "eth0", "dhcp": true }]);
+    assert_eq!(
+        one(json!({ "manager": manager, "interfaces": twice })),
+        "duplicate_name"
+    );
+    let vpn = json!({ "name": "work", "type": "wireguard", "config": { "secret": "vpn" } });
+    assert_eq!(codes(json!({ "manager": manager, "vpn": [vpn] })), []);
+    assert_eq!(
+        one(json!({ "manager": manager, "vpn": [vpn, vpn] })),
+        "duplicate_name"
+    );
+    let proxy = json!({ "http": "http://proxy:8080", "credentials": { "secret": "proxy" } });
+    assert_eq!(
+        one(json!({ "manager": manager, "proxy": proxy })),
+        "proxy_password_readable"
+    );
 }

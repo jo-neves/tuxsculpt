@@ -365,7 +365,8 @@ fn automatic(resolved: &Resolved, disk: &Disk, shares_disk: bool) -> Vec<Planned
         ));
     }
 
-    partitions.extend(swap(resolved, disk));
+    // With LVM, it's a volume next to the root.
+    partitions.extend(swap(resolved, disk).filter(|_| disk.lvm != Some(true)));
     partitions.push(create("root", None, Some(resolved.filesystem), Some("/")));
     partitions
 }
@@ -377,6 +378,11 @@ fn swap(resolved: &Resolved, disk: &Disk) -> Option<PlannedPartition> {
         .filter(|swap| swap.kind == Some(SwapKind::Partition))?;
     let size = resolved.swap_size()?;
     Some(create("swap", Some(size.as_str()), None, None))
+}
+
+/// Returns the size of the swap on the disk, when the config asks for it.
+pub(super) fn swap_size(resolved: &Resolved, disk: &Disk) -> Option<String> {
+    swap(resolved, disk)?.size
 }
 
 fn create(

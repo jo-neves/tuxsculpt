@@ -48,7 +48,7 @@ use crate::{
     detect::{Hardware, linux},
     diagnostic::Diagnostic,
     plan::{Action, Mode, Plan, plan},
-    readiness::{CONFIRM, MISSING_SECRET, Secrets, missing, support},
+    readiness::{CONFIRM, MISSING_SECRET, SETUP_MODE_CODE, Secrets, missing, proxy, support},
     record::log,
     resolve::{Resolved, resolve},
 };
@@ -172,6 +172,9 @@ pub(crate) struct Installed {
     pub(crate) plan_id: String,
     /// The disk image, when that's what was built.
     pub(crate) image: Option<String>,
+    /// Unlocks the disk when every other way fails. It's nowhere else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_key: Option<String>,
     /// The Git setup, when the config has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) git: Option<GitSetup>,
@@ -216,6 +219,7 @@ impl Job {
         if !unsupported.is_empty() {
             return Err(Stop::new(Reason::NotReady, unsupported));
         }
+        proxy::choose(&self.resolved.config, request.secrets);
         agreed_to(&self.plan, request, true)
     }
 }
@@ -405,6 +409,7 @@ pub(crate) fn check_computer(config: &Config, install_tools: bool) -> Result<(),
     if !unsupported.is_empty() {
         return Err(Stop::new(Reason::NotReady, unsupported));
     }
+    proxy::choose(config, &secrets);
     let system = System {
         cancel: Cancel::default(),
     };
@@ -417,7 +422,18 @@ fn check_ready(
     secrets: &Secrets,
     install_tools: bool,
 ) -> Result<(), Stop> {
-    match preflight::check(runner, &job.plan, &job.resolved, secrets, install_tools) {
+    let found = preflight::check(runner, &job.plan, &job.resolved, secrets, install_tools);
+    // An install that continues may have added its keys already.
+    let mut steps = job.plan.steps.iter();
+    let is_new = !steps.any(|step| job.journal.is_done(&step.id));
+    let found = found.map(|mut problems| {
+        let has_it = |problem: &Diagnostic| problem.code == SETUP_MODE_CODE;
+        if is_new && !problems.iter().any(has_it) {
+            problems.extend(preflight::firmware_keys(Path::new("/"), &job.resolved));
+        }
+        problems
+    });
+    match found {
         Ok(problems) if problems.is_empty() => Ok(()),
         Ok(problems) => Err(Stop::new(Reason::NotReady, problems)),
         Err(Failure::Cancelled) => Err(Stop::new(
@@ -672,7 +688,9 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
         // An image is copied to other computers, so it doesn't get this one's details.
         installed_folder: (!resolved.is_image()).then(installed_folder),
     };
-    let git = session.run(&plan).map_err(stop)?.into_git_setup();
+    let mut installer = session.run(&plan).map_err(stop)?;
+    let recovery_key = installer.take_recovery_key();
+    let git = installer.into_git_setup();
     let image = plan.steps.iter().find_map(|step| match &step.action {
         Action::FinishImage { path, .. } => Some(path.clone()),
         _ => None,
@@ -680,6 +698,7 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
     Ok(Installed {
         plan_id: plan.plan_id,
         image,
+        recovery_key,
         git,
         log: log.clone(),
     })

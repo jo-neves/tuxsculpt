@@ -228,3 +228,33 @@ fn warns_when_drivers_cannot_be_chosen_yet() {
         "graphics",
     );
 }
+
+#[test]
+fn hybrid_graphics_need_both_cards() {
+    let with =
+        |hybrid: &str, gpus: Value| json!({ "graphics": { "hybrid": hybrid, "gpus": gpus } });
+    let nvidia = json!([{ "match": "nvidia", "driver": "nvidia-open" }]);
+    for (gpus, changes, code) in [
+        (
+            vec!["8086:a7a0", "10de:2684"],
+            with("integrated", nvidia),
+            "conflict",
+        ),
+        (
+            vec!["10de:2684"],
+            with("integrated", json!(null)),
+            "gpu_not_found",
+        ),
+        (
+            vec!["8086:a7a0"],
+            with("dedicated", json!(null)),
+            "gpu_not_found",
+        ),
+    ] {
+        let found = check_on("arch", &changes, Some(&computer(&gpus)));
+        assert_has(&found, Severity::Error, code, "graphics.hybrid");
+    }
+    let both = computer(&["8086:a7a0", "10de:2684"]);
+    let found = check_on("arch", &with("integrated", json!(null)), Some(&both));
+    assert!(!found.iter().any(Diagnostic::is_error), "{found:#?}");
+}

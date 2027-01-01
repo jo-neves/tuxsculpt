@@ -90,6 +90,7 @@ fn valid() -> Value {
     json!({
         "distro": { "name": "arch" },
         "disk": { "target": DISK },
+        "network": { "manager": "networkmanager" },
         "users": { "accounts": [{ "name": "me", "admin": true, "password": { "secret": "me" } }] },
     })
 }

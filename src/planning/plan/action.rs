@@ -108,8 +108,8 @@ pub enum Action {
     },
     /// Create LVM volumes.
     CreateVolumes {
-        /// Names of the partitions to put on volumes.
-        partitions: Vec<String>,
+        /// The size of its swap, if it has one.
+        swap: Option<String>,
     },
     /// Create filesystems.
     Format {

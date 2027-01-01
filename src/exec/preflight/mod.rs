@@ -11,26 +11,28 @@ use super::{
         boot::kernel,
         chroot::Chroot,
         distros::{alpine, apt, fedora, gentoo},
-        storage::{Storage, VOLUME_PREFIX, partial_image},
+        storage::{GROUP, Storage, VOLUME_PREFIX, partial_image},
         system::PACMAN_LOCK,
     },
 };
 use crate::{
     catalog::Catalog,
-    config::system::DistroName,
+    config::system::{DistroName, SecureBoot},
     diagnostic::Diagnostic,
     plan::{Action, Plan},
-    readiness::{Secrets, secure_boot},
+    readiness::{Secrets, needs_setup_mode, proxy, secure_boot},
     release::web,
     resolve::Resolved,
 };
-use std::{fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 /// Below this, a laptop could turn off during the install.
 const MIN_BATTERY_PERCENT: u8 = 30;
 const ARCH_MIRROR: &str = "https://geo.mirror.pkgbuild.com/";
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(10);
 const NETWORK_ATTEMPTS: u32 = 4;
+/// Says whether the firmware takes new Secure Boot keys, after 4 bytes of attributes.
+const SETUP_MODE: &str = "sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
 /// Checks everything, and returns every problem at once. Installs missing programs when
 /// `install_tools` is set.
@@ -348,6 +350,8 @@ fn network(runner: &dyn Runner, resolved: &Resolved) -> Result<Option<Diagnostic
     let url = mirror.split('$').next().unwrap_or(mirror);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(NETWORK_TIMEOUT))
+        .proxy(proxy::for_downloads())
+        .tls_config(web::tls())
         .build()
         .into();
     let mut delay = Duration::from_secs(1);
@@ -365,6 +369,19 @@ fn network(runner: &dyn Runner, resolved: &Resolved) -> Result<Option<Diagnostic
     let problem = Diagnostic::general("no_network", format!("Couldn't reach {url}."))
         .fix("Connect to the internet and check this computer's date, then try again.");
     Ok(Some(problem))
+}
+
+/// Finds Secure Boot keys that would keep the firmware from taking the new system's own, also while
+/// Secure Boot is off. `root` is this computer's root folder.
+pub(super) fn firmware_keys(root: &Path, resolved: &Resolved) -> Option<Diagnostic> {
+    let adds_keys = resolved.secure_boot() == Some(SecureBoot::Sbctl)
+        && !resolved.starts_elsewhere()
+        && !resolved.is_t2();
+    if !adds_keys {
+        return None;
+    }
+    let variable = fs::read(root.join(SETUP_MODE)).ok()?;
+    (variable.get(4) == Some(&0)).then(needs_setup_mode)
 }
 
 fn battery(root: &Path) -> Option<Diagnostic> {
@@ -414,6 +431,15 @@ fn files(plan: &Plan) -> Vec<Diagnostic> {
                 "post_install.scripts",
                 format!("There's no script at {path}."),
             )),
+            Action::Configure { section, settings } if section == "network" => {
+                let path = settings.pointer("/proxy/ca_certificate")?.as_str()?;
+                (!Path::new(path).is_file()).then(|| {
+                    not_found(
+                        "network.proxy.ca_certificate",
+                        format!("There's no certificate at {path}."),
+                    )
+                })
+            }
             Action::CreateImage { path, .. } => {
                 let folder = Path::new(path).parent()?;
                 let exists = folder.as_os_str().is_empty() || folder.is_dir();
@@ -485,15 +511,41 @@ fn leftovers(root: &Path, resolved: &Resolved) -> Option<Diagnostic> {
         .lines()
         .any(|line| line.split(' ').nth(1) == Some(TARGET));
     let mount = is_mounted.then(|| format!("umount --recursive {TARGET}"));
-    let volumes = names_in(&root.join("dev/mapper"))
+    let names = names_in(&root.join("dev/mapper"));
+    let is_open = |prefix: &str| names.iter().any(|name| name.starts_with(prefix));
+    // The system that's running can have volumes too.
+    let is_own = |group: &str| {
+        let start = format!("/dev/mapper/{group}-");
+        let mut mounts = mounts.lines().filter(|line| line.starts_with(&start));
+        mounts.any(|line| {
+            line.split(' ')
+                .nth(1)
+                .is_some_and(|at| !is_below_target(at))
+        })
+    };
+    let groups: BTreeSet<_> = names
+        .iter()
+        .filter(|name| name.starts_with(GROUP))
+        .filter_map(|name| Some(name.split_once('-')?.0))
+        .filter(|group| (is_mounted || is_open(VOLUME_PREFIX)) && !is_own(group))
+        .collect();
+    let groups = groups
         .into_iter()
+        .map(|group| format!("vgchange --activate n {group}"));
+    let volumes = names
+        .iter()
         .filter(|name| name.starts_with(VOLUME_PREFIX))
         .map(|name| format!("cryptsetup close {name}"));
     let loops = attached_images(root, resolved)
         .into_iter()
         .map(|name| format!("losetup --detach /dev/{name}"));
     // In this order, because each one is on top of the next.
-    let commands: Vec<_> = mount.into_iter().chain(volumes).chain(loops).collect();
+    let commands: Vec<_> = mount
+        .into_iter()
+        .chain(groups)
+        .chain(volumes)
+        .chain(loops)
+        .collect();
     if commands.is_empty() {
         return None;
     }
@@ -505,6 +557,11 @@ fn leftovers(root: &Path, resolved: &Resolved) -> Option<Diagnostic> {
         "Restart this computer, or run \"{}\" as root. Then try again.",
         commands.join(" && ")
     )))
+}
+
+/// Returns whether something is mounted in the system that's being installed.
+fn is_below_target(path: &str) -> bool {
+    Path::new(path).starts_with(TARGET)
 }
 
 /// Returns the loop devices that the unfinished disk image is attached to.
@@ -696,6 +753,10 @@ mod tests {
             .collect();
         assert_eq!(paths, ["post_install.files", "post_install.scripts"]);
         assert_eq!(files(&plan_for(&json!({}))), []);
+        let proxy = json!({ "http": "http://proxy:8080", "ca_certificate": "/no/such/ca.crt" });
+        let found = files(&plan_for(&json!({ "network": { "proxy": proxy } })));
+        let path = found.first().and_then(|problem| problem.path.as_deref());
+        assert_eq!(path, Some("network.proxy.ca_certificate"));
     }
 
     #[test]
@@ -766,6 +827,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn own_keys_need_a_firmware_without_any() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(SETUP_MODE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let signed =
+            resolved(&json!({ "boot": { "loader": "systemd-boot", "secure_boot": "sbctl" } }));
+        fs::write(&path, [6, 0, 0, 0, 0]).unwrap();
+        let problem = firmware_keys(root.path(), &signed).unwrap();
+        assert_eq!(problem.code, "needs_setup_mode");
+        assert_eq!(firmware_keys(root.path(), &resolved(&json!({}))), None);
+        fs::write(&path, [6, 0, 0, 0, 1]).unwrap();
+        assert_eq!(firmware_keys(root.path(), &signed), None);
+    }
+
     /// Returns what to do about the leftovers on a computer with these files.
     fn leftovers_with(files: &[(&str, &str)], changes: &Value) -> Option<String> {
         let root = tempfile::tempdir().unwrap();
@@ -785,6 +861,25 @@ mod tests {
             ("sys/block/loop0/loop/backing_file", "/other.img\n"),
         ];
         assert_eq!(leftovers_with(&files, &json!({})), None);
+    }
+
+    #[test]
+    fn lvm_lets_go_before_the_encrypted_disk_is_closed() {
+        let files = [
+            ("dev/mapper/tuxsculpt-root", ""),
+            ("dev/mapper/tuxsculpt_lvm_aaaa-root", ""),
+            ("dev/mapper/tuxsculpt_lvm_bbbb-root", ""),
+            (
+                "proc/mounts",
+                "/dev/mapper/tuxsculpt_lvm_bbbb-root / ext4 rw 0 0\n",
+            ),
+        ];
+        let fix = leftovers_with(&files, &json!({})).unwrap();
+        let commands =
+            "\"vgchange --activate n tuxsculpt_lvm_aaaa && cryptsetup close tuxsculpt-root\"";
+        assert!(fix.contains(commands), "{fix}");
+        // A system with LVM that's running isn't a leftover.
+        assert_eq!(leftovers_with(&files[1..], &json!({})), None);
     }
 
     #[test]

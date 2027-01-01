@@ -30,7 +30,7 @@ const GIT_SECTION: &str = "apps.git";
 /// What apps need besides their packages, which gets a step of its own.
 const APPS_SECTION: &str = "apps.catalog";
 /// Sections that only need their settings written, with the phase they belong to.
-const SECTIONS: [(&str, Phase, &str); 15] = [
+const SECTIONS: [(&str, Phase, &str); 16] = [
     (
         "locale",
         Phase::Configure,
@@ -47,6 +47,11 @@ const SECTIONS: [(&str, Phase, &str); 15] = [
     ("privacy", Phase::Packages, "Set up privacy"),
     ("snapshots", Phase::Packages, "Set up snapshots"),
     ("desktop", Phase::Desktop, "Set up the desktop"),
+    (
+        "locale.input_method",
+        Phase::Desktop,
+        "Set up the input method",
+    ),
     ("shell", Phase::Desktop, "Set up the shell"),
     ("fonts", Phase::Desktop, "Set up fonts"),
     ("themes", Phase::Desktop, "Apply the theme"),
@@ -252,16 +257,16 @@ impl Builder<'_> {
             let unlock = encryption
                 .and_then(|encryption| encryption.unlock.clone())
                 .unwrap_or_else(|| vec![UnlockMethod::Passphrase]);
-            let action = Action::Encrypt {
-                partitions: protected.clone(),
-                unlock,
-                settings: self.settings("encryption"),
-            };
             let unlocked = partitions.iter().filter(|partition| partition.is_locked());
             let description = if protected.is_empty() {
                 format!("Unlock {}", count(unlocked.count(), "encrypted partition"))
             } else {
                 format!("Encrypt {}", count(protected.len(), "partition"))
+            };
+            let action = Action::Encrypt {
+                partitions: protected,
+                unlock,
+                settings: self.settings("encryption"),
             };
             self.add(Phase::Encrypt, "disk.encrypt", &description, action);
         } else if self.forgets_swap() {
@@ -275,13 +280,12 @@ impl Builder<'_> {
             self.add(Phase::Encrypt, "disk.encrypt", description, action);
         }
         if disk.lvm == Some(true) {
+            let swap = layout::swap_size(self.resolved, disk);
             self.add(
                 Phase::Encrypt,
                 "disk.volumes",
                 "Create LVM volumes",
-                Action::CreateVolumes {
-                    partitions: protected,
-                },
+                Action::CreateVolumes { swap },
             );
         }
     }

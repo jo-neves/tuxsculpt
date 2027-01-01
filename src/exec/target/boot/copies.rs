@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn the_initramfs_is_built_after_the_arrays_are_described() {
         for (distro, path, build) in [
-            ("arch", " /etc/mdadm.conf", "mkinitcpio"),
+            ("arch", " /etc/mdadm.conf", "mkinitcpio --"),
             ("debian", " /etc/mdadm/mdadm.conf", "update-initramfs"),
             ("fedora", " /etc/mdadm.conf", "kernel-install add"),
             ("alpine", " /etc/mdadm.conf", "mkinitfs"),

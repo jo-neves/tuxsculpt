@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use self::cancel::Cancel;
 use super::{Failure, TARGET};
-use crate::{config::text::SecretRef, record::secret};
+use crate::{config::text::SecretRef, readiness::proxy, record::secret};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long programs get to stop by themselves. Some ignore the request.
@@ -381,7 +381,8 @@ fn prepare(command: &Cmd, variables: impl Iterator<Item = OsString>) -> Command 
         .args(["--", &command.program])
         .args(&command.args)
         .env("LC_ALL", "C")
-        .env("PATH", search_path());
+        .env("PATH", search_path())
+        .envs(proxy::variables());
     hide_secrets(&mut prepared, variables);
     prepared
 }

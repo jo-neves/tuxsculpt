@@ -637,6 +637,58 @@ pick_if = "You want containers without Docker's root access."
 install.any = ["podman"]
 install.gentoo = ["app-containers/podman"]
 
+# --- Kubernetes ---
+["apps.catalog.kubectl"]
+category = "Kubernetes"
+summary = "Controls Kubernetes clusters."
+install.any = ["kubectl"]
+install.fedora = ["kubernetes1.37-client"]
+install."debian@12" = ["release:https://github.com/kubernetes/kubernetes"]
+install.ubuntu = ["release:https://github.com/kubernetes/kubernetes"]
+install.gentoo = ["sys-cluster/kubectl"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/kubernetes/kubernetes"
+pinned.version = "1.38.0"
+pinned.folder = "https://dl.k8s.io/release/v1.38.0/bin/linux/amd64"
+pinned.files.any = { name = "kubectl", sha256 = "1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd" }
+
+["apps.catalog.helm"]
+category = "Kubernetes"
+summary = "Installs apps in a Kubernetes cluster from ready-made packages."
+install.any = ["helm"]
+install.debian = ["release:https://github.com/helm/helm"]
+install.ubuntu = ["release:https://github.com/helm/helm"]
+install.gentoo = ["app-admin/helm"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/helm/helm"
+pinned.version = "4.3.3"
+pinned.folder = "https://get.helm.sh"
+pinned.files.any = { name = "helm-v4.3.3-linux-amd64.tar.gz", sha256 = "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656" }
+
+["apps.catalog.k9s"]
+category = "Kubernetes"
+summary = "A visual way to manage Kubernetes clusters in the terminal."
+install.any = ["k9s"]
+install.debian = ["release:https://github.com/derailed/k9s"]
+install.ubuntu = ["release:https://github.com/derailed/k9s"]
+install.gentoo = ["sys-cluster/k9scli"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/derailed/k9s"
+pinned.version = "0.60.0"
+pinned.files.any = { name = "k9s_Linux_amd64.tar.gz", sha256 = "5a85507b091a02d5891c90c2265d94f3ceb87b37bd9104f463fb919e7d71c53d" }
+
+["apps.catalog.kind"]
+category = "Kubernetes"
+summary = "Runs a Kubernetes cluster for testing in containers. Needs Docker or Podman."
+install.any = ["kind"]
+install."debian@12" = ["release:https://github.com/kubernetes-sigs/kind"]
+install."ubuntu@24.04" = ["release:https://github.com/kubernetes-sigs/kind"]
+install.gentoo = ["release:https://github.com/kubernetes-sigs/kind"]
+not_on_apple_silicon = true
+pinned.homepage = "https://github.com/kubernetes-sigs/kind"
+pinned.version = "0.33.0"
+pinned.files.any = { name = "kind-linux-amd64", sha256 = "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d" }
+
 # --- AI coding agents ---
 ["apps.catalog.opencode"]
 category = "AI coding agents"

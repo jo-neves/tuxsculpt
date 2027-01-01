@@ -181,7 +181,13 @@ pub(super) fn outcome(outcome: &Outcome) -> String {
                 .to_owned()
         }
     };
-    done + &installed.git.as_ref().map_or_default(git)
+    let recovery = installed.recovery_key.as_ref().map_or_default(|key| {
+        format!(
+            "\nYour recovery key unlocks the disk if you lose every other way:\n  {key}\n\
+             Write it down now, and keep it away from this computer. It won't be shown again.\n"
+        )
+    });
+    done + &recovery + &installed.git.as_ref().map_or_default(git)
 }
 
 /// Says what's left to do for Git: only the user can add their key to their account.

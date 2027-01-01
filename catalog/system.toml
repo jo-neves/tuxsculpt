@@ -86,7 +86,8 @@ headers.fedora = ["repo:kernel-vanilla/kernel-devel"]
 ["kernel.mainline.default"]
 summary = "Unmodified kernels built by Ubuntu for testing. They get no security updates."
 keeps_old_versions = true
-install.ubuntu = ["release:https://kernel.ubuntu.com/mainline/"]
+# gpgv checks the signature.
+install.ubuntu = ["release:https://kernel.ubuntu.com/mainline/", "gpgv"]
 # The headers are in the same place.
 headers.ubuntu = ["release:https://kernel.ubuntu.com/mainline/"]
 
@@ -250,7 +251,7 @@ install.debian = ["tpm2-tools", "systemd-cryptsetup"]
 install."debian@12" = ["tpm2-tools"]
 install."ubuntu@24.04" = ["tpm2-tools"]
 install.ubuntu = ["tpm2-tss", "systemd-cryptsetup"]
-install.fedora = ["tpm2-tss"]
+install.fedora = ["tpm2-tss", "tpm2-tools"]
 install.gentoo = ["app-crypt/tpm2-tss"]
 
 ["encryption.unlock.fido2"]
@@ -264,6 +265,7 @@ install.fedora = ["libfido2"]
 install.gentoo = ["dev-libs/libfido2"]
 
 ["encryption.home.fscrypt"]
+details = "Each home folder opens when its user signs in with their password. The rest of the disk isn't encrypted. Signing in with an SSH key doesn't open it."
 install.arch = ["fscrypt"]
 install.debian = ["fscrypt", "libpam-fscrypt"]
 install.ubuntu = ["fscrypt", "libpam-fscrypt"]
@@ -354,7 +356,15 @@ install.fedora = ["shim-x64"]
 
 ["boot.splash"]
 install.any = ["plymouth"]
+install.debian = ["plymouth", "plymouth-themes"]
+install.ubuntu = ["plymouth", "plymouth-theme-spinner"]
+install.fedora = ["plymouth", "plymouth-system-theme"]
 install.gentoo = ["sys-boot/plymouth"]
+
+["snapshots.boot_entries"]
+details = "Starting a snapshot shows the system as it was. It can't be changed."
+install.arch = ["grub-btrfs", "inotify-tools"]
+services.any = ["grub-btrfsd"]
 
 ["snapshots.tool.snapper"]
 details = "Takes btrfs snapshots every hour, and before each change with \"tuxsculpt apply\"."

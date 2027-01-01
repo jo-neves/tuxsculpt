@@ -80,12 +80,22 @@ fn another_plan_is_refused() {
 
 #[test]
 fn what_cannot_be_installed_yet_is_refused() {
-    let usbguard = json!({ "security": { "usbguard": true } });
-    for command in ["apply", "preflight"] {
-        let (code, output) = run(command, &usbguard, &[]);
+    let apparmor = json!({ "security": { "access_control": "apparmor" } });
+    for command in ["apply", "preflight", "plan", "validate"] {
+        let (code, output) = run(command, &apparmor, &[]);
         assert_eq!(code, 3, "{output:#}");
         assert!(codes(&output).contains(&"not_supported_yet"), "{output:#}");
     }
+}
+
+#[test]
+fn a_config_that_cannot_be_installed_yet_is_not_valid() {
+    let (_, output) = run(
+        "validate",
+        &json!({ "security": { "access_control": "apparmor" } }),
+        &[],
+    );
+    assert_eq!(output["valid"], false, "{output:#}");
 }
 
 #[test]

@@ -9,8 +9,9 @@ expression: steps(&plan)
   system.bootstrap: Install the Fedora 45 base system
   configure.package_management: Set up the package managers
   repo.t2linux: Add the t2linux repo
-  system.packages: Install 6 packages [linux-firmware brcmfmac-firmware microcode_ctl e2fsprogs systemd sudo]
+  system.packages: Install 8 packages [linux-firmware brcmfmac-firmware microcode_ctl e2fsprogs systemd NetworkManager NetworkManager-wifi sudo]
   system.repo.t2linux: Install 2 packages from t2linux [kernel t2linux-scripts]
+  configure.network: Set up the network
   configure.dual_boot: Set up dual-boot
   configure.apple: Set up Apple hardware
   boot.packages: Install 4 packages [grub2-common grub2-efi-x64 shim-x64 efibootmgr]
@@ -19,6 +20,6 @@ expression: steps(&plan)
   packages.native: Install 3 packages [pipewire wireplumber pipewire-pulseaudio]
   packages.repo.t2linux: Install 2 packages from t2linux [t2linux-audio t2fanrd]
   configure.audio: Set up sound
-  services.enable: Turn on 2 services: t2fanrd, get-apple-firmware
+  services.enable: Turn on 3 services: NetworkManager, t2fanrd, get-apple-firmware
   state.write: Record what was installed
   disk.unmount: Unmount the new system

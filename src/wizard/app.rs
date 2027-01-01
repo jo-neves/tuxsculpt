@@ -374,7 +374,7 @@ pub(super) mod tests {
     pub(in crate::wizard) fn draft_of_system() -> Draft {
         let config = json!({
             "distro": { "name": "arch" }, "disk": { "target": "/dev/disk/by-id/x" },
-            "network": { "hostname": "pc" }, "apps": { "catalog": ["vlc"] },
+            "network": { "hostname": "pc", "manager": "networkmanager" }, "apps": { "catalog": ["vlc"] },
             "users": { "accounts": [
                 { "name": "ana", "admin": true, "password": { "secret": "ana" } },
             ] },
