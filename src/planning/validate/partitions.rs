@@ -1,6 +1,6 @@
 //! Manual layouts.
 
-use super::{Checker, is_partition};
+use super::{Checker, is_partition, storage::folder};
 use crate::{
     config::{
         storage::{Disk, DiskScheme, Filesystem, Partition, PartitionAction, SwapKind},
@@ -31,7 +31,7 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        let mut mounts = Vec::new();
+        let mut mounts: Vec<&str> = Vec::new();
         for (index, partition) in partitions.iter().enumerate() {
             let path = format!("disk.partitions[{index}]");
             self.device(partition, &partitions[..index], &path);
@@ -52,12 +52,12 @@ impl<'a> Checker<'a> {
                 continue;
             }
             self.mounted_partition(partition, mount, &path);
-            if mounts.contains(&mount) {
+            if mounts.iter().any(|other| folder(other) == folder(mount)) {
                 self.report(
                     Diagnostic::error(
                         "duplicate_mount",
                         &format!("{path}.mount"),
-                        format!("2 partitions use \"{mount}\"."),
+                        format!("2 partitions use \"{}\".", folder(mount)),
                     )
                     .fix("Give each partition its own \"mount\"."),
                 );

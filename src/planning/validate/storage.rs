@@ -56,6 +56,13 @@ fn never_kept(path: &str) -> Option<&'static str> {
         .any(|folder| Path::new(path).starts_with(folder));
     is_replaced.then_some("it belongs to the system that's replaced")
 }
+
+/// Returns the folder that `path` means. A slash at its end makes no difference.
+pub(super) fn folder(path: &str) -> &str {
+    let folder = path.trim_end_matches('/');
+    if folder.is_empty() { "/" } else { folder }
+}
+
 const SERVER_GB: u64 = 8;
 const DESKTOP_GB: u64 = 25;
 
@@ -365,10 +372,7 @@ impl Checker<'_> {
     /// Checks that each subvolume has its own name and place.
     fn subvolumes(&mut self, subvolumes: &[Subvolume]) {
         let name = |subvolume: &Subvolume| subvolume.name.trim_matches('/').to_owned();
-        let mount = |subvolume: &Subvolume| {
-            let path = subvolume.mount.as_str().trim_end_matches('/');
-            if path.is_empty() { "/" } else { path }.to_owned()
-        };
+        let mount = |subvolume: &Subvolume| folder(subvolume.mount.as_str()).to_owned();
         for (index, subvolume) in subvolumes.iter().enumerate() {
             let earlier = &subvolumes[..index];
             let path = format!("disk.subvolumes[{index}]");

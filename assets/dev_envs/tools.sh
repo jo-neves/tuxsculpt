@@ -88,7 +88,7 @@ go_language() {
     local index version file sum
     index=$(fetch 'https://go.dev/dl/?mode=json&include=all')
     version=$(grep -oE "\"version\": \"go$(releases_of "${1:-}")\"" <<<"$index" | cut -d '"' -f 4 | head -n 1 || true)
-    [ -n "$version" ] || fail "There's no Go $1."
+    [ -n "$version" ] || fail "Couldn't find Go${1:+ $1}."
     file=$version.linux-$(processor amd64 arm64).tar.gz
     sum=$(fetch "https://dl.google.com/go/$file.sha256")
     unpack "https://dl.google.com/go/$file" "$sum" go --strip-components=1
@@ -108,7 +108,7 @@ zig_language() {
     processor=$(processor x86_64 aarch64)
     from_index https://ziglang.org/download/index.json \
         "(linux-$processor|$processor-linux)-$(releases_of "${1:-}")\.tar" zig --strip-components=1 ||
-        fail "There's no Zig $1."
+        fail "Couldn't find Zig${1:+ $1}."
     ln -sf -- "$apps/zig/zig" "$programs"
 }
 
@@ -183,11 +183,23 @@ clojure_lsp() {
     unzip -q -o "$work/lsp.zip" -d "$programs"
 }
 
+# Prints the newest stable version of .NET. The install script only knows the newest of each kind of
+# support, and either kind can be the older one.
+newest_dotnet() {
+    fetch https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json | tr -d ' \r\n' |
+        grep -oE '"channel-version":"[0-9.]+"[^{}]*"support-phase":"(active|maintenance)"' |
+        cut -d '"' -f 4 | sort -V | tail -n 1 || true
+}
+
 dotnet_sdk() {
     local version=${1:-lts}
     case $version in
     lts) set -- --channel LTS ;;
-    latest) set -- --channel STS ;;
+    latest)
+        version=$(newest_dotnet)
+        [ -n "$version" ] || fail "Couldn't find the newest version of .NET."
+        set -- --channel "$version"
+        ;;
     *.*.*) set -- --version "$version" ;;
     *.*) set -- --channel "$version" ;;
     *) set -- --channel "$version.0" ;;

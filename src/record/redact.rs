@@ -66,7 +66,7 @@ impl Kind {
 
 /// Names that many computers share, so they identify nobody. Replacing these ordinary words would
 /// only make a report hard to read.
-const IMPERSONAL: [&str; 9] = [
+const IMPERSONAL: [&str; 10] = [
     "root",
     "localhost",
     "user",
@@ -76,6 +76,7 @@ const IMPERSONAL: [&str; 9] = [
     "ubuntu",
     "fedora",
     "alpine",
+    "gentoo",
 ];
 const SECRET_LABEL: &str = "<secret>";
 /// A shorter line of a secret, such as `[Peer]`, could be ordinary text.
@@ -303,6 +304,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::system::DistroName;
 
     fn redact(values: &[(Kind, &str)], text: &str) -> String {
         let values = values
@@ -373,6 +375,14 @@ mod tests {
             (Kind::Hostname, "fedora"),
         ];
         assert_eq!(redact(&values, "root on fedora"), "root on fedora");
+    }
+
+    #[test]
+    fn no_distro_name_is_replaced() {
+        for distro in DistroName::ALL {
+            let name = distro.to_string().to_lowercase();
+            assert_eq!(redact(&[(Kind::Hostname, &name)], &name), name);
+        }
     }
 
     #[test]

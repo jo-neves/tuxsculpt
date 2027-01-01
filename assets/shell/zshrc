@@ -1,7 +1,7 @@
 # Written by tuxsculpt. Change anything you like.
 
 HISTFILE=~/.zsh_history
-HISTSIZE=10000
+HISTSIZE=20000
 SAVEHIST=20000
 setopt append_history share_history hist_ignore_dups hist_ignore_space auto_cd interactive_comments
 

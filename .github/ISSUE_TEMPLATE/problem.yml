@@ -23,6 +23,7 @@ body:
         - Ubuntu
         - Fedora
         - Alpine
+        - Gentoo
         - None, or it doesn't matter
     validations:
       required: true

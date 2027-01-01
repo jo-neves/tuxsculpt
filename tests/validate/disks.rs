@@ -291,6 +291,21 @@ fn a_manual_layout_needs_one_root_partition() {
 }
 
 #[test]
+fn partitions_have_their_own_mount() {
+    let partitions = json!([
+        { "action": "create", "mount": "/", "size": "20G" },
+        { "action": "create", "mount": "/home", "size": "20G" },
+        { "action": "create", "mount": "/home/" },
+    ]);
+    assert_error(
+        "arch",
+        &json!({ "disk": { "scheme": "manual", "partitions": partitions } }),
+        "duplicate_mount",
+        "disk.partitions[2].mount",
+    );
+}
+
+#[test]
 fn a_manual_layout_has_the_partitions_that_the_bootloader_needs() {
     let grub = json!({ "boot": { "loader": "grub" } });
     let systemd = json!({ "boot": { "loader": "systemd-boot" } });

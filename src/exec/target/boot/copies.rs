@@ -146,15 +146,15 @@ for id in {ids}; do
         continue
     fi
     (cd "$copy" && find . -type f) | while IFS= read -r file; do
-        [ -e "$esp/$file" ] || rm -f "$copy/$file"
-    done
+        [ -e "$esp/$file" ] || rm -f "$copy/$file" || exit 1
+    done || failed=1
     (cd "$esp" && find . -type f) | while IFS= read -r file; do
         ! cmp -s "$esp/$file" "$copy/$file" || continue
-        mkdir -p "$copy/${{file%/*}}"
         # An interruption leaves the old file, so the disk can still start.
-        cp "$esp/$file" "$copy/tuxsculpt.new"
-        mv -f "$copy/tuxsculpt.new" "$copy/$file"
-    done
+        mkdir -p "$copy/${{file%/*}}" &&
+            cp "$esp/$file" "$copy/tuxsculpt.new" &&
+            mv -f "$copy/tuxsculpt.new" "$copy/$file" || exit 1
+    done || failed=1
     umount "$copy"
 done
 exit "$failed"
@@ -344,6 +344,40 @@ mod tests {
         assert!(!status.success());
         let log = fs::read_to_string(folder.path().join("log")).unwrap();
         assert!(log.contains("/good") && log.lines().count() == 1, "{log}");
+    }
+
+    #[test]
+    fn a_full_disk_does_not_stop_the_copy_to_the_next_one() {
+        use std::{fs, process::Command};
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().display().to_string();
+        let esp = format!("{path}/esp");
+        fs::create_dir(&esp).unwrap();
+        fs::write(format!("{esp}/loader"), "new").unwrap();
+        for file in ["first", "full", "good"] {
+            fs::write(folder.path().join(file), "").unwrap();
+        }
+        fs::write(
+            folder.path().join("mounts"),
+            format!("{path}/first {esp} vfat rw\n"),
+        )
+        .unwrap();
+        let script = script(&esp, &["full", "good"])
+            .replace("/proc/mounts", &format!("{path}/mounts"))
+            .replace("/dev/disk/by-partuuid", &path)
+            .replace("[ -b ", "[ -e ");
+        let programs = format!(
+            "mount() {{ echo \"$*\" >> {path}/log; }}\numount() {{ rm -f \"$1\"/*; }}\ncp() {{ ! tail -n 1 {path}/log | grep -q /full && command cp \"$@\" && echo copied >> {path}/log; }}\n"
+        );
+        let mut shell = Command::new("sh");
+        let status = shell.args(["-c", &(programs + &script)]).status().unwrap();
+        assert!(!status.success());
+        let log = fs::read_to_string(folder.path().join("log")).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        assert!(
+            matches!(lines[..], [full, good, "copied"] if full.contains("/full") && good.contains("/good")),
+            "{log}"
+        );
     }
 
     #[test]
