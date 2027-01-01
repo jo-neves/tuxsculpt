@@ -835,8 +835,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::layers::{preset, preset_names},
-        config::system::Firmware,
+        config::{
+            layers::{preset, preset_names},
+            system::Firmware,
+        },
         exec::testing::{TODAY, dual_boot, plan_for, resolved, windows_computer},
     };
 

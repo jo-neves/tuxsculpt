@@ -250,15 +250,13 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyCode};
     use serde_json::json;
 
-    use super::{
-        super::{
-            app::tests::{app, app_of_system, app_on},
-            form::PAGES,
-            theme::Depth,
-        },
-        *,
-    };
+    use super::*;
     use crate::detect::Hardware;
+    use crate::wizard::{
+        app::tests::{app, app_of_system, app_on},
+        form::PAGES,
+        theme::Depth,
+    };
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

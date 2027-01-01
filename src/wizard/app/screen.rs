@@ -2,12 +2,13 @@
 
 use ratatui_textarea::TextArea;
 
-use super::{App, Hit, Mode, Picker};
+use super::{App, Hit, Mode};
 use crate::{
     catalog::explain,
     detect::GpuVendor,
     wizard::{
         form::{self, Page},
+        picker::Picker,
         question::{self, describe},
     },
 };
@@ -306,7 +307,7 @@ impl App {
             Mode::Browse if self.is_text() => "keys-text",
             Mode::Browse if self.beginner => "keys-browse-beginner",
             Mode::Browse => "keys-browse",
-            Mode::Pick(picker) if picker.selected.is_some() => "keys-pick-many",
+            Mode::Pick(picker) if picker.takes_many() => "keys-pick-many",
             Mode::Pick(_) => "keys-pick",
             Mode::Type(_) | Mode::Save(_) => "keys-input",
             Mode::Quit => "keys-quit",
@@ -347,18 +348,20 @@ impl App {
             let count = left_out.to_string();
             let values = [("label", label.as_str()), ("count", &count)];
             self.text.with("beginner-list", &values)
-        } else if picker.filter.is_empty() {
+        } else if picker.filter().is_empty() {
             label
         } else {
-            self.text.with("search-title", &[("text", &picker.filter)])
+            self.text.with("search-title", &[("text", picker.filter())])
         };
         let items = picker
             .shown()
             .map(|offer| {
-                let mark = match &picker.selected {
-                    Some(_) if picker.is_selected(offer) => "[x] ",
-                    Some(_) => "[ ] ",
-                    None => "",
+                let mark = if !picker.takes_many() {
+                    ""
+                } else if picker.is_selected(offer) {
+                    "[x] "
+                } else {
+                    "[ ] "
                 };
                 let label = question::choice(&self.text, offer);
                 (format!("{mark}{label}"), offer.summary.clone())
@@ -367,7 +370,7 @@ impl App {
         Popup::List {
             title,
             items,
-            current: picker.cursor,
+            current: picker.cursor(),
             empty: self.text.get("search-none"),
         }
     }

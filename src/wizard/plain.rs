@@ -6,9 +6,10 @@ use std::{
 };
 
 use super::{
-    app::{End, Picker},
+    app::End,
     draft::Draft,
     form::{self, Field, Kind, Page},
+    picker::Picker,
     question,
     text::Text,
 };
@@ -114,8 +115,8 @@ impl<R: BufRead, W: Write> Plain<R, W> {
             };
             return self.say(key);
         };
-        if picker.filter.is_empty() && picker.matches.len() > LONG_LIST {
-            let count = picker.matches.len().to_string();
+        if is_too_long(picker) {
+            let count = picker.count().to_string();
             let words = self.text.with("plain-search", &[("count", &count)]);
             return writeln!(self.output, "{words}");
         }
@@ -142,7 +143,7 @@ impl<R: BufRead, W: Write> Plain<R, W> {
             let words = self.text.with(key, &[("count", &count)]);
             writeln!(self.output, "{words}")?;
         }
-        self.say(if picker.selected.is_some() {
+        self.say(if picker.takes_many() {
             "plain-choose-many"
         } else {
             "plain-choose"
@@ -185,7 +186,12 @@ impl<R: BufRead, W: Write> Plain<R, W> {
 
 /// Returns whether the choices that were left out can be listed too. A long list is only searched.
 fn can_list_all(picker: &Picker) -> bool {
-    picker.left_out() > 0 && picker.offers.len() <= LONG_LIST
+    picker.left_out() > 0 && picker.count() + picker.left_out() <= LONG_LIST
+}
+
+/// Returns whether the list has to be searched first.
+fn is_too_long(picker: &Picker) -> bool {
+    picker.filter().is_empty() && picker.count() > LONG_LIST
 }
 
 /// Applies a typed answer. Returns whether the question is done, or what's wrong with the answer.
@@ -211,21 +217,20 @@ fn answer(
         }
         return Ok(true);
     };
-    if line == "-" && picker.selected.is_some() {
+    if line == "-" && picker.takes_many() {
         question::select(draft, field, &[]);
         return Ok(true);
     }
     let numbers: Result<Vec<usize>, _> = line.split_whitespace().map(str::parse).collect();
     let Ok(numbers) = numbers else {
         if field.kind == Kind::Disk
-            && let Some(value) = question::typed_disk(&picker.offers, line)
+            && let Some(value) = picker.typed_disk(line)
         {
             draft.set(field.path, Some(value));
             return Ok(true);
         }
-        line.clone_into(&mut picker.filter);
-        picker.search();
-        if !picker.matches.is_empty() {
+        picker.search_for(line);
+        if picker.count() > 0 {
             return Ok(false);
         }
         // A disk that wasn't detected can be typed.
@@ -234,12 +239,11 @@ fn answer(
             return Ok(true);
         }
         // Otherwise the next prompt would list nothing.
-        picker.filter.clear();
-        picker.search();
+        picker.search_for("");
         return Err("search-none");
     };
     // A long list isn't read out, so its numbers weren't heard.
-    if picker.filter.is_empty() && picker.matches.len() > LONG_LIST {
+    if is_too_long(picker) {
         return Err("plain-search-first");
     }
     let chosen: Option<Vec<_>> = numbers
@@ -247,7 +251,7 @@ fn answer(
         .map(|number| picker.shown().nth(number.checked_sub(1)?))
         .collect();
     let chosen = chosen.ok_or("plain-invalid")?;
-    if picker.selected.is_some() {
+    if picker.takes_many() {
         let values: Vec<_> = chosen
             .iter()
             .filter_map(|offer| offer.value.as_ref()?.as_str().map(str::to_owned))

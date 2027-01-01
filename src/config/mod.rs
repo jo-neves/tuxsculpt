@@ -11,6 +11,7 @@ mod check;
 pub mod desktop;
 pub mod hardware;
 pub mod layers;
+pub(crate) mod options;
 pub mod security;
 pub mod software;
 pub mod storage;

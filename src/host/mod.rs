@@ -1,6 +1,7 @@
 //! Installs Linux from Windows or macOS. Both can only do a part of it: they make room on their own
 //! disk, and start the toolbox, which is the same small Linux that's on the live ISO.
 
+pub(crate) mod asahi;
 pub(crate) mod handover;
 mod macos;
 pub(crate) mod media;

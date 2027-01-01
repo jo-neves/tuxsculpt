@@ -2,7 +2,7 @@
 
 use clap::{Args, ValueEnum};
 
-use super::Reply;
+use super::reply::Reply;
 
 #[derive(Debug, Args)]
 pub(super) struct RescueArgs {
@@ -36,7 +36,7 @@ enum FixArg {
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn run(_args: &RescueArgs, json: bool) -> Reply {
-    super::install::unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(target_os = "linux")]
@@ -46,7 +46,11 @@ pub(super) use linux::run;
 mod linux {
     use super::{FixArg, Reply, RescueArgs};
     use crate::{
-        cli::{DISK_SECRET, DISK_VARIABLE, FAILED, INVALID, install::stopped, text},
+        cli::{
+            DISK_SECRET, DISK_VARIABLE,
+            reply::{FAILED, INVALID},
+            text,
+        },
         exec::{
             Stop,
             rescue::{self, Fix},
@@ -107,6 +111,6 @@ mod linux {
                 ));
             }
         }
-        stopped(&stop, json)
+        Reply::stopped(json, &stop)
     }
 }

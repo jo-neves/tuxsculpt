@@ -246,7 +246,8 @@ fn without_block_size(header: &str) -> Result<Option<String>, Failure> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{super::Storage, without_block_size};
+    use super::without_block_size;
+    use crate::exec::target::storage::Storage;
     use crate::exec::testing::{Recorder, plan_for, resolved};
 
     /// The start of a header that Linux 7.3 wrote, for a block size of 512 bytes.

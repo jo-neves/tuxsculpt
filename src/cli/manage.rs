@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-use super::{Reply, install::LogFormat};
+use super::{args::LogFormat, reply::Reply};
 
 /// What every command that changes this system can do.
 #[derive(Debug, Args)]
@@ -130,40 +130,37 @@ pub(super) use linux::{forget, manage, migrate, rebuild_kernel, status, undo, up
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn manage(_args: &ManageArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
-use super::install::unsupported_host;
-
-#[cfg(not(target_os = "linux"))]
 pub(super) fn status(_args: &StatusArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn upgrade(_args: &UpgradeArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn rebuild_kernel(_args: &RebuildArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn migrate(_args: &MigrateArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn undo(_args: &UndoArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn forget(_args: &ForgetArgs, json: bool) -> Reply {
-    unsupported_host(json)
+    Reply::unsupported_host(json)
 }
 
 #[cfg(target_os = "linux")]
@@ -180,9 +177,11 @@ mod linux {
     };
     use crate::{
         cli::{
-            INVALID, NOT_READY,
+            args::LogFormat,
+            consent::agree,
             inputs::SystemInputs,
-            install::{LogFormat, agree, agree_and_apply, nothing_changed, stopped},
+            install::agree_and_apply,
+            reply::{INVALID, NOT_READY},
             text, wizard,
         },
         config::{Config, layers},
@@ -190,7 +189,7 @@ mod linux {
         exec::{self, Changed, Request, Status, Stop},
         plan::Plan,
         readiness::Secrets,
-        update::{self, Newest},
+        release::update::{self, Newest},
         wizard::{DEFAULT_FILE, Draft, Outside, System},
     };
 
@@ -204,7 +203,7 @@ mod linux {
         }
         let system = match system() {
             Ok(system) => system,
-            Err(stop) => return stopped(&stop, json),
+            Err(stop) => return Reply::stopped(json, &stop),
         };
         let draft = Draft::of_system(system, linux::detect().ok(), Zoned::now().date());
         let draft = match wizard::open(draft, Path::new(DEFAULT_FILE), args.plain, args.beginner) {
@@ -225,7 +224,7 @@ mod linux {
                     Secrets::from_environment(),
                     Vec::new(),
                 )
-                .unwrap_or_else(nothing_changed)
+                .unwrap_or_else(Reply::nothing_changed)
             }
             Err(problem) => Reply::failure(false, &[problem], INVALID),
         }
@@ -241,7 +240,7 @@ mod linux {
         }
         let plan = match exec::plan_migration(None) {
             Ok(plan) => plan,
-            Err(stop) => return Some(stopped(&stop, false)),
+            Err(stop) => return Some(Reply::stopped(false, &stop)),
         };
         let mut secrets = Secrets::from_environment();
         let mut agreed = Vec::new();
@@ -254,7 +253,7 @@ mod linux {
             let other_way = "Use \"tuxsculpt migrate\".".to_owned();
             agreed = match agree(&plan, other_way, &mut secrets, agreed) {
                 Ok(Some(agreed)) => agreed,
-                Ok(None) => return Some(nothing_changed()),
+                Ok(None) => return Some(Reply::nothing_changed()),
                 Err(reply) => return Some(reply),
             };
         }
@@ -264,7 +263,7 @@ mod linux {
                 println!("{}", text::migrated(&changed));
                 None
             }
-            Err(stop) => Some(stopped(&stop, false)),
+            Err(stop) => Some(Reply::stopped(false, &stop)),
         }
     }
 
@@ -306,7 +305,7 @@ mod linux {
     pub(in crate::cli) fn status(args: &StatusArgs, json: bool) -> Reply {
         let status = match exec::status() {
             Ok(status) => status,
-            Err(stop) => return stopped(&stop, json),
+            Err(stop) => return Reply::stopped(json, &stop),
         };
         match args.check_updates.then(update::newest).transpose() {
             Ok(newest) => Reply::result(json, &Checked { status, newest }, |checked| {
@@ -411,7 +410,7 @@ mod linux {
             if options.dry_run {
                 return match plan() {
                     Ok(plan) => Reply::result(json, &plan, text::plan),
-                    Err(stop) => stopped(&stop, json),
+                    Err(stop) => Reply::stopped(json, &stop),
                 };
             }
             let id = options.plan_id.as_deref();
@@ -424,7 +423,7 @@ mod linux {
             );
             match change(&request) {
                 Ok(changed) => Reply::result(json, &changed, self.text),
-                Err(stop) => stopped(&stop, json),
+                Err(stop) => Reply::stopped(json, &stop),
             }
         }
     }
@@ -456,7 +455,7 @@ mod linux {
             Ok(()) => Reply::result(json, &json!({ "forgotten": true }), |_| {
                 "Deleted what tuxsculpt remembered. The system itself didn't change.\n".to_owned()
             }),
-            Err(stop) => stopped(&stop, json),
+            Err(stop) => Reply::stopped(json, &stop),
         }
     }
 }

@@ -7,10 +7,13 @@ use clap::Args;
 use jiff::Zoned;
 
 use super::{
-    FAILED, INVALID, NOT_READY, Reply,
+    args::LogFormat,
     consent::{DATA_RISK, ask, known},
-    install::{CANCELLED, LogFormat, agree_and_apply, not_saved, stopped},
-    text, to_json,
+    install::agree_and_apply,
+    reply::{
+        CANCELLED, FAILED, INVALID, NOT_READY, Refusal, Reply, config_not_saved, exit_code, to_json,
+    },
+    text,
     wizard::{self, WizardArgs},
 };
 use crate::{
@@ -76,7 +79,7 @@ fn in_wizard(handover: Handover, plain: bool) -> Reply {
         Err(problem) => return Reply::failure(false, &[problem], NOT_READY),
     };
     if let Err(error) = save(&config) {
-        return Reply::failure(false, &[not_saved(&error)], FAILED);
+        return Reply::failure(false, &[config_not_saved(&error)], FAILED);
     }
     let args = WizardArgs::on_live_system(Some(CONFIG.to_owned()), plain);
     let given = Secrets::from_environment().with(handover.secrets);
@@ -102,8 +105,6 @@ fn is_as_agreed(plan: &Plan, hardware: &Hardware, agreed: &[String]) -> bool {
         .all(|partition| agreed.contains(partition))
 }
 
-type Refusal = (Vec<Diagnostic>, u8);
-
 fn detected() -> Result<Hardware, Refusal> {
     linux::detect().map_err(|reason| {
         let problem = Diagnostic::general("detection_failed", reason);
@@ -123,7 +124,7 @@ fn after_restart(handover: Handover) -> Reply {
             }
         }
         Ok(reply) => reply,
-        Err((problems, code)) => Reply::failure(false, &problems, code),
+        Err(refusal) => Reply::refused(false, &refusal),
     }
 }
 
@@ -131,7 +132,7 @@ fn try_after_restart(handover: Handover) -> Result<Reply, Refusal> {
     let not_ready = |problem| (vec![problem], NOT_READY);
     let config =
         arrival::with_names_from_here(&handover.config, Some(&detected()?)).map_err(not_ready)?;
-    save(&config).map_err(|error| (vec![not_saved(&error)], FAILED))?;
+    save(&config).map_err(|error| (vec![config_not_saved(&error)], FAILED))?;
     println!("Installing what you prepared. The config is in {CONFIG}.");
     check_computer(&config)?;
     // Only now, so that everything that can go wrong before leaves it there.
@@ -169,7 +170,7 @@ fn check_computer(config: &Config) -> Result<(), Refusal> {
         };
         let needs_network = stop.problems.iter().all(|found| found.code == "no_network");
         attempts += 1;
-        let refusal = (stop.problems, super::install::exit_code(stop.reason));
+        let refusal = (stop.problems, exit_code(stop.reason));
         if !needs_network || attempts > MAX_NETWORK_ATTEMPTS {
             return Err(refusal);
         }
@@ -190,7 +191,7 @@ fn in_wsl(handover: Handover, log_format: LogFormat, json: bool) -> Reply {
     let result = prepare_in_wsl(&handover);
     let (config, hardware) = match result {
         Ok(found) => found,
-        Err((problems, code)) => return Reply::failure(json, &problems, code),
+        Err(refusal) => return Reply::refused(json, &refusal),
     };
     let secrets = Secrets::from_environment().with(handover.secrets);
     let result = exec::apply(&Request {
@@ -206,7 +207,7 @@ fn in_wsl(handover: Handover, log_format: LogFormat, json: bool) -> Reply {
     });
     match result {
         Ok(outcome) => Reply::result(json, &outcome, text::outcome),
-        Err(stop) => stopped(&stop, json),
+        Err(stop) => Reply::stopped(json, &stop),
     }
 }
 

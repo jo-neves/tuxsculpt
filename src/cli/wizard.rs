@@ -10,7 +10,10 @@ use jiff::Zoned;
 use serde_json::json;
 
 use super::{
-    FAILED, INVALID, Reply, hardware, host, inputs::SystemInputs, install::not_saved, with_note,
+    hardware, host,
+    inputs::SystemInputs,
+    reply::{FAILED, INVALID, Reply, config_not_saved},
+    with_note,
 };
 use crate::{
     config::layers,
@@ -167,7 +170,7 @@ pub(super) fn run_with(args: WizardArgs, json: bool, given: Secrets) -> Reply {
                     file.display()
                 ),
             ),
-            Err(error) => Reply::failure(json, &[not_saved(&error)], FAILED),
+            Err(error) => Reply::failure(json, &[config_not_saved(&error)], FAILED),
         },
     };
     with_note(reply, &note)
@@ -184,7 +187,7 @@ fn install(draft: Draft, save_to: &Path, given: Secrets) -> Reply {
 fn install_from_host(mut draft: Draft, save_to: &Path) -> Reply {
     let file = match draft.keep(save_to) {
         Ok(file) => file,
-        Err(error) => return Reply::failure(false, &[not_saved(&error)], FAILED),
+        Err(error) => return Reply::failure(false, &[config_not_saved(&error)], FAILED),
     };
     match draft.config() {
         Ok(config) => host::from_wizard(&config, &file.display().to_string()),
@@ -194,7 +197,7 @@ fn install_from_host(mut draft: Draft, save_to: &Path) -> Reply {
 
 #[cfg(not(target_os = "linux"))]
 fn install_here(_draft: Draft, _save_to: &Path, _given: Secrets) -> Reply {
-    super::install::unsupported_host(false)
+    Reply::unsupported_host(false)
 }
 
 #[cfg(target_os = "linux")]

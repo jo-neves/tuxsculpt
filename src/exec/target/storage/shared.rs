@@ -99,10 +99,22 @@ impl Shared {
         self.shrink.as_ref()
     }
 
+    /// Returns the partition that has to become smaller.
+    fn shrinks(&self) -> Option<&str> {
+        self.shrink.as_ref().map(|shrink| shrink.device.as_str())
+    }
+
+    /// Returns the table once the other system made room.
+    fn with_room(&self, table: Table) -> Table {
+        match &self.shrink {
+            Some(shrink) => table.with_size(shrink.number, shrink.bytes),
+            None => table,
+        }
+    }
+
     /// Returns the partitions that weren't there before the install.
     fn added<'t>(&self, table: &'t Table) -> Vec<&'t table::Entry> {
-        let entries = table.entries().iter();
-        entries.filter(|entry| self.is_new(entry)).collect()
+        table.matching(|entry| self.is_new(entry)).collect()
     }
 
     fn is_new(&self, entry: &table::Entry) -> bool {
@@ -214,7 +226,6 @@ impl Storage<'_> {
         shared: &Shared,
         table: &'t Table,
     ) -> Option<Vec<&'t table::Entry>> {
-        let entries = table.entries();
         let count = self.additions().len();
         let new = shared.added(table);
         let last = if new.len() == count {
@@ -222,7 +233,7 @@ impl Storage<'_> {
         } else {
             // After a restart, every partition was already there. New ones fill gaps in the numbers,
             // so the last ones can be the other system's.
-            let mut linux: Vec<_> = entries.iter().filter(|entry| entry.is_linux()).collect();
+            let mut linux: Vec<_> = table.matching(table::Entry::is_linux).collect();
             linux.split_off(linux.len().saturating_sub(count))
         };
         let mut last = last.into_iter();
@@ -235,9 +246,7 @@ impl Storage<'_> {
             }
             // An earlier install may have left partitions with the same names, before these.
             let name = super::label(&planned.name);
-            let named = entries
-                .iter()
-                .filter(|entry| entry.name() == Some(name.as_str()));
+            let named = table.matching(|entry| entry.name() == Some(name.as_str()));
             named.max_by_key(|entry| shared.is_new(entry))
         };
         self.partitions.iter().map(find).collect()
@@ -331,11 +340,7 @@ impl Storage<'_> {
         if !table.has_slots(additions.len()) {
             return Ok(vec![no_slots(additions.len())]);
         }
-        let shrink = shared.shrink();
-        let table = match shrink {
-            Some(shrink) => table.with_size(shrink.number, shrink.bytes),
-            None => table,
-        };
+        let table = shared.with_room(table);
         let mut problems = Vec::new();
         let sizes = sizes(&additions);
         // The root partition gets the rest, so it has to be a useful size too.
@@ -357,8 +362,8 @@ impl Storage<'_> {
             };
             problems.push(problem.fix(fix));
         }
-        if let Some(shrink) = shrink {
-            let probe = ["--readwrite", &shrink.device];
+        if let Some(device) = shared.shrinks() {
+            let probe = ["--readwrite", device];
             if !succeeded(self.run("ntfs-3g.probe", probe))? {
                 let problem = Diagnostic::general(
                     "windows_not_shut_down",

@@ -13,14 +13,14 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    distros::WHAT_WENT_WRONG,
     drift::listing::output,
     e2e::{
-        AGREE, INSTALL_LIMIT, LABEL, PASSWORD, USER, contains, folder, is_unmounted, new_disk,
-        step, write,
+        AGREE, INSTALL_LIMIT, LABEL, PASSWORD, USER, build_static, contains,
+        distros::WHAT_WENT_WRONG,
+        folder, is_unmounted, new_disk, step,
+        vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
+        write,
     },
-    manage::build_static,
-    vm::{CONSOLE_PARAMETERS, Firmware, LOOKS_UP_NAMES, Setup, Vm},
 };
 
 const IMAGE: &str = "docker.io/library/debian:trixie";

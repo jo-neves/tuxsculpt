@@ -1,35 +1,18 @@
 //! Development tasks. Run them with `cargo xtask <task>`.
 
-#[cfg(unix)]
-mod desktops;
-#[cfg(unix)]
-mod dev_envs;
-#[cfg(unix)]
-mod distros;
 mod drift;
 #[cfg(unix)]
-mod dual_boot;
-#[cfg(unix)]
 mod e2e;
-#[cfg(unix)]
-mod kernels;
-#[cfg(unix)]
-mod manage;
-#[cfg(unix)]
-mod privacy;
 mod release;
 #[cfg(unix)]
-mod storage;
-#[cfg(unix)]
 mod toolbox;
-#[cfg(unix)]
-mod upgrades;
-#[cfg(unix)]
-mod vm;
 #[cfg(unix)]
 mod windows_host;
 
 use std::{path::Path, process::ExitCode};
+
+#[cfg(unix)]
+use self::e2e::{desktops, distros, dual_boot, kernels, manage, privacy, storage, upgrades};
 
 const SCHEMA_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

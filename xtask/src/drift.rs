@@ -197,9 +197,8 @@ fn every_source(entry: &Entry, target: &Target) -> BTreeSet<Source> {
         Extra::Offload,
         Extra::Cuda,
     ];
-    let levels = std::iter::once(None).chain(entry.x86_levels.iter().copied().map(Some));
     let mut found = BTreeSet::new();
-    for x86_level in levels {
+    for x86_level in entry.processors() {
         let firmwares = [Firmware::Uefi, Firmware::Bios];
         let inits = [target.init, Init::Systemd];
         for (firmware, init) in firmwares

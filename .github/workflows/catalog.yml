@@ -8,9 +8,9 @@ on:
     branches: [master]
     paths:
       - "catalog/**"
-      - "src/catalog/**"
+      - "src/planning/catalog/**"
       # Has the NVIDIA driver series, which is part of package names.
-      - "src/resolve/**"
+      - "src/planning/resolve/**"
       - "xtask/**"
       - ".github/workflows/catalog.yml"
   push:

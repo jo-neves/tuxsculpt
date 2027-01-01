@@ -6,9 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use jiff::Timestamp;
-use sha2::{Digest, Sha256};
-
 use super::record::{Originals, Record};
 use crate::{
     config::{
@@ -17,28 +14,27 @@ use crate::{
     },
     exec::{
         Failure,
-        command::{Cmd, Runner as _},
-        command::{Files, Written},
-        journal::Journal,
+        command::{Cmd, Files, Runner as _, tracked::Tracked},
+        files::{copy, digest, exists},
         preflight::{self, LookUp},
-        session::Work,
+        session::{Work, journal::Journal},
         state::{State, with_digests},
         target::{
-            self, Installer, apple, apt,
+            self, Installer,
+            boot::{kernel, snapshots},
             chroot::Chroot,
-            desktop, fedora,
-            graphics::NVIDIA_FILES,
+            desktop::{self, theme},
+            distros::{apt, fedora, inventory, upgrade},
+            hardware::{apple, graphics::NVIDIA_FILES},
             init::{self, is_enabled},
-            inventory, kernel, snapshots, theme, upgrade, users,
+            users,
         },
-        tracked::{Tracked, copy, digest, exists},
     },
     plan::{
         Action, COMPILED_KERNEL, Change, GIT_STEP, Manager, Plan, Step, takes_snapshots,
         uses_timeshift,
     },
     resolve::GraphicsDriver,
-    text::hex,
 };
 
 /// The menu that Limine reads when it's started from the fallback slot.
@@ -50,6 +46,8 @@ pub(super) struct Changer<'a> {
     pub(super) change: &'a Change,
     /// The system's root folder.
     pub(super) root: &'a Path,
+    /// The system before the change.
+    pub(super) before: &'a State,
     pub(super) record: Record,
     /// For undoing: the state to go back to, and the files as they were.
     pub(super) goal: Option<(State, Originals)>,
@@ -80,17 +78,21 @@ impl Changer<'_> {
 
     /// Remembers what's there before the change, unless an interrupted run already did.
     fn look_around(&mut self) -> Result<(), Failure> {
-        if self.record.software.is_none() {
-            let software = inventory::software(self.chroot(), &self.change.resolved)?;
-            self.record.software = Some(software);
-            self.save()?;
-        }
-        Ok(())
+        let chroot = Chroot {
+            runner: self.tracked,
+        };
+        let resolved = &self.change.resolved;
+        self.record
+            .remember_software(|| inventory::software(chroot, resolved))?;
+        self.save()
     }
 
     fn take_snapshot(&mut self) -> Result<(), Failure> {
-        let description = format!("Before tuxsculpt change {}", self.record.number);
-        self.record.snapshot = Some(snapshots::take(self.chroot(), &description, None)?);
+        let chroot = Chroot {
+            runner: self.tracked,
+        };
+        self.record
+            .snapshot_before(|description, of| snapshots::take(chroot, description, of))?;
         self.save()
     }
 
@@ -118,11 +120,7 @@ impl Changer<'_> {
             .cloned()
             .collect();
         // First, so that undoing also works when this fails.
-        for service in &on {
-            if !self.record.turned_off.contains(service) {
-                self.record.turned_off.push(service.clone());
-            }
-        }
+        self.record.turns_off(&on);
         self.save()?;
         if on.is_empty() {
             return Ok(());
@@ -135,7 +133,7 @@ impl Changer<'_> {
     /// the step for the language and the time, so no step for services has it.
     fn stop_clock_sync(&mut self) -> Result<(), Failure> {
         let ntp = |config: &Config| config.locale.as_ref().and_then(|locale| locale.ntp);
-        let was_on = ntp(&self.record.before.applied.config) == Some(true);
+        let was_on = ntp(self.before.config()) == Some(true);
         if !was_on || ntp(&self.change.resolved.config) != Some(false) {
             return Ok(());
         }
@@ -160,11 +158,10 @@ impl Changer<'_> {
         let has_nvidia = resolved.graphics.iter().any(GraphicsDriver::is_nvidia);
         let apple = resolved.config.apple.as_ref();
         let has_keys = apple.is_some_and(|apple| apple.fn_keys.is_some());
-        let files = &self.record.before.files;
         let nvidia = NVIDIA_FILES.into_iter().filter(|_| !has_nvidia);
         let unused = nvidia
             .chain((!has_keys).then_some(apple::KEYS_FILE))
-            .filter(|path| files.contains_key(*path) && !self.is_in_goal(path))
+            .filter(|path| self.before.file(path).is_some() && !self.is_in_goal(path))
             .map(str::to_owned)
             .collect();
         self.remove_settings(unused)
@@ -184,7 +181,7 @@ impl Changer<'_> {
             } => [&repos[..], dropped_repos].concat(),
             _ => Vec::new(),
         });
-        for repo in repos.filter(|repo| !self.record.turned_off_repos.contains(repo)) {
+        for repo in repos.filter(|repo| !self.record.has_turned_off_repo(repo)) {
             self.tracked.start(&format!("repo.{repo}"));
             self.installer.renew_repo(&repo)?;
         }
@@ -195,11 +192,11 @@ impl Changer<'_> {
     /// fail because of them, and the config doesn't ask for them.
     fn turn_off_repos(&mut self, dropped: &[String]) -> Result<(), Failure> {
         for repo in dropped {
-            if !self.record.turned_off_repos.contains(repo) {
+            if !self.record.has_turned_off_repo(repo) {
                 if preflight::has_release(repo, &self.change.resolved, self.look_up) {
                     continue;
                 }
-                self.record.turned_off_repos.push(repo.clone());
+                self.record.turns_off_repo(repo);
                 self.save()?;
             }
             self.tracked.start(&format!("repo.{repo}"));
@@ -210,7 +207,7 @@ impl Changer<'_> {
 
     /// Installs the updates of every package, which an upgrade starts with.
     fn update(&self) -> Result<(), Failure> {
-        let before = &self.record.before.applied.config;
+        let before = self.before.config();
         if let Some(release) = moved_ubuntu(before, &self.change.plan, self.look_up)
             && !has_mirrors(before)
         {
@@ -235,7 +232,7 @@ impl Changer<'_> {
             return upgrade::install(self.chroot(), distro);
         }
         // First, because after a failure nothing says which packages are new.
-        self.record.has_new_release = true;
+        self.record.starts_release();
         self.save()?;
         if distro == DistroName::Ubuntu {
             if !upgrade::is_installed(self.root, release) {
@@ -256,14 +253,14 @@ impl Changer<'_> {
     /// Protects the bootloader that another system has in the fallback slot. Limine's menu next to it
     /// shows that it's this system's own.
     fn keep_fallback(&self) -> Result<(), Failure> {
-        if self.record.before.files.contains_key(LIMINE_FALLBACK_MENU) {
+        if self.before.file(LIMINE_FALLBACK_MENU).is_some() {
             return Ok(());
         }
         self.installer.keep_fallback()
     }
 
     fn install_bootloader(&mut self, step: &Step) -> Result<(), Failure> {
-        let boot = self.record.before.applied.config.boot.as_ref();
+        let boot = self.before.config().boot.as_ref();
         if boot.and_then(|boot| boot.loader) != Some(self.change.resolved.loader) {
             self.installer.clear_fallback()?;
         }
@@ -309,16 +306,16 @@ impl Changer<'_> {
 
     /// Returns the files that no step of the new setup writes, by their paths.
     fn unused_files(&self) -> Vec<String> {
-        let files = self.record.before.files.keys();
+        let files = self.before.written().map(|(path, _)| path);
         let unused = files.filter(|path| {
             self.writers(path).is_empty() && !self.is_in_goal(path) && !self.is_of_kept_user(path)
         });
-        unused.cloned().collect()
+        unused.map(str::to_owned).collect()
     }
 
     fn is_in_goal(&self, path: &str) -> bool {
         let goal = self.goal.as_ref();
-        goal.is_some_and(|(state, _)| state.files.contains_key(path))
+        goal.is_some_and(|(state, _)| state.file(path).is_some())
     }
 
     /// Returns the steps that still write a file that was there before the change, including ones
@@ -326,7 +323,7 @@ impl Changer<'_> {
     fn writers(&self, path: &str) -> BTreeSet<String> {
         let written = self.tracked.files();
         let has = |steps: &[Step], id: &str| steps.iter().any(|step| step.id == id);
-        let old = self.record.before.files.get(path);
+        let old = self.before.file(path);
         let old = old.into_iter().flat_map(|file| &file.steps);
         let still = old.filter(|id| {
             let wrote = written
@@ -361,23 +358,20 @@ impl Changer<'_> {
 
     /// Removes the downloaded releases that nothing asks for anymore.
     fn remove_releases(&self) -> Result<(), Failure> {
-        let before = releases(&self.record.before.applied.steps);
+        let before = releases(self.before.steps());
         let mut had: BTreeSet<_> = before.map(str::to_owned).collect();
         // A change that didn't finish isn't in the state, but may have unpacked one.
-        for number in self
-            .record
-            .undoes
-            .into_iter()
-            .flat_map(|first| first..self.record.number)
-        {
+        for number in self.record.undone() {
             let undone =
                 Record::read(self.root, number).map_err(|error| unreadable(number, &error))?;
-            had.extend(releases(&undone.after.steps).map(str::to_owned));
+            had.extend(releases(undone.steps_after()).map(str::to_owned));
         }
         let wanted: BTreeSet<_> = releases(&self.change.complete.steps).collect();
         had.iter()
             .filter(|url| !wanted.contains(url.as_str()))
-            .try_for_each(|url| target::releases::remove(self.chroot(), self.distro(), url))
+            .try_for_each(|url| {
+                target::packages::releases::remove(self.chroot(), self.distro(), url)
+            })
     }
 
     fn remove_old_settings(&mut self) -> Result<(), Failure> {
@@ -401,9 +395,11 @@ impl Changer<'_> {
     /// Removes files that were written before, unless someone edited them.
     fn remove_settings(&mut self, unused: Vec<String>) -> Result<(), Failure> {
         for path in unused {
-            let file = &self.record.before.files[&path];
+            let Some(file) = self.before.file(&path) else {
+                continue;
+            };
             let current = self.tracked.path(&path);
-            if path == theme::ENVIRONMENT && !file.is_new && exists(&current) {
+            if path == target::system::ENVIRONMENT && !file.is_new && exists(&current) {
                 theme::remove_qt_theme(self.chroot())?;
                 continue;
             }
@@ -413,9 +409,7 @@ impl Changer<'_> {
             }
             if digest(&current).as_deref() != Some(file.digest.as_str()) {
                 tracing::warn!(path, "Kept a file that was edited");
-                if !self.record.kept.contains(&path) {
-                    self.record.kept.push(path);
-                }
+                self.record.keeps(path);
                 continue;
             }
             let removed = self
@@ -434,33 +428,24 @@ impl Changer<'_> {
     fn files(&self) -> Files {
         let written = with_digests(self.tracked.files(), |path| self.tracked.path(path));
         if let Some((goal, originals)) = &self.goal {
-            let mut files = goal.files.clone();
             // The rest is what it was, with the digest it had.
             let again = written
                 .into_iter()
                 .filter(|(path, _)| !originals.contains_key(path));
-            for (path, file) in again {
-                let is_new = files.get(&path).map_or(file.is_new, |old| old.is_new);
-                files.insert(path, Written { is_new, ..file });
-            }
-            return files;
+            return goal.files_after(&[], again.collect());
         }
-        let mut files = self.record.before.files.clone();
         let unused = self.unused_files();
-        for path in &unused {
-            files.remove(path);
-        }
         // One of those can have other people's lines, and was only written to take ours out.
         let written = written
             .into_iter()
             .filter(|(path, _)| !unused.contains(path));
-        for (path, mut file) in written {
-            if let Some(old) = files.get(&path) {
+        let written = written.map(|(path, mut file)| {
+            if self.before.file(&path).is_some() {
                 file.steps.extend(self.writers(&path));
-                file.is_new = old.is_new;
             }
-            files.insert(path, file);
-        }
+            (path, file)
+        });
+        let mut files = self.before.files_after(&unused, written.collect());
         // Some are gone on purpose, such as the menu entry of a kernel that was removed.
         for path in self.tracked.files().keys() {
             if !exists(&self.tracked.path(path)) {
@@ -477,40 +462,24 @@ impl Changer<'_> {
             self.label_files()?;
         }
         let versions = inventory::versions(self.chroot(), self.distro())?;
-        self.record.versions = Some(hex(&Sha256::digest(versions)));
+        self.record.leaves_versions(&versions);
         // The change may have removed Snapper.
         let can_take = takes_snapshots(&self.change.applied.config);
-        if can_take && self.record.snapshot.is_some() && self.record.snapshot_after.is_none() {
-            let description = format!("After tuxsculpt change {}", self.record.number);
-            let taken = snapshots::take(self.chroot(), &description, self.record.snapshot)?;
-            self.record.snapshot_after = Some(taken);
+        if can_take {
+            let chroot = Chroot {
+                runner: self.tracked,
+            };
+            self.record
+                .snapshot_after(|description, of| snapshots::take(chroot, description, of))?;
         }
         self.save()?;
 
-        let number = self.record.number;
-        let mut state = self.record.before.clone();
-        state.files = self.files();
-        let now = inventory::software(self.chroot(), &self.change.resolved)?;
-        if let Some(before) = &self.record.software {
-            state.software = state.software.after_change(before, &now);
-        }
-        state.applied = self.change.applied.clone();
-        // Going back to before a migration makes it necessary again.
-        state.catalog_version = self
-            .goal
-            .as_ref()
-            .map_or(self.record.catalog_version, |(goal, _)| {
-                goal.catalog_version
-            });
-        state.changed = Some(Timestamp::now());
-        state.last_change = number;
-        match self.record.undoes {
-            Some(first) => state.changes.retain(|other| *other < first),
-            None => state.changes.push(number),
-        }
+        let software = inventory::software(self.chroot(), &self.change.resolved)?;
+        let goal = self.goal.as_ref().map(|(goal, _)| goal);
+        let mut state = self.record.state_after(self.files(), software, goal);
         state.save(self.root).map_err(|error| not_saved(&error))?;
         // Only the last change can use its copy.
-        for other in 1..number {
+        for other in 1..self.record.number {
             let copy = Record::folder(self.root, other).join("boot");
             if let Err(error) = remove_folder(&copy) {
                 tracing::warn!(%error, copy = %copy.display(), "Couldn't remove an old copy");
@@ -585,17 +554,17 @@ impl Work for Changer<'_> {
             }
             Action::InstallBootloader { .. } => {
                 self.remove_driver_settings()?;
-                self.installer.use_running(&self.record.before.layout)?;
+                self.installer.use_running()?;
                 self.install_bootloader(step)
             }
             Action::Configure { section, .. } if section == "boot" => {
-                self.installer.use_running(&self.record.before.layout)?;
+                self.installer.use_running()?;
                 self.installer.perform(step)
             }
             Action::Configure { section, .. }
                 if section == "snapshots" && uses_timeshift(&self.change.applied.config) =>
             {
-                self.installer.use_running(&self.record.before.layout)?;
+                self.installer.use_running()?;
                 self.installer.perform(step)
             }
             Action::UpdateSystem => self.update(),

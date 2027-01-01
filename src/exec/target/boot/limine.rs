@@ -3,14 +3,14 @@
 use std::fmt::Write as _;
 
 use super::{
-    Startup, add_kernels, entry_token, firmware_entry, kernel_options, kernels_in_boot, no_kernel,
-    timeout, windows,
+    Startup, add_kernels, entry_token, firmware_entry, kernel, kernel_options, kernels_in_boot,
+    no_kernel, timeout, windows,
 };
 use crate::{
     config::system::{DistroName, Firmware},
     exec::{
         Failure, succeeded,
-        target::{chroot::Chroot, kernel, storage::KEPT},
+        target::{chroot::Chroot, storage::KEPT},
     },
     resolve::Resolved,
 };

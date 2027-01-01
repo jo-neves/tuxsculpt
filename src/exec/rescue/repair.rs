@@ -2,16 +2,14 @@
 
 use std::path::Path;
 
-use super::check;
+use super::{check, fstab::Entry};
 use crate::{
     config::{Config, system::DistroName},
     exec::{
         Failure,
         command::{Runner, run_with_retries},
-        journal::Layout,
-        rescue::fstab::Entry,
         succeeded,
-        target::{Installer, boot, chroot::Chroot, graphics::boot_kernels},
+        target::{Installer, boot, chroot::Chroot, hardware::graphics::boot_kernels},
     },
 };
 
@@ -201,12 +199,8 @@ impl Repair<'_> {
 
     /// Installs the bootloader the way the install did, with the settings that `tuxsculpt` knows.
     /// In a dual-boot, the other system's bootloader stays in the fallback slot.
-    pub(super) fn known_bootloader(
-        &self,
-        installer: &mut Installer,
-        layout: &Layout,
-    ) -> Result<(), Failure> {
-        installer.use_running(layout)?;
+    pub(super) fn known_bootloader(&self, installer: &mut Installer) -> Result<(), Failure> {
+        installer.use_running()?;
         installer.keep_fallback()?;
         let result = self.reinstall_known(installer);
         // Also after a failure, because the slot may have been taken already.

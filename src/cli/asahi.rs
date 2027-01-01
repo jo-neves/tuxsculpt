@@ -1,18 +1,22 @@
 //! The command that installs Linux on a Mac with Apple's own processor, from macOS.
 
-use std::path::PathBuf;
+use std::{fmt::Write as _, path::PathBuf};
 
 use clap::Args;
 use jiff::Zoned;
 use serde::Serialize;
 
 use super::{
-    FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, Reply, SystemInputs, UNSUPPORTED_HOST, text,
+    SystemInputs,
+    reply::{
+        FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, Refusal, Reply, UNSUPPORTED_HOST, to_json,
+    },
+    text,
 };
 use crate::{
-    asahi::{self, CONFIG_FILE, EXTRAS, Handover, PROGRAM_FILE},
     config::layers,
     diagnostic::Diagnostic,
+    host::asahi::{self, CONFIG_FILE, EXTRAS, Handover, PROGRAM_FILE},
     plan::{Need, NeedKind, plan},
 };
 
@@ -41,11 +45,34 @@ pub(super) struct PrepareArgs {
 
 /// What's left to do after Asahi's installer.
 #[derive(Debug, Serialize)]
-pub(super) struct Prepared {
+struct Prepared {
     /// The command that finishes the setup, on the new system.
-    pub(super) then_run: String,
+    then_run: String,
     /// What that command needs.
-    pub(super) needs: Vec<Need>,
+    needs: Vec<Need>,
+}
+
+impl Prepared {
+    /// Says what to do after Asahi's installer, which turns the Mac off when it's done.
+    fn text(&self) -> String {
+        let mut text = format!(
+            "Asahi's installer starts now, and asks its own questions. Choose to make macOS smaller, then to install Fedora.\n\n\
+             Write this down, because the Mac turns off at the end:\n\
+             1. Do what the installer says about holding the power button. Linux doesn't start without it.\n\
+             2. On the first start, Fedora asks a few questions. Only set a root password.\n\
+             3. Sign in as root, connect to the internet with \"nmtui\", and run:\n     {}\n",
+            self.then_run
+        );
+        if !self.needs.is_empty() {
+            text.push_str("\nWhat that command needs:\n");
+            for need in &self.needs {
+                // Writing to a string can't fail.
+                let _ = writeln!(text, "  {}", text::need_line(need));
+            }
+        }
+        text.push('\n');
+        text
+    }
 }
 
 pub(super) fn prepare(args: &PrepareArgs, json: bool) -> Reply {
@@ -57,10 +84,10 @@ pub(super) fn prepare(args: &PrepareArgs, json: bool) -> Reply {
     }
     let (handover, prepared, warnings) = match check(args) {
         Ok(checked) => checked,
-        Err((problems, code)) => return Reply::failure(json, &problems, code),
+        Err(refusal) => return Reply::refused(json, &refusal),
     };
     // Now, because the installer ends by turning the Mac off.
-    eprint!("{}{}", text::problems(&warnings), text::prepared(&prepared));
+    eprint!("{}{}", text::problems(&warnings), prepared.text());
     match asahi::install(handover) {
         Ok(()) => Reply::result(json, &prepared, |_| String::new()),
         Err(problem) => Reply::failure(json, &[problem], FAILED),
@@ -79,7 +106,7 @@ fn is_macos() -> bool {
 type Checked = (Handover, Prepared, Vec<Diagnostic>);
 
 /// Checks everything that can be wrong before the installer runs.
-fn check(args: &PrepareArgs) -> Result<Checked, (Vec<Diagnostic>, u8)> {
+fn check(args: &PrepareArgs) -> Result<Checked, Refusal> {
     let invalid = |problem| (vec![problem], INVALID);
     let config = layers::load(&args.config, &args.set, &SystemInputs).map_err(invalid)?;
     let mac = asahi::this_mac().map_err(|problem| (vec![problem], NOT_READY))?;
@@ -146,7 +173,7 @@ fn check(args: &PrepareArgs) -> Result<Checked, (Vec<Diagnostic>, u8)> {
             .collect(),
     };
     let handover = Handover {
-        config: super::to_json(&config),
+        config: to_json(&config),
         program,
     };
     Ok((handover, prepared, plan.warnings))

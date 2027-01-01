@@ -4,6 +4,7 @@
 mod app;
 mod draft;
 mod form;
+mod picker;
 mod plain;
 mod question;
 mod system;

@@ -7,7 +7,7 @@ use super::{
     pci::{self, PciDevice},
     virtual_machine,
 };
-use crate::{config::system::Firmware, powershell};
+use crate::{config::system::Firmware, programs::powershell};
 
 const SCRIPT: &str = include_str!("windows.ps1");
 /// The numbers that Windows has for SD cards, USB, and other disks that can be unplugged.

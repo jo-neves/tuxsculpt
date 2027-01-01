@@ -11,10 +11,14 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    dual_boot::{MAX_RESTARTS, copy, disk, install_windows},
-    e2e::{PASSWORD, USER, contains, folder, new_disk, step, write},
+    e2e::{
+        PASSWORD, USER, contains,
+        dual_boot::{MAX_RESTARTS, copy, disk, install_windows},
+        folder, new_disk, step,
+        vm::{CONSOLE_PARAMETERS, Firmware, Setup, Vm},
+        write,
+    },
     toolbox::{HOST, Server, Variant, port, results},
-    vm::{CONSOLE_PARAMETERS, Firmware, Setup, Vm},
 };
 
 /// The disk with only Windows.

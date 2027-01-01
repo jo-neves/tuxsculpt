@@ -16,10 +16,10 @@ use super::{
     text::Text,
 };
 use crate::{
-    config::{Config, layers},
+    config::{Config, layers, options::is_fixed},
     detect::{Disk, Gpu, Hardware},
     diagnostic::Diagnostic,
-    plan::{Plan, is_fixed, plan},
+    plan::{Plan, plan},
     validate::is_set_by_asahi,
 };
 

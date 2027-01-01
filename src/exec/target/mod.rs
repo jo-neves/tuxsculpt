@@ -1,39 +1,18 @@
 //! Turns each step of a plan into work on the new system.
 
-pub(super) mod alpine;
-pub(super) mod apple;
-mod apps;
-pub(super) mod apt;
 pub(super) mod boot;
 mod builder;
 pub(super) mod chroot;
 pub(in crate::exec) mod desktop;
-mod dotfiles;
-pub(super) mod fedora;
-mod fonts;
-pub(super) mod gentoo;
-pub(crate) mod git;
-pub(super) mod graphics;
-mod handover;
-mod home;
+pub(in crate::exec) mod distros;
+pub(in crate::exec) mod hardware;
 pub(super) mod init;
-pub(super) mod inventory;
-pub(super) mod kernel;
-mod packages;
-mod palette;
-mod printing;
+pub(in crate::exec) mod packages;
 pub(super) mod privacy;
-pub(super) mod releases;
-pub(super) mod repos;
-mod shell;
-pub(super) mod snapshots;
 pub(super) mod storage;
 pub(super) mod system;
-pub(super) mod theme;
 mod ufw;
-pub(super) mod upgrade;
-mod user_tools;
-pub(super) mod users;
+pub(crate) mod users;
 
 use std::{
     collections::BTreeSet,
@@ -42,12 +21,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use self::{boot::Startup, chroot::Chroot, dotfiles::Dotfiles, git::GitSetup, storage::Storage};
+use self::{
+    boot::{Startup, kernel, snapshots},
+    chroot::Chroot,
+    desktop::{fonts, shell, theme},
+    distros::{alpine, apt, fedora, gentoo, inventory},
+    hardware::{apple, graphics, printing},
+    packages::{apps, releases, repos},
+    storage::Storage,
+    users::{
+        dotfiles::{self, Dotfiles},
+        git::{self, GitSetup},
+        handover, user_tools,
+    },
+};
 use super::{
     Failure, TARGET,
     command::Runner,
-    journal::{Journal, Layout},
-    session::Work,
+    session::{
+        Work,
+        journal::{Journal, Layout},
+    },
     state::{STATE_FILE, State, with_digests},
     succeeded,
 };
@@ -77,9 +71,17 @@ pub(in crate::exec) struct Installer<'a> {
     secrets: &'a Secrets,
     chroot: Chroot<'a>,
     storage: Storage<'a>,
-    /// Whether the step for Git creates the SSH key if there is none.
-    may_create_ssh_key: bool,
+    installed: Installed,
     git_setup: Option<GitSetup>,
+}
+
+/// What's known about the system that an [`Installer`] works on.
+pub(in crate::exec) struct Installed {
+    /// The partitions it's on. Empty before they're created, and when nobody wrote them down.
+    pub(in crate::exec) layout: Layout,
+    /// Whether the step for Git creates the SSH key if there is none. A change that isn't about the
+    /// key leaves it.
+    pub(in crate::exec) may_create_ssh_key: bool,
 }
 
 impl<'a> Installer<'a> {
@@ -97,19 +99,31 @@ impl<'a> Installer<'a> {
             secrets,
             chroot: Chroot { runner },
             storage: Storage::new(runner, resolved, plan, passphrase),
-            may_create_ssh_key: true,
+            installed: Installed {
+                layout: Layout::default(),
+                may_create_ssh_key: true,
+            },
             git_setup: None,
         }
     }
 
-    /// Decides whether a missing SSH key is created. A change that isn't about the key leaves it.
-    pub(in crate::exec) fn set_may_create_ssh_key(&mut self, may_create: bool) {
-        self.may_create_ssh_key = may_create;
+    /// Returns one for changing or repairing a system that's there already.
+    pub(in crate::exec) fn for_installed(
+        runner: &'a dyn Runner,
+        resolved: &'a Resolved,
+        plan: &'a Plan,
+        secrets: &'a Secrets,
+        installed: Installed,
+    ) -> Self {
+        Self {
+            installed,
+            ..Self::new(runner, resolved, plan, secrets)
+        }
     }
 
-    /// Uses the disks that the running system started from, with the partitions it was `installed` on.
-    pub(in crate::exec) fn use_running(&mut self, installed: &Layout) -> Result<(), Failure> {
-        self.storage.use_running(installed)
+    /// Uses the disks that the running system started from.
+    pub(in crate::exec) fn use_running(&mut self) -> Result<(), Failure> {
+        self.storage.use_running(&self.installed.layout)
     }
 
     /// Removes the bootloader that starts when the firmware forgets its entries, so that another one
@@ -240,7 +254,7 @@ impl<'a> Installer<'a> {
             }
             "apps.catalog" => apps::configure(chroot, self.resolved),
             "apps.git" => self.git().map_or(Ok(()), |git| {
-                git::configure(chroot, git, self.secrets, self.may_create_ssh_key)
+                git::configure(chroot, git, self.secrets, self.installed.may_create_ssh_key)
             }),
             "config_management" => handover::configure(chroot, self.resolved, self.plan),
             "fonts" => {
@@ -355,7 +369,7 @@ impl<'a> Installer<'a> {
         let kernels_mount = kernels.as_ref().and_then(|kernels| kernels.mount);
         let windows = storage.windows()?;
         let (disk, copies) = storage.start_disks()?;
-        let esp_ids = storage.layout().copies("esp").map(str::to_owned);
+        let esp_ids = storage.ids_of("esp").map(str::to_owned);
         then(&Startup {
             disk,
             copies: &copies,

@@ -4,13 +4,21 @@ use std::fs;
 
 use serde::Deserialize;
 
-use crate::exec::{
+use super::{
     Failure,
     command::{Cmd, Runner},
 };
 
 /// Without the name, `lsblk` doesn't say which disk a partition is on.
 const COLUMNS: &str = "NAME,PATH,TYPE,FSTYPE,UUID,PARTUUID,LABEL,PARTLABEL,MOUNTPOINTS";
+
+/// How a disk is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::exec) enum Access {
+    /// Changes nothing, not even what a filesystem repairs by itself.
+    ReadOnly,
+    ReadWrite,
+}
 
 /// A partition, a volume or a whole disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -52,6 +60,11 @@ impl Device {
             other_disks: self.other_disks.clone(),
             ..Self::default()
         }
+    }
+
+    /// Remembers that it's on this disk too.
+    fn add_disk(&mut self, disk: &str) {
+        self.other_disks.push(disk.to_owned());
     }
 
     /// Returns every disk it's on.
@@ -102,6 +115,21 @@ impl Device {
     }
 }
 
+/// Returns the options to mount a filesystem with.
+pub(in crate::exec) fn mount_options(filesystem: &str, access: Access) -> &'static str {
+    if access == Access::ReadWrite {
+        return "rw";
+    }
+    // Without these, even a read-only mount repairs the filesystem after a crash, or fails when the
+    // device is read-only too.
+    match filesystem {
+        "ext4" => "ro,noload",
+        "xfs" | "f2fs" => "ro,norecovery",
+        "btrfs" => "ro,rescue=nologreplay",
+        _ => "ro",
+    }
+}
+
 /// Undoes how udev writes a space in the name of a link.
 fn without_escapes(label: &str) -> String {
     label.replace("\\x20", " ")
@@ -134,7 +162,7 @@ impl Nested {
             .iter_mut()
             .find(|known| known.path == self.device.path);
         if let Some(known) = known {
-            known.other_disks.push(disk.to_owned());
+            known.add_disk(disk);
             for child in self.children {
                 child.collect(disk, found);
             }

@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_with::skip_serializing_none;
 
-use super::check::{Check, deserialize_checked};
-use super::text::{AbsolutePath, DevicePath, DiskTarget, SecretRef, Size};
+use super::{
+    check::{Check, deserialize_checked},
+    text::{AbsolutePath, DevicePath, DiskTarget, SecretRef, Size},
+};
 
 /// Where and how to install. The layout can't be changed after install.
 #[skip_serializing_none]

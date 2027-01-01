@@ -6,22 +6,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    command::Files,
-    journal::Layout,
-    needs_root, private_file,
-    target::{repos, theme},
-    tracked::{copy, digest},
+    command::{Files, Written},
+    files::{self, copy, digest},
+    migrate::{self, FORMAT},
+    needs_root,
+    session::journal::Layout,
 };
 use crate::{
     catalog::CATALOG_VERSION,
+    config::Config,
+    detect::Hardware,
     diagnostic::Diagnostic,
-    migrate::{self, FORMAT},
-    plan::{Applied, Plan},
+    plan::{self, Applied, Change, Plan, Recorded, Step},
     resolve::Resolved,
 };
 
@@ -36,7 +37,7 @@ pub(super) struct State {
     /// The `tuxsculpt` that wrote it.
     pub(super) version: String,
     /// The catalog that the packages and settings come from.
-    pub(super) catalog_version: u32,
+    catalog_version: u32,
     /// Whether an older `tuxsculpt` wrote the file in another format.
     #[serde(skip)]
     has_old_format: bool,
@@ -44,16 +45,16 @@ pub(super) struct State {
     /// When the last change finished.
     pub(super) changed: Option<Timestamp>,
     #[serde(flatten)]
-    pub(super) applied: Applied,
+    applied: Applied,
     /// The partitions it's on. Empty when an older `tuxsculpt` wrote the file.
     #[serde(default)]
-    pub(super) layout: Layout,
-    pub(super) files: Files,
-    pub(super) software: Software,
+    layout: Layout,
+    files: Files,
+    software: Software,
     /// The changes that can be undone, oldest first.
     pub(super) changes: Vec<u32>,
     /// The highest number that a finished change has.
-    pub(super) last_change: u32,
+    last_change: u32,
 }
 
 /// What was installed and turned on, to notice what changes outside `tuxsculpt`.
@@ -84,6 +85,49 @@ impl Software {
             packages: merge(&self.packages, &before.packages, &after.packages),
             services: merge(&self.services, &before.services, &after.services),
         }
+    }
+}
+
+/// A change that's done, and what it left.
+pub(super) struct Finished {
+    pub(super) number: u32,
+    /// The change that it undid, together with every later one.
+    pub(super) undoes: Option<u32>,
+    pub(super) applied: Applied,
+    pub(super) catalog_version: u32,
+    pub(super) files: Files,
+    /// What was installed and turned on right before. `None` when the change didn't look.
+    pub(super) before: Option<Software>,
+    pub(super) now: Software,
+}
+
+/// What a change is planned with, besides a state and what it should become.
+pub(super) struct Conditions<'a> {
+    pub(super) hardware: Option<&'a Hardware>,
+    /// The files that were edited since, with the steps that wrote each one.
+    pub(super) edited: &'a BTreeMap<String, Vec<String>>,
+    pub(super) today: Date,
+}
+
+type Planned<T> = Result<T, Vec<Diagnostic>>;
+
+/// How 2 lists of names differ.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Differences {
+    pub(crate) added: Vec<String>,
+    pub(crate) removed: Vec<String>,
+}
+
+impl Differences {
+    fn between(expected: &BTreeSet<String>, found: &BTreeSet<String>) -> Self {
+        Self {
+            added: found.difference(expected).cloned().collect(),
+            removed: expected.difference(found).cloned().collect(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
     }
 }
 
@@ -185,37 +229,167 @@ impl State {
         env!("CARGO_PKG_VERSION").clone_into(&mut self.version);
         self.has_old_format = false;
         let text = serde_json::to_string_pretty(self)?;
-        private_file::write(&root.join(STATE_FILE.trim_start_matches('/')), &text)
+        files::write_private(&root.join(STATE_FILE.trim_start_matches('/')), &text)
     }
 
-    /// Returns the repos that were added to the system in `root` and are still on. The config may not
-    /// have them anymore.
-    pub(super) fn repos_in_use(&self, root: &Path) -> BTreeSet<String> {
-        let repos = self.files.iter().filter_map(|(path, file)| {
-            let id = repos::id_in(path)?;
-            let is_ours = file.steps.contains(&format!("repo.{id}"));
-            let text = fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()?;
-            (is_ours && repos::is_on(&text)).then(|| id.to_owned())
-        });
-        repos.collect()
+    /// Returns the state after a change. `self` is the one from before it.
+    pub(super) fn after(&self, change: Finished) -> Self {
+        let mut changes = self.changes.clone();
+        match change.undoes {
+            Some(first) => changes.retain(|other| *other < first),
+            None => changes.push(change.number),
+        }
+        Self {
+            catalog_version: change.catalog_version,
+            changed: Some(Timestamp::now()),
+            applied: change.applied,
+            files: change.files,
+            software: change.before.map_or_else(
+                || self.software.clone(),
+                |before| self.software.after_change(&before, &change.now),
+            ),
+            changes,
+            last_change: change.number,
+            ..self.clone()
+        }
     }
 
-    /// Returns the files that were edited or removed since, with the steps that wrote each one.
-    pub(super) fn edited_files(&self, root: &Path) -> BTreeMap<String, Vec<String>> {
-        let is_edited = |path: &str, written: &str| {
-            let now = digest(&root.join(path.trim_start_matches('/')));
-            match now {
-                Some(now) => now != written,
-                None => !theme::removes_itself(path),
-            }
-        };
-        let edited = self
-            .files
-            .iter()
-            .filter(|(path, file)| is_edited(path, &file.digest));
-        let edited =
-            edited.map(|(path, file)| (path.clone(), file.steps.iter().cloned().collect()));
-        edited.collect()
+    /// Returns the state after a migration to this version that had nothing to change.
+    pub(super) fn migrated(&self, applied: Applied) -> Self {
+        Self {
+            catalog_version: CATALOG_VERSION,
+            ..self.applying(applied)
+        }
+    }
+
+    /// Returns the state while a change to `applied` isn't finished.
+    pub(super) fn applying(&self, applied: Applied) -> Self {
+        Self {
+            applied,
+            ..self.clone()
+        }
+    }
+
+    /// Plans the change to a config.
+    pub(super) fn change_to(&self, config: &Config, now: &Conditions) -> Planned<Change> {
+        plan::change(&self.applied, config, now.hardware, now.edited, now.today)
+    }
+
+    /// Plans the upgrade to a release of the distro, or to the newest one. `repos` are the ones from
+    /// outside the distro that are still on. `None` when there's nothing to upgrade.
+    pub(super) fn upgrade_to(
+        &self,
+        release: Option<&str>,
+        repos: &BTreeSet<String>,
+        now: &Conditions,
+    ) -> Planned<Option<Change>> {
+        let (hardware, edited) = (now.hardware, now.edited);
+        plan::upgrade(&self.applied, release, hardware, edited, now.today, repos)
+    }
+
+    /// Plans compiling the kernel again, as `version` or as the one it has now. `None` when it wasn't
+    /// compiled from source.
+    pub(super) fn compile_kernel(
+        &self,
+        version: Option<&str>,
+        now: &Conditions,
+    ) -> Option<Planned<Change>> {
+        let before = self.applying(self.applied.without_compiled_kernel()?);
+        let mut config = self.config().clone();
+        if let (Some(kernel), Some(version)) = (&mut config.kernel, version) {
+            kernel.version = Some(version.to_owned());
+        }
+        Some(before.change_to(&config, now))
+    }
+
+    /// Plans going back to `goal`, with the snapshot from before the change `snapshot_of` or without
+    /// one.
+    pub(super) fn go_back_to(
+        &self,
+        goal: &Self,
+        snapshot_of: Option<u32>,
+        recorded: &Recorded,
+        now: &Conditions,
+    ) -> Planned<Change> {
+        let (from, goal) = (&self.applied, &goal.applied);
+        let (hardware, edited, today) = (now.hardware, now.edited, now.today);
+        match snapshot_of {
+            Some(number) => plan::restore(from, goal, number, hardware, recorded, edited, today),
+            None => plan::undo(from, goal, hardware, recorded, edited, today),
+        }
+    }
+
+    /// Returns the plan that made the system what it is.
+    pub(super) fn to_plan(&self) -> Plan {
+        Plan::recorded(&self.applied.plan_id, &self.applied.steps, &[])
+    }
+
+    /// Returns what differs from what should be installed and turned on.
+    pub(super) fn drift_of(&self, found: &Software) -> (Differences, Differences) {
+        let expected = &self.software;
+        (
+            Differences::between(&expected.packages, &found.packages),
+            Differences::between(&expected.services, &found.services),
+        )
+    }
+
+    /// Returns the state of a system with this software.
+    pub(super) fn with_software(self, software: Software) -> Self {
+        Self { software, ..self }
+    }
+
+    /// Returns the config that was applied last.
+    pub(super) fn config(&self) -> &Config {
+        &self.applied.config
+    }
+
+    /// Returns every step that makes the system what it is.
+    pub(super) fn steps(&self) -> &[Step] {
+        &self.applied.steps
+    }
+
+    /// Returns the release of the distro.
+    pub(super) fn release(&self) -> Option<&str> {
+        self.config().distro.as_ref()?.release.as_deref()
+    }
+
+    /// Returns the partitions the system is on.
+    pub(super) fn layout(&self) -> Layout {
+        self.layout.clone()
+    }
+
+    /// Returns the catalog that the packages and settings come from.
+    pub(super) fn catalog_version(&self) -> u32 {
+        self.catalog_version
+    }
+
+    /// Returns the highest number that a finished change has.
+    pub(super) fn last_change(&self) -> u32 {
+        self.last_change
+    }
+
+    /// Returns the files that `tuxsculpt` wrote, by their paths.
+    pub(super) fn written(&self) -> impl Iterator<Item = (&str, &Written)> {
+        self.files.iter().map(|(path, file)| (path.as_str(), file))
+    }
+
+    /// Returns what's known about a file, if `tuxsculpt` wrote it.
+    pub(super) fn file(&self, path: &str) -> Option<&Written> {
+        self.files.get(path)
+    }
+
+    /// Returns the files after a change that wrote `written` and gave up `unused`. A file that was
+    /// there already stays new or not, as it was the first time.
+    pub(super) fn files_after(&self, unused: &[String], written: Files) -> Files {
+        let mut files = self.files.clone();
+        for path in unused {
+            files.remove(path);
+        }
+        for (path, file) in written {
+            let is_new = files.get(&path).map_or(file.is_new, |old| old.is_new);
+            files.insert(path, Written { is_new, ..file });
+        }
+        files
     }
 }
 
@@ -241,10 +415,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::exec::{
-        command::Written,
-        testing::{plan_for, resolved},
-    };
+    use crate::exec::testing::{plan_for, resolved};
 
     fn state(files: Files) -> State {
         let changes = json!({});
@@ -304,31 +475,44 @@ mod tests {
     }
 
     #[test]
-    fn edited_and_removed_files_are_noticed() {
-        let root = tempfile::tempdir().unwrap();
-        let written = Written {
-            steps: BTreeSet::from(["a".to_owned()]),
-            is_new: true,
+    fn an_undo_takes_the_changes_after_it_along() {
+        let after = |state: &State, number, undoes| {
+            state.after(Finished {
+                number,
+                undoes,
+                applied: state.applied.clone(),
+                catalog_version: 1,
+                files: Files::new(),
+                before: None,
+                now: Software::default(),
+            })
+        };
+        let state = after(&after(&state(Files::new()), 1, None), 2, None);
+        assert_eq!(
+            (state.changes.as_slice(), state.last_change()),
+            (&[1, 2][..], 2)
+        );
+        let undone = after(&state, 3, Some(1));
+        assert_eq!(
+            (undone.changes.as_slice(), undone.last_change()),
+            (&[][..], 3)
+        );
+        assert_eq!(undone.installed, state.installed);
+    }
+
+    #[test]
+    fn a_file_that_was_there_before_stays_someone_else_s() {
+        let written = |is_new| Written {
+            steps: BTreeSet::new(),
+            is_new,
             digest: String::new(),
         };
-        let once = "/home/ana/.local/share/tuxsculpt-theme.sh";
-        let files: Files = ["/same", "/edited", "/removed", "/temporary", once]
-            .map(|path| (path.to_owned(), written.clone()))
-            .into();
-        fs::create_dir_all(root.path().join("home/ana/.local/share")).unwrap();
-        for name in ["same", "edited", "removed", &once[1..]] {
-            fs::write(root.path().join(name), "1").unwrap();
-        }
-        let files = with_digests(files, |path| root.path().join(&path[1..]));
-        assert!(!files.contains_key("/temporary"));
-        fs::write(root.path().join("edited"), "2").unwrap();
-        for name in ["removed", &once[1..]] {
-            fs::remove_file(root.path().join(name)).unwrap();
-        }
-        let edited = state(files).edited_files(root.path());
+        let file = |path: &str, is_new| (path.to_owned(), written(is_new));
+        let state = state(Files::from([file("/theirs", false), file("/old", true)]));
+        let now = Files::from([file("/theirs", true), file("/ours", true)]);
         assert_eq!(
-            edited.into_keys().collect::<Vec<_>>(),
-            ["/edited", "/removed"]
+            state.files_after(&["/old".to_owned()], now),
+            Files::from([file("/theirs", false), file("/ours", true)])
         );
     }
 

@@ -2,12 +2,7 @@
 
 use std::path::Path;
 
-use super::{
-    Installation, LOOK,
-    fstab::Entry,
-    mount::{Access, Mounts},
-    survey,
-};
+use super::{Installation, LOOK, fstab::Entry, mount::Mounts, survey};
 use crate::{
     config::{
         Config,
@@ -18,7 +13,7 @@ use crate::{
     exec::{
         Failure, MISSING_SECRET, Reason, Stop,
         command::Runner,
-        devices::{self, Device},
+        devices::{self, Access, Device},
     },
     readiness::Secrets,
 };

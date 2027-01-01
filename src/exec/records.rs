@@ -1,5 +1,14 @@
 //! Finds the logs and journals of earlier installs, for problem reports.
 
+use super::{
+    FOLDER, Failure, INSTALLED_FOLDER,
+    command::{Cmd, Runner, System, cancel::Cancel},
+    devices::{Access, mount_options},
+    files::read_file,
+    is_root, needs_root,
+    session::journal::Journal,
+};
+use crate::record::{crash, log, report::Records};
 use std::{
     fs::{self, DirEntry},
     io,
@@ -7,16 +16,6 @@ use std::{
 };
 
 use serde::Deserialize;
-
-use super::{
-    FOLDER, Failure, INSTALLED_FOLDER,
-    cancel::Cancel,
-    command::{Cmd, Runner, System},
-    journal::Journal,
-    needs_root, preflight,
-    rescue::mount::{Access, options},
-};
-use crate::record::{crash, log, report::Records};
 
 /// Where an installed system is mounted to read its logs.
 const MOUNT: &str = "/run/tuxsculpt/report";
@@ -41,14 +40,6 @@ fn read_records(folder: &Path) -> Records {
         config,
         hardware,
     }
-}
-
-/// Reads a file, but doesn't follow a link, which could lead to a file of this computer.
-pub(super) fn read_file(path: &Path) -> io::Result<String> {
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(io::Error::other("it isn't a file"));
-    }
-    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Removes the log and the crash files of an earlier install, so that a report about the next one
@@ -84,7 +75,7 @@ pub(crate) fn from_this_computer() -> Records {
     let has_records = [FOLDER, INSTALLED_FOLDER]
         .iter()
         .any(|folder| Path::new(folder).exists());
-    if !preflight::is_root() && has_records {
+    if !is_root() && has_records {
         return Records::missing("Run this command with sudo to include it.");
     }
     records_of(Path::new("/"))
@@ -112,7 +103,7 @@ fn records_of(root: &Path) -> Records {
 
 /// Returns what's on a disk with an installed system. Changes nothing on it.
 pub(crate) fn from_disk(disk: &str, passphrase: Option<&str>) -> Result<Records, Failure> {
-    if !preflight::is_root() {
+    if !is_root() {
         return Err(Failure::Problem(Box::new(needs_root(
             "Reading the logs of another system needs root access.",
         ))));
@@ -202,7 +193,7 @@ fn look_in(
     filesystem: &str,
     mount: &Path,
 ) -> Result<Option<Records>, Failure> {
-    let options = options(filesystem, Access::ReadOnly);
+    let options = mount_options(filesystem, Access::ReadOnly);
     let target = mount.display().to_string();
     runner.run(&Cmd::new("mkdir", ["--parents", "--", &target]))?;
     runner.run(&Cmd::new(
@@ -267,7 +258,8 @@ impl Listed {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::testing::Recorder, *};
+    use super::*;
+    use crate::exec::testing::Recorder;
 
     const ENCRYPTED: &str = r#"{ "blockdevices": [{ "path": "/dev/sda", "fstype": null, "children": [
         { "path": "/dev/sda1", "fstype": "vfat" }, { "path": "/dev/sda2", "fstype": "crypto_LUKS" }] }] }"#;

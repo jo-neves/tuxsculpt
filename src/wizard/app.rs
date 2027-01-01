@@ -2,10 +2,6 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
-use nucleo_matcher::{
-    Config as MatcherConfig, Matcher,
-    pattern::{CaseMatching, Normalization, Pattern},
-};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
     layout::{Position, Rect},
@@ -18,7 +14,8 @@ pub(super) use self::screen::{Body, Popup, Said, Screen, Tone};
 use super::{
     draft::Draft,
     form::{Field, Kind, Page},
-    question::{self, Offer},
+    picker::Picker,
+    question,
     text::Text,
 };
 
@@ -41,157 +38,6 @@ pub(super) enum Mode {
     Save(Box<TextArea<'static>>),
     /// Confirming that changes can be lost.
     Quit,
-}
-
-/// A list to choose from, narrowed by typing.
-pub(super) struct Picker {
-    pub(super) offers: Vec<Offer>,
-    pub(super) filter: String,
-    /// Positions in `offers` that match the filter, best first.
-    pub(super) matches: Vec<usize>,
-    /// Position in `matches`.
-    pub(super) cursor: usize,
-    /// The selected values, when more than one can be.
-    pub(super) selected: Option<BTreeSet<String>>,
-    /// Position in `offers` of the value the question had when the list was opened.
-    current: Option<usize>,
-    /// Only the recommended choices are listed until something is searched for.
-    recommended_only: bool,
-}
-
-impl Picker {
-    /// Returns the list for a question, or `None` when it's answered another way. For a
-    /// `beginner`, it starts with the recommended choices, if there are any.
-    pub(super) fn new(draft: &Draft, text: &Text, field: &Field, beginner: bool) -> Option<Self> {
-        let many = matches!(field.kind, Kind::Many | Kind::Keys);
-        let offers = question::offers(draft, text, field);
-        if offers.is_empty() {
-            return None;
-        }
-        let current = draft.value(field.path);
-        let current = offers
-            .iter()
-            .position(|offer| offer.value.as_ref() == current);
-        let recommended_only = beginner && offers.iter().any(|offer| offer.recommended);
-        let mut picker = Self {
-            offers,
-            filter: String::new(),
-            matches: Vec::new(),
-            cursor: 0,
-            selected: many.then(|| question::selected(draft, field).into_iter().collect()),
-            current,
-            recommended_only,
-        };
-        picker.search();
-        Some(picker)
-    }
-
-    /// Returns the offers that match the search.
-    pub(super) fn shown(&self) -> impl Iterator<Item = &Offer> {
-        self.matches
-            .iter()
-            .filter_map(|position| self.offers.get(*position))
-    }
-
-    /// Returns whether a choice is selected, when more than one can be.
-    pub(super) fn is_selected(&self, offer: &Offer) -> bool {
-        let value = offer.value.as_ref().and_then(|value| value.as_str());
-        value
-            .zip(self.selected.as_ref())
-            .is_some_and(|(value, selected)| selected.contains(value))
-    }
-
-    /// Returns how many choices are left out because they aren't recommended.
-    pub(super) fn left_out(&self) -> usize {
-        if self.recommended_only && self.filter.is_empty() {
-            self.offers.len() - self.matches.len()
-        } else {
-            0
-        }
-    }
-
-    /// Lists every choice, and not only the recommended ones. The cursor stays on the same one.
-    pub(super) fn show_all(&mut self) {
-        if self.left_out() == 0 {
-            return;
-        }
-        let under_cursor = self.matches.get(self.cursor).copied();
-        self.recommended_only = false;
-        self.search();
-        self.move_to(under_cursor);
-    }
-
-    /// Moves the cursor to the offer at this position in `offers`, or to the top when it isn't
-    /// listed.
-    fn move_to(&mut self, offer: Option<usize>) {
-        let cursor = self
-            .matches
-            .iter()
-            .position(|position| Some(*position) == offer);
-        self.cursor = cursor.unwrap_or(0);
-    }
-
-    /// Returns whether an offer is listed before anything is searched for. What unsets the field
-    /// and what's chosen already always are, so neither is lost by pressing Enter.
-    fn is_listed(&self, position: usize, offer: &Offer) -> bool {
-        !self.recommended_only
-            || offer.recommended
-            || offer.value.is_none()
-            || self.current == Some(position)
-            || self.is_selected(offer)
-    }
-
-    /// Lists the offers that match the filter, best first, and moves the cursor to the top. Without
-    /// a filter, it moves to the value the question has, so that Enter changes nothing.
-    pub(super) fn search(&mut self) {
-        if self.filter.is_empty() {
-            let offers = self.offers.iter().enumerate();
-            self.matches = offers
-                .filter(|(position, offer)| self.is_listed(*position, offer))
-                .map(|(position, _)| position)
-                .collect();
-            self.move_to(self.current);
-            return;
-        }
-        let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
-        let pattern = Pattern::parse(&self.filter, CaseMatching::Ignore, Normalization::Smart);
-        let mut buffer = Vec::new();
-        let mut scored: Vec<_> = self
-            .offers
-            .iter()
-            .enumerate()
-            .filter_map(|(position, offer)| {
-                let haystack = format!("{} {}", offer.label, offer.summary);
-                let haystack = nucleo_matcher::Utf32Str::new(&haystack, &mut buffer);
-                Some((position, pattern.score(haystack, &mut matcher)?))
-            })
-            .collect();
-        // Stable, so equal matches keep the catalog's order.
-        scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
-        self.matches = scored.into_iter().map(|(position, _)| position).collect();
-        self.cursor = 0;
-    }
-
-    /// Returns the offer under the cursor.
-    pub(super) fn current(&self) -> Option<&Offer> {
-        self.offers.get(*self.matches.get(self.cursor)?)
-    }
-
-    /// Selects or unselects the offer under the cursor.
-    fn mark(&mut self) {
-        let Some(value) = self
-            .current()
-            .and_then(|offer| offer.value.as_ref()?.as_str())
-        else {
-            return;
-        };
-        let value = value.to_owned();
-        if let Some(selected) = &mut self.selected
-            && !selected.remove(&value)
-        {
-            selected.insert(value);
-        }
-    }
 }
 
 /// Something on screen that can be clicked.
@@ -387,53 +233,20 @@ impl App {
         match key.code {
             KeyCode::Esc => return,
             KeyCode::Enter => {
-                self.choose(picker);
+                if let Some(field) = self.current_field() {
+                    picker.choose(&mut self.draft, field);
+                }
                 return;
             }
-            KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
-            KeyCode::Down => {
-                let last = picker.matches.len().saturating_sub(1);
-                picker.cursor = (picker.cursor + 1).min(last);
-            }
-            KeyCode::Char(' ') if picker.selected.is_some() => picker.mark(),
+            KeyCode::Up => picker.move_up(),
+            KeyCode::Down => picker.move_down(),
+            KeyCode::Char(' ') if picker.takes_many() => picker.mark(),
             KeyCode::F(3) => picker.show_all(),
-            KeyCode::Char(letter) => {
-                picker.filter.push(letter);
-                picker.search();
-            }
-            KeyCode::Backspace => {
-                picker.filter.pop();
-                picker.search();
-            }
+            KeyCode::Char(letter) => picker.type_letter(letter),
+            KeyCode::Backspace => picker.erase_letter(),
             _ => {}
         }
         self.mode = Mode::Pick(picker);
-    }
-
-    /// Takes what the picker has as the answer.
-    fn choose(&mut self, picker: Picker) {
-        let Some(field) = self.current_field() else {
-            return;
-        };
-        if let Some(selected) = picker.selected {
-            let values: Vec<_> = selected.into_iter().collect();
-            question::select(&mut self.draft, field, &values);
-            return;
-        }
-        if field.kind == Kind::Disk
-            && let Some(value) = question::typed_disk(&picker.offers, &picker.filter)
-        {
-            self.draft.set(field.path, Some(value));
-            return;
-        }
-        match picker.current() {
-            Some(offer) => self.draft.set(field.path, offer.value.clone()),
-            // A disk that wasn't detected, such as one in another computer, can be typed.
-            None if field.kind == Kind::Disk => {
-                self.draft.set(field.path, Some(picker.filter.into()));
-            }
-            None => {}
-        }
     }
 
     /// Handles a key while typing an answer.
@@ -505,8 +318,8 @@ impl App {
                 self.open();
             }
             (Hit::Offer(position), Mode::Pick(picker)) => {
-                picker.cursor = position;
-                let key = if picker.selected.is_some() {
+                picker.point_at(position);
+                let key = if picker.takes_many() {
                     KeyCode::Char(' ')
                 } else {
                     KeyCode::Enter

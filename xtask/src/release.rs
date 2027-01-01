@@ -21,7 +21,7 @@ const DESCRIPTION: &str =
 const LICENSE: &str = "AGPL-3.0-or-later";
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 /// The key that `tuxsculpt` checks its downloads with.
-const KEY_FILE: &str = "src/release.pub";
+const KEY_FILE: &str = "src/release/release.pub";
 /// The environment variable with the other half.
 const SECRET: &str = "TUXSCULPT_RELEASE_KEY";
 const LIST: &str = "checksums.txt";

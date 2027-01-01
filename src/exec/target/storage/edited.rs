@@ -93,10 +93,9 @@ impl Edit<'_> {
                 .any(|deleted| deleted.path == known.path)
         };
         let kept: Vec<_> = known.iter().filter(|known| !is_deleted(known)).collect();
-        let entries = table.entries();
         let is_there = |partition: &&Partition| {
-            let mut entries = entries.iter();
-            entries.any(|entry| is_it(table, entry, partition))
+            let mut found = table.matching(|entry| is_it(table, entry, partition));
+            found.next().is_some()
         };
         if !kept.iter().all(is_there) {
             return None;
@@ -105,7 +104,7 @@ impl Edit<'_> {
             let mut partitions = partitions.iter();
             partitions.any(|partition| is_it(table, entry, partition))
         };
-        let others = entries.iter().filter(|entry| !is_among(&kept, entry));
+        let others = table.matching(|entry| !is_among(&kept, entry));
         let is_unwanted =
             |entry: &Entry| is_among(&self.deleted, entry) || self.is_own(table, entry);
         others
@@ -272,20 +271,19 @@ impl Storage<'_> {
                 let mut known = known.iter();
                 !known.any(|partition| is_it(&table, entry, partition))
             };
-            let entries = table.entries().iter();
             let entry = match existing {
-                Some((_, partition)) => entries
-                    .into_iter()
-                    .find(|entry| is_it(&table, entry, partition)),
+                Some((_, partition)) => table
+                    .matching(|entry| is_it(&table, entry, partition))
+                    .next(),
                 // Its number may be the one of a partition that was deleted, so they come in order.
-                None if table.is_mbr() => entries
-                    .filter(|entry| entry.is_for(&planned.name))
+                None if table.is_mbr() => table
+                    .matching(|entry| entry.is_for(&planned.name))
                     .filter(|entry| self.is_free(edited, &table, entry, disk, &used))
                     .min_by_key(|entry| entry.start()),
                 None => {
                     let name = label(&planned.name);
-                    entries
-                        .filter(|entry| entry.name() == Some(&name))
+                    table
+                        .matching(|entry| entry.name() == Some(&name))
                         .max_by_key(is_new)
                 }
             };
@@ -424,7 +422,7 @@ fn no_room(disk: &str, needed: u64) -> Diagnostic {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::super::{Failure, Storage};
+    use crate::exec::target::storage::{Failure, Storage};
     use crate::{
         detect::Hardware,
         exec::testing::{Recorder, planned},

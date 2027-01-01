@@ -1,6 +1,7 @@
 //! The command line. Results go to standard output and notes to standard error. With `--json`,
 //! results and problems are JSON on standard output.
 
+mod args;
 mod asahi;
 #[cfg(target_os = "linux")]
 mod boot_options;
@@ -11,6 +12,7 @@ mod host;
 mod inputs;
 mod install;
 mod manage;
+mod reply;
 mod rescue;
 mod text;
 mod wizard;
@@ -24,16 +26,18 @@ use std::{
 
 use clap::{Args, Parser, Subcommand, error::ErrorKind as UsageError};
 use jiff::Zoned;
-use serde::Serialize;
 use serde_json::json;
 
 use self::{
+    args::{ApplyArgs, ConfigArgs, PreflightArgs},
     asahi::PrepareArgs,
     host::{DualBootArgs, MakeUsbArgs},
     inputs::SystemInputs,
-    install::{ApplyArgs, ModeArg, PreflightArgs},
     manage::{
         ForgetArgs, KernelCommand, ManageArgs, MigrateArgs, StatusArgs, UndoArgs, UpgradeArgs,
+    },
+    reply::{
+        CRASHED, FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, Reply, UNSUPPORTED_HOST, to_json,
     },
     rescue::RescueArgs,
     wizard::WizardArgs,
@@ -44,30 +48,17 @@ use crate::{
     detect::{self, Hardware, Host},
     diagnostic::{Diagnostic, Severity},
     host::with_portable_names,
-    plan::{Plan, plan},
+    plan::{Mode, Plan, plan},
     record::{
         crash::{self, Crash},
         log,
         report::{self, Parts, Records},
     },
-    update,
+    release::update,
 };
 
 #[cfg(target_os = "linux")]
 use crate::{config::text::SecretRef, exec, record::secret};
-
-/// The config, or the command itself, is wrong.
-const INVALID: u8 = 2;
-/// This computer isn't ready, or the plan changed.
-const NOT_READY: u8 = 3;
-/// The command failed while it ran.
-const FAILED: u8 = 4;
-/// The user still has to agree to something, or a secret is missing.
-const NEEDS_CONFIRMATION: u8 = 5;
-/// The command doesn't work on this operating system.
-const UNSUPPORTED_HOST: u8 = 7;
-/// There's a bug in `tuxsculpt`.
-const CRASHED: u8 = 10;
 
 /// Installs the Linux system you describe, and helps you change it later.
 #[derive(Debug, Parser)]
@@ -145,23 +136,6 @@ enum Command {
 }
 
 #[derive(Debug, Args)]
-struct ConfigArgs {
-    /// A config: a file, a preset, an HTTPS address with its hash, or "-" for standard input.
-    /// Repeat it to change earlier configs with later ones.
-    #[arg(short, long = "config", value_name = "CONFIG", required = true)]
-    config: Vec<String>,
-    /// Change 1 value, like "kernel.variant=lts".
-    #[arg(long, value_name = "FIELD=VALUE")]
-    set: Vec<String>,
-    /// Check against another computer, using the output of "tuxsculpt detect --json" from it.
-    #[arg(long, value_name = "FILE")]
-    hardware: Option<PathBuf>,
-    /// Install a system, or change this one. Decided by the config when left out.
-    #[arg(long, value_enum, conflicts_with = "hardware")]
-    mode: Option<ModeArg>,
-}
-
-#[derive(Debug, Args)]
 struct ReportArgs {
     /// The config that has the problem, as in "tuxsculpt plan".
     #[arg(short, long = "config", value_name = "CONFIG")]
@@ -210,41 +184,6 @@ enum PresetsCommand {
         /// The preset's name.
         name: String,
     },
-}
-
-/// What a command prints, and its exit code.
-struct Reply {
-    stdout: String,
-    stderr: String,
-    code: u8,
-}
-
-impl Reply {
-    fn success(stdout: String) -> Self {
-        Self {
-            stdout,
-            stderr: String::new(),
-            code: 0,
-        }
-    }
-
-    /// Prints a result as JSON, or as text for people.
-    fn result<T: Serialize>(json: bool, value: &T, text: impl FnOnce(&T) -> String) -> Self {
-        Self::success(if json { to_json(value) } else { text(value) })
-    }
-
-    fn failure(json: bool, problems: &[Diagnostic], code: u8) -> Self {
-        let (stdout, stderr) = if json {
-            (to_json(&json!({ "problems": problems })), String::new())
-        } else {
-            (String::new(), text::problems(problems))
-        };
-        Self {
-            stdout,
-            stderr,
-            code,
-        }
-    }
 }
 
 /// Runs the command in `args`, whose first item is the program's name.
@@ -635,7 +574,7 @@ fn plan_config(args: &ConfigArgs) -> (Result<Plan, Unplanned>, String) {
     };
     // A hardware report is about another computer.
     if args.hardware.is_none() {
-        match plan_change(&config, args.mode) {
+        match plan_change(&config, args.mode.map(Into::into)) {
             Ok(None) => {}
             Ok(Some(plan)) => return (Ok(plan), String::new()),
             Err(unplanned) => return (Err(unplanned), String::new()),
@@ -667,9 +606,9 @@ fn plan_config(args: &ConfigArgs) -> (Result<Plan, Unplanned>, String) {
 
 /// Plans the change to this computer's system. Returns `None` when the config is for a new one.
 #[cfg(target_os = "linux")]
-fn plan_change(config: &Config, mode: Option<ModeArg>) -> Result<Option<Plan>, Unplanned> {
-    exec::plan_change(config, mode.map(Into::into)).map_err(|stop| Unplanned {
-        code: install::exit_code(stop.reason),
+fn plan_change(config: &Config, mode: Option<Mode>) -> Result<Option<Plan>, Unplanned> {
+    exec::plan_change(config, mode).map_err(|stop| Unplanned {
+        code: reply::exit_code(stop.reason),
         problems: stop.problems,
     })
 }
@@ -683,7 +622,7 @@ fn find_kept(config: &Config, hardware: &mut Hardware) -> Result<(), Unplanned> 
         &crate::readiness::Secrets::from_environment(),
     )
     .map_err(|stop| Unplanned {
-        code: install::exit_code(stop.reason),
+        code: reply::exit_code(stop.reason),
         problems: stop.problems,
     })
 }
@@ -698,8 +637,8 @@ fn find_kept(_config: &Config, _hardware: &mut Hardware) -> Result<(), Unplanned
 }
 
 #[cfg(not(target_os = "linux"))]
-fn plan_change(_config: &Config, mode: Option<ModeArg>) -> Result<Option<Plan>, Unplanned> {
-    if !matches!(mode, Some(ModeArg::Manage)) {
+fn plan_change(_config: &Config, mode: Option<Mode>) -> Result<Option<Plan>, Unplanned> {
+    if mode != Some(Mode::Manage) {
         return Ok(None);
     }
     let message = "Only Linux systems can be changed.".to_owned();
@@ -782,12 +721,6 @@ fn parse_distro(text: &str) -> Result<DistroName, String> {
         "use one of: {}",
         names.map(|(name, _)| name).join(", ")
     ))
-}
-
-fn to_json(value: &impl Serialize) -> String {
-    // Results only hold text, numbers, lists and maps with text keys, which always convert.
-    let json = serde_json::to_string_pretty(value).expect("a result converts to JSON");
-    format!("{json}\n")
 }
 
 #[cfg(test)]

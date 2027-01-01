@@ -1,6 +1,6 @@
 //! Windows' entry in the boot menus of GRUB and Limine. systemd-boot finds Windows by itself.
 
-use super::super::storage::Windows;
+use crate::exec::target::storage::Windows;
 
 /// Where Windows keeps its bootloader on the EFI partition.
 const BOOT_MANAGER: &str = "/EFI/Microsoft/Boot/bootmgfw.efi";

@@ -12,7 +12,7 @@ Do these once.
 cargo xtask release key ~/tuxsculpt-release.key
 ```
 
-Commit `src/release.pub`. Keep a copy of the secret file somewhere safe. Anyone who has it can sign files that `tuxsculpt` accepts. If it's lost or stolen, empty `src/release.pub`, make a new key, and release a new version.
+Commit `src/release/release.pub`. Keep a copy of the secret file somewhere safe. Anyone who has it can sign files that `tuxsculpt` accepts. If it's lost or stolen, empty `src/release/release.pub`, make a new key, and release a new version.
 
 **2. Set up GitHub.** In the repo's settings:
 - Add an environment called `release`. Only let tags like `v*` use it, and require your review if you want to confirm each publish.
@@ -46,7 +46,7 @@ done
 1. Go through the checklists for [Macs](mac-checklist.md) and [Windows](windows-checklist.md).
 2. Set `version` under `[workspace.package]` in `Cargo.toml`, and run `cargo check` to update `Cargo.lock`. Every package gets its version from there.
 3. Give the section in `CHANGELOG.md` its date, like `## [1.2.0] - 2027-01-31`. It becomes the text of the GitHub Release.
-   - If the format of the records in `src/migrate.rs` or `CATALOG_VERSION` changed since the last release, say what it changes on installed systems under a **Migration** heading. Never remove an older migration, because someone may skip many releases.
+   - If the format of the records in `src/exec/migrate.rs` or `CATALOG_VERSION` changed since the last release, say what it changes on installed systems under a **Migration** heading. Never remove an older migration, because someone may skip many releases.
 4. Merge into `master`, and wait until CI passes. It installs systems with the last release, then migrates and upgrades them.
 5. Tag that commit, and push the tag:
 

@@ -12,9 +12,10 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{
-    FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, Reply, SystemInputs, UNSUPPORTED_HOST,
+    SystemInputs,
+    args::{ApplyArgs, PreflightArgs},
     consent::{DATA_RISK, ask, ask_secret, consent},
-    install::{ApplyArgs, LogFormat, PreflightArgs, Via},
+    reply::{FAILED, INVALID, NEEDS_CONFIRMATION, NOT_READY, Refusal, Reply, UNSUPPORTED_HOST},
     text,
 };
 use crate::{
@@ -36,9 +37,6 @@ use crate::{
 
 /// The option of "apply" that takes a file instead of a download.
 const TOOLBOX: &str = "--toolbox";
-
-/// Problems and the exit code for them.
-type Refusal = (Vec<Diagnostic>, u8);
 
 #[derive(Debug, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "each one is a flag")]
@@ -95,22 +93,55 @@ fn parse_size(text: &str) -> Result<Size, String> {
 
 /// What's left to do before Linux is installed.
 #[derive(Debug, Serialize)]
-pub(super) struct Restart {
+struct Restart {
     plan_id: String,
     /// The install continues after a restart.
     reboot_required: bool,
     /// Whether someone has to choose the toolbox while the computer starts, as on a Mac.
-    pub(super) choose_at_start: bool,
+    choose_at_start: bool,
     /// Whether it has a T2 chip, which has to allow other systems first.
     #[serde(skip)]
-    pub(super) is_t2: bool,
+    is_t2: bool,
+}
+
+impl Restart {
+    /// Says how the install continues after a restart.
+    fn text(&self) -> String {
+        let mut text = "Everything is ready. Restart this computer to install Linux.\n".to_owned();
+        if self.choose_at_start {
+            text.push_str("Hold Option (⌥) while the Mac starts, then choose \"EFI Boot\".\n");
+        }
+        if self.is_t2 {
+            text.push_str("Before that, allow it once: hold Command (⌘) and R while the Mac starts, open Startup Security Utility, and choose \"No Security\".\n");
+        }
+        text.push_str("The installer asks for your passwords, unless you included them.\n");
+        text.push_str(
+            "Changed your mind? Run \"tuxsculpt prepare-dualboot --undo --yes\" before you restart.\n",
+        );
+        text
+    }
 }
 
 /// A finished USB stick.
 #[derive(Debug, Serialize)]
-pub(super) struct Stick {
-    pub(super) device: String,
-    pub(super) has_config: bool,
+struct Stick {
+    device: String,
+    has_config: bool,
+}
+
+impl Stick {
+    /// Says how to use a finished USB stick.
+    fn text(&self) -> String {
+        let next = if self.has_config {
+            "The wizard then opens with your answers."
+        } else {
+            "The wizard then opens."
+        };
+        format!(
+            "{} is ready. Restart the computer you want to install, and choose the USB stick in its boot menu. {next}\n",
+            self.device
+        )
+    }
 }
 
 /// A config that was checked for this computer.
@@ -164,12 +195,60 @@ impl Job {
         }
     }
 
-    fn handover(&self, way: Way, agreed: &[&str], secrets: BTreeMap<String, String>) -> Handover {
+    /// Refuses when `id` is the one of another plan.
+    fn check_plan(&self, id: Option<&str>) -> Result<(), Refusal> {
+        if id.is_none_or(|id| id == self.plan.plan_id) {
+            return Ok(());
+        }
+        let message = "The plan isn't the one you agreed to. The config, the computer or tuxsculpt changed since.";
+        let problem = Diagnostic::general("plan_changed", message.to_owned())
+            .fix("Run \"tuxsculpt plan\" again, check it, and use its new ID.");
+        Err((vec![problem], NOT_READY))
+    }
+
+    /// Returns what the user still has to agree to or provide. Without `secrets`, those are asked for
+    /// later.
+    fn missing(&self, agreed: &[&'static str], secrets: Option<&Secrets>) -> Vec<Diagnostic> {
+        missing(&self.plan, agreed, secrets)
+    }
+
+    /// Returns whether the plan itself asks to agree to losing data.
+    fn asks_about_data(&self) -> bool {
+        let mut needs = self.plan.needs.iter();
+        needs.any(|need| need.provide_with.as_deref() == Some(DATA_RISK))
+    }
+
+    /// Asks for what the plan needs. Without `secrets`, those are asked for later.
+    fn consent(&self, secrets: Option<&mut Secrets>) -> io::Result<Option<Vec<&'static str>>> {
+        consent(&self.plan, Vec::new(), secrets, ask, ask_secret)
+    }
+
+    /// Returns whether it's for a Mac with a T2 chip.
+    fn is_t2(&self) -> bool {
+        self.resolved.is_t2()
+    }
+
+    /// Returns the names and values of the secrets that the plan needs.
+    fn needed_secrets(&self, secrets: &Secrets) -> BTreeMap<String, String> {
+        let needs = self.plan.needs.iter();
+        let names = needs
+            .filter(|need| need.kind == NeedKind::Secret)
+            .filter_map(|need| {
+                let variable = need.provide_with.as_deref()?;
+                variable.strip_prefix(SecretRef::VARIABLE_PREFIX)
+            });
+        names
+            .filter_map(|name| Some((name.to_owned(), secrets.by_name(name)?.to_owned())))
+            .collect()
+    }
+
+    /// Returns what the installer needs to know. With `secrets`, it has the ones that the plan needs.
+    fn handover(&self, way: Way, agreed: &[&str], secrets: Option<&Secrets>) -> Handover {
         Handover {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             way,
             config: self.config.clone(),
-            secrets,
+            secrets: secrets.map_or_default(|secrets| self.needed_secrets(secrets)),
             agreed: agreed.iter().map(ToString::to_string).collect(),
             changes: host::changes(&self.plan, &self.hardware),
             hardware: (way == Way::Wsl).then(|| self.hardware.clone()),
@@ -181,7 +260,7 @@ impl Job {
         &self,
         file: Option<&Path>,
         agreed: &[&str],
-        secrets: BTreeMap<String, String>,
+        secrets: Option<&Secrets>,
     ) -> Result<Restart, Diagnostic> {
         let name = host::iso_name(self.resolved.is_t2());
         let iso = toolbox(file, name, TOOLBOX)?;
@@ -205,7 +284,7 @@ impl Job {
         &self,
         file: Option<&Path>,
         agreed: &[&str],
-        secrets: BTreeMap<String, String>,
+        secrets: &Secrets,
         options: &[&str],
     ) -> Result<Reply, Diagnostic> {
         let archive = toolbox(file, wsl::ARCHIVE, TOOLBOX)?;
@@ -216,7 +295,7 @@ impl Job {
             let message = "The disk to install to isn't in this computer.".to_owned();
             Diagnostic::general("disk_not_found", message)
         })?;
-        let handover = self.handover(Way::Wsl, agreed, secrets);
+        let handover = self.handover(Way::Wsl, agreed, Some(secrets));
         let code = wsl::install(&archive, disk, &handover, options)?;
         let mut reply = Reply {
             code,
@@ -281,72 +360,25 @@ fn this_computer() -> Result<Hardware, Refusal> {
     })
 }
 
-/// Returns the names and values of the secrets that the plan needs.
-fn needed_secrets(plan: &Plan, secrets: &Secrets) -> BTreeMap<String, String> {
-    let needs = plan
-        .needs
-        .iter()
-        .filter(|need| need.kind == NeedKind::Secret);
-    let names = needs.filter_map(|need| {
-        let variable = need.provide_with.as_deref()?;
-        variable.strip_prefix(SecretRef::VARIABLE_PREFIX)
-    });
-    names
-        .filter_map(|name| Some((name.to_owned(), secrets.by_name(name)?.to_owned())))
-        .collect()
-}
-
 /// Prepares a restart that installs, or installs in WSL.
 pub(super) fn apply(args: &ApplyArgs, json: bool) -> Reply {
-    try_apply(args, json).unwrap_or_else(|(problems, code)| Reply::failure(json, &problems, code))
+    try_apply(args, json).unwrap_or_else(|refusal| Reply::refused(json, &refusal))
 }
 
 fn try_apply(args: &ApplyArgs, json: bool) -> Result<Reply, Refusal> {
-    let host = Host::current();
-    let refuse = |message: &str, fix: &str| {
-        let problem = Diagnostic::general("unsupported_host", message.to_owned()).fix(fix);
-        Err((vec![problem], UNSUPPORTED_HOST))
-    };
-    if args.resume || args.from_boot_options || args.manages() || args.via == Some(Via::Direct) {
-        return refuse(
-            "This only works on Linux.",
-            "To install from here, use \"--via reboot\".",
-        );
-    }
-    let route = if args.via == Some(Via::Wsl) {
-        Route::Wsl
-    } else {
-        Route::Restart
-    };
-    if route == Route::Wsl && host != Some(Host::Windows) {
-        return refuse("Only Windows has WSL.", "Use \"--via reboot\".");
-    }
+    let route = args.route(Host::current())?;
     let config = layers::load(&args.config, &args.set, &SystemInputs)
         .map_err(|problem| (vec![problem], INVALID))?;
     let secrets =
         Secrets::load(args.secrets_file.as_deref()).map_err(|problem| (vec![*problem], INVALID))?;
     let job = Job::new(&config, this_computer()?)?;
-    if args
-        .plan_id
-        .as_ref()
-        .is_some_and(|id| *id != job.plan.plan_id)
-    {
-        let message = "The plan isn't the one you agreed to. The config, the computer or tuxsculpt changed since.";
-        let problem = Diagnostic::general("plan_changed", message.to_owned())
-            .fix("Run \"tuxsculpt plan\" again, check it, and use its new ID.");
-        return Err((vec![problem], NOT_READY));
-    }
+    job.check_plan(args.plan_id.as_deref())?;
     job.check(route)?;
 
     let agreed = args.agreed();
     let asks_later = route == Route::Restart && !args.include_secrets;
-    let mut left = missing(&job.plan, &agreed, (!asks_later).then_some(&secrets));
-    let erases_data = job
-        .plan
-        .needs
-        .iter()
-        .any(|need| need.provide_with.as_deref() == Some(DATA_RISK));
-    if route == Route::Restart && !agreed.contains(&DATA_RISK) && !erases_data {
+    let mut left = job.missing(&agreed, (!asks_later).then_some(&secrets));
+    if route == Route::Restart && !agreed.contains(&DATA_RISK) && !job.asks_about_data() {
         left.push(resizing_is_risky());
     }
     if !left.is_empty() {
@@ -354,35 +386,28 @@ fn try_apply(args: &ApplyArgs, json: bool) -> Result<Reply, Refusal> {
     }
     let failed = |problem| (vec![problem], FAILED);
     let file = args.toolbox.as_deref();
-    let is_for_programs = matches!(args.log_format, LogFormat::Json);
     if route == Route::Wsl {
-        let secrets = needed_secrets(&job.plan, &secrets);
         let options: Vec<_> = [
             (json, &["--json"][..]),
-            (is_for_programs, &["--log-format", "json"]),
+            (args.logs_json(), &["--log-format", "json"]),
         ]
         .into_iter()
         .filter(|(is_set, _)| *is_set)
         .flat_map(|(_, options)| options.iter().copied())
         .collect();
         return job
-            .install_in_wsl(file, &agreed, secrets, &options)
+            .install_in_wsl(file, &agreed, &secrets, &options)
             .map_err(failed);
     }
-    let secrets = if asks_later {
-        BTreeMap::new()
-    } else {
-        needed_secrets(&job.plan, &secrets)
-    };
     let restart = job
-        .prepare_restart(file, &agreed, secrets)
+        .prepare_restart(file, &agreed, (!asks_later).then_some(&secrets))
         .map_err(failed)?;
-    if is_for_programs {
+    if args.logs_json() {
         let event =
             json!({ "event": "reboot_required", "choose_at_start": restart.choose_at_start });
         eprintln!("{event}");
     }
-    Ok(Reply::result(json, &restart, text::restart))
+    Ok(Reply::result(json, &restart, Restart::text))
 }
 
 fn resizing_is_risky() -> Diagnostic {
@@ -403,14 +428,13 @@ pub(super) fn preflight(args: &PreflightArgs, json: bool) -> Reply {
         Ok(()) => Reply::result(json, &json!({ "problems": [] }), |_| {
             "This computer is ready for the install.\n".to_owned()
         }),
-        Err((problems, code)) => Reply::failure(json, &problems, code),
+        Err(refusal) => Reply::refused(json, &refusal),
     }
 }
 
 /// Makes room for Linux next to Windows or macOS, or gives it back.
 pub(super) fn prepare_dual_boot(args: &DualBootArgs, json: bool) -> Reply {
-    try_dual_boot(args, json)
-        .unwrap_or_else(|(problems, code)| Reply::failure(json, &problems, code))
+    try_dual_boot(args, json).unwrap_or_else(|refusal| Reply::refused(json, &refusal))
 }
 
 fn try_dual_boot(args: &DualBootArgs, json: bool) -> Result<Reply, Refusal> {
@@ -461,8 +485,7 @@ fn try_dual_boot(args: &DualBootArgs, json: bool) -> Result<Reply, Refusal> {
 
 /// Writes the live ISO to a USB stick, with a config if there's one.
 pub(super) fn make_usb(args: &MakeUsbArgs, json: bool) -> Reply {
-    try_make_usb(args, json)
-        .unwrap_or_else(|(problems, code)| Reply::failure(json, &problems, code))
+    try_make_usb(args, json).unwrap_or_else(|refusal| Reply::refused(json, &refusal))
 }
 
 fn try_make_usb(args: &MakeUsbArgs, json: bool) -> Result<Reply, Refusal> {
@@ -503,7 +526,7 @@ fn try_make_usb(args: &MakeUsbArgs, json: bool) -> Result<Reply, Refusal> {
         handover.as_ref(),
     )
     .map_err(|problem| (vec![problem], FAILED))?;
-    Ok(Reply::result(json, &written, text::stick))
+    Ok(Reply::result(json, &written, Stick::text))
 }
 
 /// Checks the config for a USB stick. Also returns whether it's for a Mac with a T2 chip.
@@ -516,19 +539,18 @@ fn handover_for_stick(
     let secrets =
         Secrets::load(args.secrets_file.as_deref()).map_err(|problem| invalid(*problem))?;
     let job = Job::new(&config, in_linux(hardware))?;
-    let is_t2 = job.resolved.is_t2();
+    let is_t2 = job.is_t2();
     if !args.include_secrets {
-        return Ok((job.handover(Way::Usb, &[], BTreeMap::new()), is_t2));
+        return Ok((job.handover(Way::Usb, &[], None), is_t2));
     }
     // It isn't about agreeing yet.
-    let mut left = missing(&job.plan, &[], Some(&secrets));
+    let mut left = job.missing(&[], Some(&secrets));
     left.retain(|problem| problem.code == MISSING_SECRET);
     if !left.is_empty() {
         return Err((left, NEEDS_CONFIRMATION));
     }
     eprintln!("The secrets are on the USB stick too. Erase it after the install.");
-    let secrets = needed_secrets(&job.plan, &secrets);
-    Ok((job.handover(Way::Usb, &[], secrets), is_t2))
+    Ok((job.handover(Way::Usb, &[], Some(&secrets)), is_t2))
 }
 
 /// Returns this computer as Linux sees it, which can't do what Windows and macOS can to their disks.
@@ -665,8 +687,8 @@ pub(super) fn from_wizard(config: &Config, file: &str) -> Reply {
     println!("The config is in {file}.");
     match choose_and_install(config) {
         Ok(Some(reply)) => reply,
-        Ok(None) => Reply::success("Nothing was changed.\n".to_owned()),
-        Err((problems, code)) => Reply::failure(false, &problems, code),
+        Ok(None) => Reply::nothing_changed(),
+        Err(refusal) => Reply::refused(false, &refusal),
     }
 }
 
@@ -745,14 +767,11 @@ fn choose_and_install(config: &Config) -> Result<Option<Reply>, Refusal> {
     let job = job?;
     let mut secrets = Secrets::from_environment();
     let asked = (choice == Choice::Wsl).then_some(&mut secrets);
-    let Some(mut agreed) =
-        consent(&job.plan, Vec::new(), asked, ask, ask_secret).map_err(terminal)?
-    else {
+    let Some(mut agreed) = job.consent(asked).map_err(terminal)? else {
         return Ok(None);
     };
     if choice == Choice::Wsl {
-        let secrets = needed_secrets(&job.plan, &secrets);
-        let reply = job.install_in_wsl(None, &agreed, secrets, &[]);
+        let reply = job.install_in_wsl(None, &agreed, &secrets, &[]);
         return reply.map(Some).map_err(failed);
     }
     if !agreed.contains(&DATA_RISK) {
@@ -765,10 +784,8 @@ fn choose_and_install(config: &Config) -> Result<Option<Reply>, Refusal> {
         }
         agreed.push(DATA_RISK);
     }
-    let restart = job
-        .prepare_restart(None, &agreed, BTreeMap::new())
-        .map_err(failed)?;
-    println!("{}", text::restart(&restart));
+    let restart = job.prepare_restart(None, &agreed, None).map_err(failed)?;
+    println!("{}", restart.text());
     if ask("Type yes to restart now: ").map_err(terminal)? == "yes" {
         host::restart().map_err(failed)?;
     }
@@ -798,9 +815,29 @@ fn usb_from_wizard(
         return Ok(None);
     }
     ready_to_write(hardware, stick).map_err(|problem| (vec![problem], NOT_READY))?;
-    let name = host::iso_name(job.resolved.is_t2());
-    let handover = job.handover(Way::Usb, &[], BTreeMap::new());
+    let name = host::iso_name(job.is_t2());
+    let handover = job.handover(Way::Usb, &[], None);
     let written = write_stick(stick, None, name, Some(&handover));
     let written = written.map_err(|problem| (vec![problem], FAILED))?;
-    Ok(Some(Reply::success(text::stick(&written))))
+    Ok(Some(Reply::success(written.text())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prepared_restart_says_how_to_go_back() {
+        let restart = Restart {
+            plan_id: String::new(),
+            reboot_required: true,
+            choose_at_start: false,
+            is_t2: false,
+        };
+        let text = restart.text();
+        assert!(
+            text.ends_with("\"tuxsculpt prepare-dualboot --undo --yes\" before you restart.\n"),
+            "{text}"
+        );
+    }
 }

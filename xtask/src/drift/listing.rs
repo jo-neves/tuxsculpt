@@ -471,7 +471,8 @@ fn repo_of(target: &Target, added: &[Added], heading: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::target, *};
+    use super::*;
+    use crate::drift::tests::target;
 
     fn added(id: &'static str, target: &Target) -> Added {
         Added {

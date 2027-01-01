@@ -4,20 +4,12 @@ use super::fstab::Entry;
 use crate::exec::{
     Failure,
     command::{Cmd, Runner},
-    devices::Device,
+    devices::{Access, Device, mount_options},
     succeeded,
 };
 
 /// What unlocked disks are called while looking for systems.
 const TEMPORARY_VOLUME: &str = "tuxsculpt-rescue";
-
-/// How a system is mounted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::exec) enum Access {
-    /// Changes nothing, not even what a filesystem repairs by itself.
-    ReadOnly,
-    ReadWrite,
-}
 
 /// The mounts and unlocked disks that are in use. They're let go of in the opposite order.
 pub(super) struct Mounts<'a> {
@@ -71,7 +63,7 @@ impl<'a> Mounts<'a> {
     ) -> Result<(), Failure> {
         self.run("mkdir", &["--parents", "--", self.folder])?;
         let filesystem = device.fstype.as_deref().unwrap_or_default();
-        let mut options = options(filesystem, access).to_owned();
+        let mut options = mount_options(filesystem, access).to_owned();
         if let Some(subvolume) = subvolume {
             options.push_str(",subvol=");
             options.push_str(subvolume);
@@ -92,7 +84,7 @@ impl<'a> Mounts<'a> {
         device: &Device,
         access: Access,
     ) -> Result<bool, Failure> {
-        let mut options = options(&entry.filesystem, access).to_owned();
+        let mut options = mount_options(&entry.filesystem, access).to_owned();
         if let Some(subvolume) = entry.subvolume() {
             options.push_str(",subvol=");
             options.push_str(subvolume);
@@ -125,20 +117,5 @@ impl<'a> Mounts<'a> {
         self.runner
             .run(&Cmd::new(program, args.iter().copied()))
             .map(|_| ())
-    }
-}
-
-/// Returns the options to mount a filesystem with.
-pub(in crate::exec) fn options(filesystem: &str, access: Access) -> &'static str {
-    if access == Access::ReadWrite {
-        return "rw";
-    }
-    // Without these, even a read-only mount repairs the filesystem after a crash, or fails when the
-    // device is read-only too.
-    match filesystem {
-        "ext4" => "ro,noload",
-        "xfs" | "f2fs" => "ro,norecovery",
-        "btrfs" => "ro,rescue=nologreplay",
-        _ => "ro",
     }
 }

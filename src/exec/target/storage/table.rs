@@ -129,9 +129,12 @@ impl Table {
         self.label == "dos"
     }
 
-    /// Returns every partition, in the table's order.
-    pub(super) fn entries(&self) -> &[Entry] {
-        &self.partitions
+    /// Returns the partitions that fit `is_wanted`, in the table's order.
+    pub(super) fn matching(
+        &self,
+        is_wanted: impl Fn(&Entry) -> bool,
+    ) -> impl DoubleEndedIterator<Item = &Entry> {
+        self.partitions.iter().filter(move |entry| is_wanted(entry))
     }
 
     /// Returns the partition that BIOS computers start from.

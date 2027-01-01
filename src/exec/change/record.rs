@@ -4,24 +4,32 @@ use std::{
     collections::BTreeMap,
     fs::{self, Permissions},
     io,
+    ops::Range,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     catalog::CATALOG_VERSION,
+    config::Config,
+    diagnostic::Diagnostic,
     exec::{
-        journal::Journal,
-        private_file,
+        Failure,
+        command::Files,
+        files::{self, exists},
+        migrate::{self, FORMAT},
         records::CHANGES,
-        state::{Software, State},
-        tracked::exists,
+        session::journal::Journal,
+        state::{Conditions, Finished, Software, State},
+        target::init::is_enabled,
     },
-    migrate::{self, FORMAT},
-    plan::{self, Applied, Change, Need, Step},
+    plan::{self, Action, Applied, Change, Need, PasswordSource, Plan, Recorded, Step},
+    resolve::Resolved,
+    text::hex,
 };
 
 const FILE_NAME: &str = "change.json";
@@ -31,24 +39,24 @@ const FILE_NAME: &str = "change.json";
 pub(super) struct Record {
     format: u32,
     /// The catalog that the change was planned with.
-    pub(super) catalog_version: u32,
+    catalog_version: u32,
     pub(super) number: u32,
-    pub(super) started: Timestamp,
+    started: Timestamp,
     /// The change that this one undoes, together with every later one.
     pub(super) undoes: Option<u32>,
-    pub(super) before: State,
-    pub(super) after: Applied,
+    before: State,
+    after: Applied,
     /// What the change does. Kept, because going back can't be planned again halfway.
-    pub(super) steps: Vec<Step>,
-    pub(super) needs: Vec<Need>,
+    steps: Vec<Step>,
+    needs: Vec<Need>,
     /// What was installed and turned on right before.
-    pub(super) software: Option<Software>,
+    software: Option<Software>,
     /// The snapshot from right before.
     pub(super) snapshot: Option<u32>,
     /// The snapshot from right after. `None` until the change is finished.
     pub(super) snapshot_after: Option<u32>,
     /// A digest of every package version right after.
-    pub(super) versions: Option<String>,
+    versions: Option<String>,
     /// The services that were on and that the change turned off.
     pub(super) turned_off: Vec<String>,
     /// Settings that nothing uses anymore, and that stay because someone edited them.
@@ -65,11 +73,208 @@ pub(super) struct Record {
 pub(super) type Originals = BTreeMap<String, Option<PathBuf>>;
 
 impl Record {
+    pub(super) fn is_undo(&self) -> bool {
+        self.undoes.is_some()
+    }
+
+    /// Returns the numbers of the changes that this one undoes. There are none in other changes.
+    pub(super) fn undone(&self) -> Range<u32> {
+        self.undoes.unwrap_or(self.number)..self.number
+    }
+
+    /// Returns the system before the change.
+    pub(super) fn into_before(self) -> State {
+        self.before
+    }
+
+    /// Returns the system while the change isn't finished.
+    pub(super) fn interrupted(&self) -> State {
+        self.before.applying(self.after.clone())
+    }
+
+    /// Returns every step that makes the system what it is after the change.
+    pub(super) fn steps_after(&self) -> &[Step] {
+        &self.after.steps
+    }
+
+    /// Returns whether the system still takes snapshots after the change.
+    pub(super) fn keeps_snapshots(&self) -> bool {
+        plan::takes_snapshots(&self.after.config)
+    }
+
+    /// Returns the release of the distro that the change upgrades to.
+    pub(super) fn new_release(&self) -> Option<String> {
+        let next = self.interrupted().release()?.to_owned();
+        (!self.had_release(Some(&next))).then_some(next)
+    }
+
+    /// Returns whether the distro had this release before the change.
+    pub(super) fn had_release(&self, release: Option<&str>) -> bool {
+        self.before.release() == release
+    }
+
+    /// Plans the change again, for a config that says more than what was saved.
+    pub(super) fn change_to(
+        &self,
+        config: &Config,
+        conditions: &Conditions,
+    ) -> Result<Change, Vec<Diagnostic>> {
+        self.before.change_to(config, conditions)
+    }
+
+    /// Plans going back from `now` to before the change, with its snapshot or without.
+    pub(super) fn go_back(
+        &self,
+        now: &State,
+        uses_snapshot: bool,
+        recorded: &Recorded,
+        conditions: &Conditions,
+    ) -> Result<Change, Vec<Diagnostic>> {
+        let snapshot_of = uses_snapshot.then_some(self.number);
+        now.go_back_to(&self.before, snapshot_of, recorded, conditions)
+    }
+
+    /// Returns the state once the change is done, with the `files` that are left and the `software`
+    /// that's there now. `goal` is the state that an undo went back to.
+    pub(super) fn state_after(
+        &self,
+        files: Files,
+        software: Software,
+        goal: Option<&State>,
+    ) -> State {
+        self.before.after(Finished {
+            number: self.number,
+            undoes: self.undoes,
+            applied: self.after.clone(),
+            // Going back to before a migration makes it necessary again.
+            catalog_version: goal.map_or(self.catalog_version, State::catalog_version),
+            files,
+            before: self.software.clone(),
+            now: software,
+        })
+    }
+
+    /// Remembers what was there before the change, unless an interrupted run already did. Reading
+    /// it takes a while.
+    pub(super) fn remember_software(
+        &mut self,
+        read: impl FnOnce() -> Result<Software, Failure>,
+    ) -> Result<(), Failure> {
+        if self.software.is_none() {
+            self.software = Some(read()?);
+        }
+        Ok(())
+    }
+
+    /// Returns whether a service was on before the change.
+    pub(super) fn was_on(&self, service: &str) -> bool {
+        let software = self.software.as_ref();
+        software.is_some_and(|software| is_enabled(&software.services, service))
+    }
+
+    /// Remembers services to turn on again when the change is undone.
+    pub(super) fn turns_off(&mut self, services: &[String]) {
+        add_new(&mut self.turned_off, services);
+    }
+
+    /// Remembers a file that nothing uses anymore, but that someone edited.
+    pub(super) fn keeps(&mut self, path: String) {
+        add_new(&mut self.kept, &[path]);
+    }
+
+    /// Remembers a repo that has nothing for the new release.
+    pub(super) fn turns_off_repo(&mut self, repo: &str) {
+        add_new(&mut self.turned_off_repos, &[repo.to_owned()]);
+    }
+
+    pub(super) fn has_turned_off_repo(&self, repo: &str) -> bool {
+        self.turned_off_repos.iter().any(|known| known == repo)
+    }
+
+    /// Remembers that packages of another release may be installed from now on.
+    pub(super) fn starts_release(&mut self) {
+        self.has_new_release = true;
+    }
+
+    /// Takes a snapshot of the system before the change. `take` gets its description and the snapshot
+    /// that it belongs to.
+    pub(super) fn snapshot_before(
+        &mut self,
+        take: impl FnOnce(&str, Option<u32>) -> Result<u32, Failure>,
+    ) -> Result<(), Failure> {
+        let description = format!("Before tuxsculpt change {}", self.number);
+        self.snapshot = Some(take(&description, None)?);
+        Ok(())
+    }
+
+    /// Takes the snapshot from right after, unless there's none from before or it was taken already.
+    /// `take` is as in [`Self::snapshot_before`].
+    pub(super) fn snapshot_after(
+        &mut self,
+        take: impl FnOnce(&str, Option<u32>) -> Result<u32, Failure>,
+    ) -> Result<(), Failure> {
+        if self.snapshot.is_none() || self.snapshot_after.is_some() {
+            return Ok(());
+        }
+        let description = format!("After tuxsculpt change {}", self.number);
+        self.snapshot_after = Some(take(&description, self.snapshot)?);
+        Ok(())
+    }
+
+    /// Remembers which versions the packages have right after the change.
+    pub(super) fn leaves_versions(&mut self, versions: &str) {
+        self.versions = Some(hex(&Sha256::digest(versions)));
+    }
+
+    /// Returns whether the packages still have the versions from right after the change.
+    pub(super) fn left_versions(&self, versions: &str) -> bool {
+        self.versions.as_ref() == Some(&hex(&Sha256::digest(versions)))
+    }
+
+    /// Returns whether the change updates every package.
+    pub(super) fn updates_packages(&self) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| step.action == Action::UpdateSystem)
+    }
+
+    /// Returns whether there's a copy of `/boot` from before the change.
+    pub(super) fn is_backed_up(&self, journal: &Journal) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| step.action == Action::BackUpBoot && journal.is_done(&step.id))
+    }
+
+    /// Returns whether what's left of the change sets a password from its hash, which isn't saved.
+    pub(super) fn needs_password_hash(&self, journal: &Journal) -> bool {
+        let mut left = self.steps.iter().filter(|step| !journal.is_done(&step.id));
+        left.any(|step| {
+            matches!(
+                step.action,
+                Action::CreateUser {
+                    password: PasswordSource::Hash,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Returns the change again, for continuing it.
+    pub(super) fn to_change(&self, plan_id: &str, resolved: Resolved) -> Change {
+        let plan = Plan::recorded(plan_id, &self.steps, &self.needs);
+        Change {
+            complete: Plan {
+                steps: self.after.steps.clone(),
+                ..plan.clone()
+            },
+            plan,
+            applied: self.after.clone(),
+            resolved,
+        }
+    }
+
     /// Returns whether the change creates an SSH key if there is none.
     pub(super) fn may_create_ssh_key(&self) -> bool {
         // Undoing never asks for a passphrase.
-        self.undoes.is_none()
-            && plan::may_create_ssh_key(&self.before.applied.config, &self.after.config)
+        self.undoes.is_none() && plan::may_create_ssh_key(self.before.config(), &self.after.config)
     }
 
     pub(super) fn new(number: u32, undoes: Option<u32>, before: State, change: &Change) -> Self {
@@ -125,7 +330,16 @@ impl Record {
 
     pub(super) fn save(&self, root: &Path) -> io::Result<()> {
         let text = serde_json::to_string_pretty(self)?;
-        private_file::write(&Self::folder(root, self.number).join(FILE_NAME), &text)
+        files::write_private(&Self::folder(root, self.number).join(FILE_NAME), &text)
+    }
+}
+
+/// Adds what isn't in a list yet, because an interrupted run may have added it.
+fn add_new(list: &mut Vec<String>, items: &[String]) {
+    for item in items {
+        if !list.contains(item) {
+            list.push(item.clone());
+        }
     }
 }
 
@@ -139,7 +353,7 @@ pub(super) fn unfinished(root: &Path, state: &State) -> io::Result<Option<(Recor
     let mut numbers = Vec::new();
     for entry in entries {
         let number = entry?.file_name().to_string_lossy().parse::<u32>().ok();
-        numbers.extend(number.filter(|number| *number > state.last_change));
+        numbers.extend(number.filter(|number| *number > state.last_change()));
     }
     numbers.sort_unstable();
     for number in numbers.into_iter().rev() {

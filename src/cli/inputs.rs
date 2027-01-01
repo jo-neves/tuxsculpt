@@ -2,7 +2,7 @@
 
 use std::{io::Read as _, time::Duration};
 
-use crate::{config::layers::Inputs, web};
+use crate::{config::layers::Inputs, release::web};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Far more than any config needs.

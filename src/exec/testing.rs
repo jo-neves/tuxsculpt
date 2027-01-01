@@ -6,10 +6,8 @@ use serde_json::{Value, json};
 
 use super::{
     Failure,
-    command::Files,
-    command::{Cmd, Runner},
+    command::{Cmd, Files, Runner},
 };
-
 use crate::{
     config::{Config, system::Firmware},
     detect::Hardware,

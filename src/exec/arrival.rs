@@ -11,8 +11,7 @@ use serde::Deserialize;
 
 use super::{
     Failure, Stop,
-    cancel::Cancel,
-    command::{Cmd, Runner, System},
+    command::{Cmd, Runner, System, cancel::Cancel},
 };
 use crate::{
     config::Config,

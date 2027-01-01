@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_with::skip_serializing_none;
 
-use super::check::Check;
-use super::text::{
-    AbsolutePath, CatalogId, CompilerFlags, FileMode, HttpsUrl, ItemName, LicenseName, PortageName,
-    UseFlag, UserName,
+use super::{
+    check::Check,
+    text::{
+        AbsolutePath, CatalogId, CompilerFlags, FileMode, HttpsUrl, ItemName, LicenseName,
+        PortageName, UseFlag, UserName,
+    },
 };
 
 /// The base distro. Can't be changed after install.

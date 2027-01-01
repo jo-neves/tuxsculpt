@@ -81,7 +81,7 @@ uvx tuxsculpt              # with uv, or: pip install tuxsculpt
 
 Or download it from [the releases](https://github.com/jo-neves/tuxsculpt/releases), for Linux, Windows and macOS, on x86-64 and ARM. The live ISO is there too.
 
-**To check a download,** compare it with `checksums.txt`. That list is signed: `minisign -Vm checksums.txt -p src/release.pub`, with [the key from this repo](src/release.pub).
+**To check a download,** compare it with `checksums.txt`. That list is signed: `minisign -Vm checksums.txt -p src/release/release.pub`, with [the key from this repo](src/release/release.pub).
 
 ### What works on each OS
 

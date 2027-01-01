@@ -2,7 +2,11 @@
 
 use std::io::{self, Write as _};
 
+#[cfg(target_os = "linux")]
+use super::reply::{FAILED, Reply};
 use super::text;
+#[cfg(target_os = "linux")]
+use crate::diagnostic::Diagnostic;
 use crate::{
     config::text::SecretRef,
     plan::{CodeKind, Mode, NeedKind, Plan},
@@ -94,6 +98,22 @@ pub(super) fn consent(
     }
     agreed.push(CONFIRM);
     Ok(Some(agreed))
+}
+
+#[cfg(target_os = "linux")]
+/// Asks for what the plan needs, as [`consent`] does. Fails with what to print when the questions
+/// can't be answered.
+pub(super) fn agree(
+    plan: &Plan,
+    other_way: String,
+    secrets: &mut Secrets,
+    agreed: Vec<&'static str>,
+) -> Result<Option<Vec<&'static str>>, Reply> {
+    consent(plan, agreed, Some(secrets), ask, ask_secret).map_err(|error| {
+        let message = format!("Couldn't read your answer: {error}.");
+        let problem = Diagnostic::general("terminal", message).fix(other_way);
+        Reply::failure(false, &[problem], FAILED)
+    })
 }
 
 /// Asks a question and returns the answer, trimmed. An empty one when there's no more input.

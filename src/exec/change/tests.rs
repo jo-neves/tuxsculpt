@@ -4,12 +4,11 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    catalog::Catalog,
+    catalog::{CATALOG_VERSION, Catalog},
     exec::{
         Format,
-        command::Cmd,
-        command::Files,
-        journal::Layout,
+        command::{Cmd, Files, Written},
+        session::journal::Layout,
         testing::{TODAY, apple_silicon, config, plan_for, resolved},
     },
     readiness::Secrets,
@@ -35,22 +34,23 @@ impl Computer {
             fs::create_dir_all(root.path().join(folder)).unwrap();
         }
         let (plan, resolved) = (plan_for(setup), resolved(setup));
-        let mut state = State::new(
+        let state = State::new(
             &plan,
             &resolved,
             Layout::default(),
             Files::new(),
             Software::default(),
         );
-        let packages = state.applied.packages(&[plan::Manager::Native]);
+        let applied = plan::Applied::new(&plan, &resolved.config);
+        let packages = applied.packages(&[plan::Manager::Native]);
         let packages: BTreeSet<_> = packages.into_iter().map(str::to_owned).collect();
-        let services = state.applied.services().into_iter().map(str::to_owned);
+        let services = applied.services().into_iter().map(str::to_owned);
         let services: BTreeSet<_> = services.collect();
-        state.software = Software {
+        let software = Software {
             packages: packages.clone(),
             services: services.clone(),
         };
-        state.save(root.path()).unwrap();
+        state.with_software(software).save(root.path()).unwrap();
         Self {
             root,
             packages: RefCell::new(packages),
@@ -96,6 +96,14 @@ impl Computer {
 
     fn state(&self) -> State {
         self.managed().state
+    }
+
+    /// Makes it look like the install wrote a file.
+    fn wrote(&self, path: &str, file: &Written) {
+        let state = self.root.path().join(&STATE_FILE[1..]);
+        let mut saved: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        saved["files"][path] = json!(file);
+        fs::write(state, saved.to_string()).unwrap();
     }
 
     fn has(&self, package: &str) -> bool {
@@ -298,7 +306,10 @@ fn an_app_is_replaced_and_comes_back() {
         before
     );
     let state = computer.state();
-    assert_eq!((state.changes.as_slice(), state.last_change), (&[][..], 2));
+    assert_eq!(
+        (state.changes.as_slice(), state.last_change()),
+        (&[][..], 2)
+    );
     assert_eq!(code(&computer.undo(None).unwrap_err()), "nothing_to_undo");
 }
 
@@ -651,7 +662,7 @@ fn a_removed_theme_leaves_the_environment_file_as_it_was() {
     computer.apply(&desktop);
     assert_eq!(text(), "EDITOR=nvim\n");
     let path = "/etc/environment";
-    assert!(!computer.state().files.contains_key(path));
+    assert!(computer.state().file(path).is_none());
 }
 
 #[test]
@@ -689,14 +700,12 @@ fn the_settings_of_a_removed_driver_go_before_the_initramfs_is_built() {
     let file = computer.root.path().join(&path[1..]);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "MODULES+=(nvidia)\n").unwrap();
-    let mut state = computer.state();
-    let written = crate::exec::command::Written {
+    let written = Written {
         steps: BTreeSet::from(["configure.graphics".to_owned()]),
         is_new: true,
-        digest: crate::exec::tracked::digest(&file).unwrap(),
+        digest: crate::exec::files::digest(&file).unwrap(),
     };
-    state.files.insert(path.to_owned(), written);
-    state.save(computer.root.path()).unwrap();
+    computer.wrote(path, &written);
     // Reading the disk fails here, right before the initramfs is built.
     let stop = computer.try_apply(&json!({})).unwrap_err();
     assert_eq!(stop.reason, Reason::Failed, "{stop:#?}");
@@ -710,14 +719,12 @@ fn the_settings_of_a_macs_keys_go_before_the_initramfs_is_built() {
     let file = computer.root.path().join(&path[1..]);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "options hid_apple fnmode=2\n").unwrap();
-    let mut state = computer.state();
-    let written = crate::exec::command::Written {
+    let written = Written {
         steps: BTreeSet::from(["configure.apple".to_owned()]),
         is_new: true,
-        digest: crate::exec::tracked::digest(&file).unwrap(),
+        digest: crate::exec::files::digest(&file).unwrap(),
     };
-    state.files.insert(path.to_owned(), written);
-    state.save(computer.root.path()).unwrap();
+    computer.wrote(path, &written);
     // Reading the disk fails here, right before the initramfs is built.
     let stop = computer.try_apply(&json!({})).unwrap_err();
     assert_eq!(stop.reason, Reason::Failed, "{stop:#?}");
@@ -991,9 +998,9 @@ fn a_rebuild_needs_consent_and_is_recorded_with_its_version() {
         .unwrap_err();
     assert!(stop.log.is_some(), "{stop:#?}");
     let (record, _) = computer.managed().unfinished().unwrap().unwrap();
-    let version = |applied: &plan::Applied| applied.config.kernel.clone().unwrap().version;
-    assert_eq!(version(&record.after).as_deref(), Some("7.3.12"));
-    assert_eq!(version(&record.before.applied).as_deref(), Some("7.3.11"));
+    let version = |state: &State| state.config().kernel.clone().unwrap().version;
+    assert_eq!(version(&record.interrupted()).as_deref(), Some("7.3.12"));
+    assert_eq!(version(&record.into_before()).as_deref(), Some("7.3.11"));
 }
 
 /// Makes it look like an older `tuxsculpt` installed this system, whose catalog had the app `vlc` as
@@ -1201,7 +1208,13 @@ impl Computer {
     }
 
     fn release(&self) -> String {
-        self.state().applied.config.distro.unwrap().release.unwrap()
+        self.state()
+            .config()
+            .distro
+            .clone()
+            .unwrap()
+            .release
+            .unwrap()
     }
 }
 
@@ -1573,7 +1586,7 @@ fn a_dropped_repo_without_the_new_release_is_turned_off() {
         assert_eq!(text.matches(off).count(), 1, "{text}");
         // It was turned off already, so the next upgrade leaves it alone.
         assert_eq!(
-            computer.state().repos_in_use(computer.root.path()),
+            repos_in_use(&computer.state(), computer.root.path()),
             BTreeSet::new()
         );
     }

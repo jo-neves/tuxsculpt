@@ -7,6 +7,32 @@ pub(super) mod kept;
 pub(super) mod mount;
 pub(crate) mod repair;
 
+use self::{
+    check::Facts,
+    fstab::Entry,
+    mount::Mounts,
+    repair::{OPEN_SOURCE_GRAPHICS, Repair},
+};
+use super::{
+    CONFIRM, FOLDER, Failure, MISSING_SECRET, Reason, Stop, TARGET,
+    command::{Cmd, Runner, System, cancel::Cancel, hide_secrets},
+    devices::{self, Access, Device},
+    files, is_root, needs_root, no_signals, prepare,
+    state::State,
+    target::{
+        EFI_VARIABLES, Installed, Installer, chroot::Chroot, distros::fedora,
+        hardware::graphics::NVIDIA_FILES,
+    },
+};
+use crate::{
+    config::{Config, system::DistroName},
+    detect::linux,
+    diagnostic::Diagnostic,
+    plan::Plan,
+    readiness::Secrets,
+    record::log,
+    resolve::{Resolved, resolve},
+};
 use std::{
     env,
     fs::{self, File},
@@ -17,31 +43,6 @@ use std::{
 
 use serde::Serialize;
 use serde_json::json;
-
-use self::{
-    check::Facts,
-    fstab::Entry,
-    mount::{Access, Mounts},
-    repair::{OPEN_SOURCE_GRAPHICS, Repair},
-};
-use super::{
-    CONFIRM, FOLDER, Failure, MISSING_SECRET, Reason, Stop, TARGET,
-    cancel::Cancel,
-    command::{Cmd, Runner, System, hide_secrets},
-    devices::{self, Device},
-    needs_root, no_signals, preflight, prepare, records,
-    state::State,
-    target::{EFI_VARIABLES, Installer, chroot::Chroot, fedora, graphics::NVIDIA_FILES},
-};
-use crate::{
-    config::{Config, system::DistroName},
-    detect::linux,
-    diagnostic::Diagnostic,
-    plan::{Mode, Plan},
-    readiness::Secrets,
-    record::log,
-    resolve::{Resolved, resolve},
-};
 
 /// Where a system is mounted while it's only looked at.
 pub(super) const LOOK: &str = "/run/tuxsculpt/rescue";
@@ -255,7 +256,7 @@ pub(crate) fn shell(
 
 /// Makes sure nothing else is changing a system.
 fn start(needs: &str) -> Result<super::lock::Lock, Stop> {
-    if !preflight::is_root() {
+    if !is_root() {
         return Err(Stop::not_ready(needs_root(needs)));
     }
     let lock = prepare()?;
@@ -455,12 +456,10 @@ impl Look<'_> {
         // One that a newer version wrote can still be repaired like any other system.
         let state = State::read(self.folder).ok().flatten();
         let (has_nvidia, has_changes) = state.as_ref().map_or((false, false), |state| {
-            let has_nvidia = NVIDIA_FILES
-                .iter()
-                .any(|file| state.files.contains_key(*file));
+            let has_nvidia = NVIDIA_FILES.iter().any(|file| state.file(file).is_some());
             (has_nvidia, !state.changes.is_empty())
         });
-        let applied = state.as_ref().map(|state| &state.applied.config);
+        let applied = state.as_ref().map(State::config);
         let has_fallback = applied.is_some_and(|config| with_fallback_kernel(config).is_some());
         let mut problems = check::problems(
             self.folder,
@@ -636,13 +635,13 @@ fn do_fixes(
             Fix::Undo => repair.undo()?,
             Fix::OpenSourceGraphics => {
                 if let Some(state) = state()? {
-                    let config = &state.applied.config;
+                    let config = state.config();
                     repair.apply(config, &OPEN_SOURCE_GRAPHICS, state.is_outdated())?;
                 }
             }
             Fix::FallbackKernel => {
                 if let Some(state) = state()?
-                    && let Some(config) = with_fallback_kernel(&state.applied.config)
+                    && let Some(config) = with_fallback_kernel(state.config())
                 {
                     repair.apply(&config, &[], state.is_outdated())?;
                 }
@@ -651,11 +650,16 @@ fn do_fixes(
             Fix::Bootloader => match state()
                 .ok()
                 .flatten()
-                .and_then(|state| Some((known(&state)?, state.layout)))
+                .and_then(|state| Some((known(&state)?, state.layout())))
             {
                 Some(((plan, resolved), layout)) => {
-                    let mut installer = Installer::new(runner, &resolved, &plan, secrets);
-                    repair.known_bootloader(&mut installer, &layout)?;
+                    let known = Installed {
+                        layout,
+                        may_create_ssh_key: false,
+                    };
+                    let mut installer =
+                        Installer::for_installed(runner, &resolved, &plan, secrets, known);
+                    repair.known_bootloader(&mut installer)?;
                 }
                 None => repair.bootloader()?,
             },
@@ -719,21 +723,10 @@ fn doing(fix: Fix) -> &'static str {
 /// Returns what `tuxsculpt` planned for a system it installed. `None` when its disk isn't in this
 /// computer under the same name, or this version doesn't understand the config anymore.
 fn known(state: &State) -> Option<(Plan, Resolved)> {
-    let resolved = resolve(&state.applied.config, linux::detect().ok().as_ref())?;
+    let resolved = resolve(state.config(), linux::detect().ok().as_ref())?;
     // Without the hardware, the config's disk isn't here.
     resolved.hardware.as_ref()?;
-    let plan = Plan {
-        mode: Mode::Manage,
-        plan_id: state.applied.plan_id.clone(),
-        catalog_version: crate::catalog::CATALOG_VERSION,
-        erases_data: false,
-        disks: Vec::new(),
-        steps: state.applied.steps.clone(),
-        runs_code: Vec::new(),
-        needs: Vec::new(),
-        warnings: Vec::new(),
-    };
-    Some((plan, resolved))
+    Some((state.to_plan(), resolved))
 }
 
 /// Reads a text file of the system in `root`. `None` when it's a link to somewhere outside.
@@ -741,7 +734,7 @@ fn read_inside(root: &Path, path: &str) -> Option<String> {
     let real = fs::canonicalize(root.join(path)).ok()?;
     let root = fs::canonicalize(root).ok()?;
     real.starts_with(root)
-        .then(|| records::read_file(&real).ok())
+        .then(|| files::read_file(&real).ok())
         .flatten()
 }
 
@@ -1255,8 +1248,7 @@ mod tests {
                 has_t2: false,
             };
             let mut installer = Installer::new(&runner, &resolved, &plan, &secrets);
-            let result =
-                repair.known_bootloader(&mut installer, &crate::exec::journal::Layout::default());
+            let result = repair.known_bootloader(&mut installer);
             assert_eq!(result.is_err(), fails, "{result:?}");
             runner.find("mkinitcpio --allpresets");
             let last = runner.lines().pop().unwrap();

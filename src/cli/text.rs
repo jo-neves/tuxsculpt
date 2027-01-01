@@ -2,10 +2,6 @@
 
 use std::fmt::Write as _;
 
-use super::{
-    asahi::Prepared,
-    host::{Restart, Stick},
-};
 use crate::{
     catalog::Explanation,
     config::text::Size,
@@ -14,8 +10,8 @@ use crate::{
     host::Undone,
     plan::{Action, AffectedDisk, CodeKind, Need, PartitionFate, Plan, RunsCode},
     record::report::{ISSUE_FORM, Report},
+    release::update::Updated,
     text::{count, size},
-    update::Updated,
 };
 
 #[cfg(target_os = "linux")]
@@ -24,7 +20,7 @@ use crate::{
         Changed, Differences, GitSetup, Outcome, Status,
         rescue::{Repaired, Survey},
     },
-    update::Newest,
+    release::update::Newest,
 };
 
 // Writing to a string can't fail, so the results of `write!` are ignored below.
@@ -548,7 +544,7 @@ fn runs_code(code: &[RunsCode]) -> String {
     text
 }
 
-fn need_line(need: &Need) -> String {
+pub(super) fn need_line(need: &Need) -> String {
     match (&need.provide_with, &need.path) {
         (Some(with), _) => format!("{with}: {}", need.reason),
         (None, Some(path)) => format!(
@@ -563,35 +559,6 @@ fn need_line(need: &Need) -> String {
 pub(super) fn disk_name(disk: &Disk) -> String {
     let model = disk.model.as_deref().unwrap_or("no name");
     format!("{} ({model}, {})", disk.path, size(disk.size_bytes))
-}
-
-/// Says how the install continues after a restart.
-pub(super) fn restart(restart: &Restart) -> String {
-    let mut text = "Everything is ready. Restart this computer to install Linux.\n".to_owned();
-    if restart.choose_at_start {
-        text.push_str("Hold Option (⌥) while the Mac starts, then choose \"EFI Boot\".\n");
-    }
-    if restart.is_t2 {
-        text.push_str("Before that, allow it once: hold Command (⌘) and R while the Mac starts, open Startup Security Utility, and choose \"No Security\".\n");
-    }
-    text.push_str("The installer asks for your passwords, unless you included them.\n");
-    text.push_str(
-        "Changed your mind? Run \"tuxsculpt prepare-dualboot --undo --yes\" before you restart.\n",
-    );
-    text
-}
-
-/// Says how to use a finished USB stick.
-pub(super) fn stick(stick: &Stick) -> String {
-    let next = if stick.has_config {
-        "The wizard then opens with your answers."
-    } else {
-        "The wizard then opens."
-    };
-    format!(
-        "{} is ready. Restart the computer you want to install, and choose the USB stick in its boot menu. {next}\n",
-        stick.device
-    )
 }
 
 /// Says how to use the room that was made.
@@ -611,26 +578,6 @@ pub(super) const fn room_undone(undone: Undone) -> &'static str {
             "The temporary partition is gone. The room for Linux stays, because it's in use or the system can't grow into it.\n"
         }
     }
-}
-
-/// Says what to do after Asahi's installer, which turns the Mac off when it's done.
-pub(super) fn prepared(prepared: &Prepared) -> String {
-    let mut text = format!(
-        "Asahi's installer starts now, and asks its own questions. Choose to make macOS smaller, then to install Fedora.\n\n\
-         Write this down, because the Mac turns off at the end:\n\
-         1. Do what the installer says about holding the power button. Linux doesn't start without it.\n\
-         2. On the first start, Fedora asks a few questions. Only set a root password.\n\
-         3. Sign in as root, connect to the internet with \"nmtui\", and run:\n     {}\n",
-        prepared.then_run
-    );
-    if !prepared.needs.is_empty() {
-        text.push_str("\nWhat that command needs:\n");
-        for need in &prepared.needs {
-            let _ = writeln!(text, "  {}", need_line(need));
-        }
-    }
-    text.push('\n');
-    text
 }
 
 pub(super) fn updated(updated: &Updated, is_managed: bool) -> String {

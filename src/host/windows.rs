@@ -8,7 +8,7 @@ use super::{
     Temporary,
     media::{HANDOVER, LABEL},
 };
-use crate::{diagnostic::Diagnostic, powershell};
+use crate::{diagnostic::Diagnostic, programs::powershell};
 
 const SYSTEM: &str = include_str!("windows/system.ps1");
 const RESIZE: &str = include_str!("windows/resize.ps1");

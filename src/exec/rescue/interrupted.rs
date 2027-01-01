@@ -2,10 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{
-    ROOT_SUBVOLUMES,
-    mount::{Access, Mounts},
-};
+use super::{ROOT_SUBVOLUMES, mount::Mounts};
 use crate::{
     config::{
         Config,
@@ -16,8 +13,8 @@ use crate::{
     exec::{
         Failure, INSTALLED_FOLDER, MISSING_SECRET,
         command::Runner,
-        devices::{self, Device},
-        journal::Journal,
+        devices::{self, Access, Device},
+        session::journal::Journal,
     },
     readiness::Secrets,
 };
@@ -156,7 +153,7 @@ mod tests {
     use crate::{
         config::system::Firmware,
         exec::{
-            journal::Layout,
+            session::journal::Layout,
             testing::{Recorder, TODAY, resolved, windows_computer},
         },
     };

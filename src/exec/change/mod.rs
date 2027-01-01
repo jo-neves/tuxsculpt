@@ -1,8 +1,42 @@
 //! Changes a system that `tuxsculpt` installed, and goes back to how it was before.
 
 mod changer;
+mod drift;
 mod record;
 
+use self::{
+    changer::{Changer, has_mirrors, moved_ubuntu, unreadable},
+    drift::{edited_files, repos_in_use},
+    record::{Originals, Record, originals, unfinished},
+};
+use super::{
+    Failure, GitSetup, IN_CONFIG, Reason, Request, Stop, agreed_to,
+    command::{Runner, System, cancel::Cancel, tracked::Tracked},
+    is_root, needs_root,
+    preflight::{self, LookUp},
+    prepare,
+    session::{
+        Awake, Session,
+        journal::{self, Journal},
+        progress,
+    },
+    state::{BACKUPS, Conditions, STATE_FILE, Software, State},
+    target::{
+        Installed, Installer,
+        boot::snapshots,
+        chroot::Chroot,
+        distros::{apt, inventory, upgrade},
+    },
+};
+use crate::{
+    config::Config,
+    detect::{Hardware, linux},
+    diagnostic::Diagnostic,
+    plan::{self, Action, Change, Mode, Plan, Recorded},
+    readiness::support,
+    record::log,
+    resolve::{Resolved, resolve},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -11,36 +45,8 @@ use std::{
 
 use jiff::{Timestamp, Zoned, civil::Date};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
-use self::{
-    changer::{Changer, has_mirrors, moved_ubuntu, unreadable},
-    record::{Originals, Record, originals, unfinished},
-};
-use super::{
-    Failure, GitSetup, IN_CONFIG, Reason, Request, Stop, agreed_to,
-    cancel::Cancel,
-    command::{Runner, System},
-    journal::{self, Journal},
-    needs_root,
-    preflight::{self, LookUp},
-    prepare, progress,
-    session::{Awake, Session},
-    state::{BACKUPS, STATE_FILE, Software, State},
-    target::{Installer, apt, chroot::Chroot, init::is_enabled, inventory, snapshots, upgrade},
-    tracked::Tracked,
-};
-use crate::{
-    catalog::CATALOG_VERSION,
-    config::Config,
-    detect::{Hardware, linux},
-    diagnostic::Diagnostic,
-    plan::{self, Action, Applied, Change, Mode, PasswordSource, Plan, Recorded},
-    readiness::support,
-    record::log,
-    resolve::{Resolved, resolve},
-    text::hex,
-};
+pub(crate) use self::drift::Drift;
 
 const RESUME: &str = "Run \"tuxsculpt apply --resume\" to continue, or \"tuxsculpt undo\" to go back. You can also leave the system as it is.";
 const RESUME_UNDO: &str = "Run \"tuxsculpt undo\" again to continue.";
@@ -90,6 +96,23 @@ pub(crate) struct Changed {
     pub(crate) log: Option<PathBuf>,
 }
 
+impl Changed {
+    /// Returns the result of a plan without steps.
+    fn nothing(plan: &Plan) -> Self {
+        Self {
+            did_change: false,
+            plan_id: plan.plan_id.clone(),
+            change: None,
+            kept: Vec::new(),
+            turned_off_repos: Vec::new(),
+            warnings: Vec::new(),
+            git: None,
+            reboot_required: false,
+            log: None,
+        }
+    }
+}
+
 /// What a system is supposed to be, and what differs.
 #[derive(Debug, Serialize)]
 pub(crate) struct Status {
@@ -111,40 +134,6 @@ pub(crate) struct Status {
 
 /// A plan, or why there is none.
 type Planned = Result<Plan, Vec<Diagnostic>>;
-
-/// What changed outside `tuxsculpt`.
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct Drift {
-    pub(crate) packages: Differences,
-    pub(crate) services: Differences,
-    /// The files that `tuxsculpt` wrote and that were edited or removed.
-    pub(crate) files: Vec<String>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct Differences {
-    pub(crate) added: Vec<String>,
-    pub(crate) removed: Vec<String>,
-}
-
-impl Differences {
-    fn between(expected: &BTreeSet<String>, found: &BTreeSet<String>) -> Self {
-        Self {
-            added: found.difference(expected).cloned().collect(),
-            removed: expected.difference(found).cloned().collect(),
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty()
-    }
-}
-
-impl Drift {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.packages.is_empty() && self.services.is_empty() && self.files.is_empty()
-    }
-}
 
 /// A change with everything needed to run it.
 struct Job {
@@ -210,7 +199,8 @@ pub(super) fn managed<'a>(
     };
     // Reading the packages and services needs no root access.
     if is_new {
-        managed.state.software = managed.software()?;
+        let software = managed.software()?;
+        managed.state = managed.state.with_software(software);
     }
     Ok(Some(managed))
 }
@@ -253,7 +243,7 @@ fn is_for(state: &State, config: &Config) -> bool {
     let Some(disk) = &config.disk else {
         return true;
     };
-    let known = state.applied.config.disk.as_ref();
+    let known = state.config().disk.as_ref();
     let same_target =
         disk.target.is_none() || known.is_some_and(|known| known.target == disk.target);
     let path = |disk: &crate::config::storage::Disk| disk.image.as_ref()?.path.clone();
@@ -269,7 +259,7 @@ fn not_managed() -> Diagnostic {
 /// Deletes what `tuxsculpt` remembers about this computer's system, and nothing else. Also works when
 /// the state can't be read.
 pub(crate) fn forget(agreed: &[&'static str]) -> Result<(), Stop> {
-    if !preflight::is_root() {
+    if !is_root() {
         return Err(Stop::not_ready(needs_root(
             "Deleting what tuxsculpt remembers needs root access.",
         )));
@@ -311,11 +301,15 @@ impl Managed<'_> {
     /// change didn't finish, so nobody answers questions for nothing.
     pub(super) fn into_planner(self) -> Result<impl Fn(&Config) -> Planned + use<>, Stop> {
         self.is_ready()?;
-        let edited = self.state.edited_files(&self.root);
-        let (applied, hardware, today) = (self.state.applied, self.hardware, self.today);
+        let edited = edited_files(&self.state, &self.root);
+        let (state, hardware, today) = (self.state, self.hardware, self.today);
         Ok(move |config: &Config| {
-            plan::change(&applied, config, hardware.as_ref(), &edited, today)
-                .map(|change| change.plan)
+            let now = Conditions {
+                hardware: hardware.as_ref(),
+                edited: &edited,
+                today,
+            };
+            state.change_to(config, &now).map(|change| change.plan)
         })
     }
 
@@ -358,15 +352,18 @@ impl Managed<'_> {
         self.change(config).map(|change| change.plan)
     }
 
+    fn conditions<'c>(&'c self, edited: &'c BTreeMap<String, Vec<String>>) -> Conditions<'c> {
+        Conditions {
+            hardware: self.hardware.as_ref(),
+            edited,
+            today: self.today,
+        }
+    }
+
     fn change(&self, config: &Config) -> Result<Change, Stop> {
-        plan::change(
-            &self.state.applied,
-            config,
-            self.hardware.as_ref(),
-            &self.state.edited_files(&self.root),
-            self.today,
-        )
-        .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
+        let edited = edited_files(&self.state, &self.root);
+        let change = self.state.change_to(config, &self.conditions(&edited));
+        change.map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
     }
 
     /// Plans what this version sets up in another way than the one that changed the system last.
@@ -380,7 +377,7 @@ impl Managed<'_> {
         if let Some(config) = config {
             return self.change(config);
         }
-        self.change(&self.state.applied.config).map_err(|mut stop| {
+        self.change(self.state.config()).map_err(|mut stop| {
             const OTHER: &str = "To change the config first, get it from \"config\" in \"tuxsculpt status --json\", then use \"tuxsculpt migrate -c <config>\".";
             for problem in stop.problems.iter_mut().filter(|problem| problem.is_error()) {
                 let fix = problem.fix.take().map_or_default(|fix| fix + " ");
@@ -398,10 +395,8 @@ impl Managed<'_> {
         let changed = self.start(self.job(change, None), request)?;
         if let Some(applied) = applied.filter(|_| self.state.is_outdated()) {
             self.back_up()?;
-            let mut state = self.state.clone();
-            state.applied = applied;
-            state.catalog_version = CATALOG_VERSION;
-            state
+            self.state
+                .migrated(applied)
                 .save(&self.root)
                 .map_err(|error| state_not_saved(&error))?;
         }
@@ -426,18 +421,18 @@ impl Managed<'_> {
     }
 
     fn upgraded(&self, release: Option<&str>) -> Result<Change, Stop> {
-        let applied = &self.state.applied;
-        let edited = self.state.edited_files(&self.root);
-        let hardware = self.hardware.as_ref();
-        let repos = self.state.repos_in_use(&self.root);
-        let change = plan::upgrade(applied, release, hardware, &edited, self.today, &repos)
+        let edited = edited_files(&self.state, &self.root);
+        let repos = repos_in_use(&self.state, &self.root);
+        let change = self
+            .state
+            .upgrade_to(release, &repos, &self.conditions(&edited))
             .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))?;
         if let Some(change) = change {
             return Ok(change);
         }
         // Nothing to upgrade, which is a change without steps.
         self.is_migrated()?;
-        self.change(&applied.config)
+        self.change(self.state.config())
     }
 
     /// Keeps a copy of a state that this version replaces.
@@ -455,25 +450,20 @@ impl Managed<'_> {
     pub(crate) fn status(&self) -> Result<Status, Stop> {
         let state = &self.state;
         let found = self.software()?;
-        let expected = &state.software;
         Ok(Status {
             version: state.version.clone(),
             installed: state.installed,
             changed: state.changed,
-            config: state.applied.config.clone(),
+            config: state.config().clone(),
             changes: state.changes.clone(),
             needs_migration: state.is_outdated(),
             unfinished: self.unfinished()?.map(|(record, _)| record.number),
-            drift: Drift {
-                packages: Differences::between(&expected.packages, &found.packages),
-                services: Differences::between(&expected.services, &found.services),
-                files: state.edited_files(&self.root).into_keys().collect(),
-            },
+            drift: Drift::of(state, &self.root, &found),
         })
     }
 
     fn software(&self) -> Result<Software, Stop> {
-        let config = &self.state.applied.config;
+        let config = self.state.config();
         let resolved = resolve(config, self.hardware.as_ref()).ok_or_else(|| {
             let message = "The saved config can't be used anymore.".to_owned();
             Stop::not_ready(Diagnostic::general("invalid_state", message))
@@ -524,26 +514,16 @@ impl Managed<'_> {
 
     fn rebuilt(&self, version: Option<&str>) -> Result<Change, Stop> {
         self.is_migrated()?;
-        let applied = &self.state.applied;
-        let Some(before) = applied.without_compiled_kernel() else {
+        let edited = edited_files(&self.state, &self.root);
+        let now = self.conditions(&edited);
+        let Some(change) = self.state.compile_kernel(version, &now) else {
             let message = "This system's kernel wasn't compiled from source.".to_owned();
             let problem = Diagnostic::general("no_compiled_kernel", message);
             return Err(Stop::not_ready(problem.fix(
                 "To compile one, set \"build\" to \"source\" under \"kernel\" in the config, and apply it.",
             )));
         };
-        let mut config = applied.config.clone();
-        if let (Some(kernel), Some(version)) = (&mut config.kernel, version) {
-            kernel.version = Some(version.to_owned());
-        }
-        plan::change(
-            &before,
-            &config,
-            self.hardware.as_ref(),
-            &self.state.edited_files(&self.root),
-            self.today,
-        )
-        .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
+        change.map_err(|problems| Stop::new(Reason::InvalidConfig, problems))
     }
 
     /// Plans going back to before change `number`, or before the last one.
@@ -557,7 +537,7 @@ impl Managed<'_> {
     }
 
     fn job(&self, change: Change, undoes: Option<u32>) -> Job {
-        let number = self.state.last_change + 1;
+        let number = self.state.last_change() + 1;
         let record = Record::new(number, undoes, self.state.clone(), &change);
         self.job_for(change, record)
     }
@@ -577,20 +557,19 @@ impl Managed<'_> {
         let unfinished = self.unfinished()?;
         let half_done = match unfinished {
             // Going back again would only repeat it.
-            Some((record, journal)) if record.undoes.is_some() => {
+            Some((record, journal)) if record.is_undo() => {
                 return resume(record, journal, None);
             }
             other => other,
         };
         // Without its copy of /boot, going back to the snapshot would leave nothing to start.
-        let is_backed_up = half_done.as_ref().is_none_or(|(record, journal)| {
-            let mut steps = record.steps.iter();
-            steps.any(|step| step.action == Action::BackUpBoot && journal.is_done(&step.id))
-        });
+        let is_backed_up = half_done
+            .as_ref()
+            .is_none_or(|(record, journal)| record.is_backed_up(journal));
         let half_done = half_done.map(|(record, _)| record);
         let last = half_done
             .as_ref()
-            .map_or(self.state.last_change, |record| record.number);
+            .map_or(self.state.last_change(), |record| record.number);
         let mut possible = self.state.changes.clone();
         possible.extend(half_done.as_ref().map(|record| record.number));
         let Some(first) = number.or_else(|| possible.last().copied()) else {
@@ -618,42 +597,39 @@ impl Managed<'_> {
             files: files.keys().cloned().collect(),
             updated_packages: self.updated_packages(first, last)?,
         };
-        let after = half_done
+        let now = half_done
             .as_ref()
-            .map_or(&self.state.applied, |record| &record.after);
-        let mut edited = self.state.edited_files(&self.root);
+            .map_or_else(|| self.state.clone(), Record::interrupted);
+        let mut edited = edited_files(&self.state, &self.root);
         if let Some(record) = &half_done {
             // The change itself wrote these.
             let written = self.originals(record.number, record.number)?;
             edited.retain(|path, _| !written.contains_key(path));
         }
-        let (goal, hardware) = (&target.before.applied, self.hardware.as_ref());
         let has_snapshot =
             first == last && is_backed_up && self.has_snapshot(&target, half_done.is_some())?;
         if !has_snapshot {
-            self.has_packages_of(goal, half_done.as_ref())?;
+            self.has_packages_from_before(&target, half_done.as_ref())?;
         }
-        let change = if has_snapshot {
-            plan::restore(after, goal, first, hardware, &recorded, &edited, self.today)
-        } else {
-            plan::undo(after, goal, hardware, &recorded, &edited, self.today)
-        };
+        let change = target.go_back(&now, has_snapshot, &recorded, &self.conditions(&edited));
         let change = change.map_err(|problems| Stop::new(Reason::NotReady, problems))?;
         let record = Record::new(last + 1, Some(first), self.state.clone(), &change);
         Ok(self.job_for(change, record))
     }
 
-    /// Refuses to go back to `goal` when the packages are from another release of the distro. Nothing
-    /// installs older ones. `half_done` is the change that didn't finish.
-    fn has_packages_of(&self, goal: &Applied, half_done: Option<&Record>) -> Result<(), Stop> {
-        let release = |applied: &Applied| applied.config.distro.clone()?.release;
+    /// Refuses to go back to before `target` when the packages are from another release of the distro.
+    /// Nothing installs older ones. `half_done` is the change that didn't finish.
+    fn has_packages_from_before(
+        &self,
+        target: &Record,
+        half_done: Option<&Record>,
+    ) -> Result<(), Stop> {
         let is_new = half_done.is_some_and(|record| {
-            let next = release(&record.after);
-            next != release(&record.before.applied)
-                && (record.has_new_release
-                    || next.is_some_and(|next| upgrade::is_installed(&self.root, &next)))
+            record.new_release().is_some_and(|next| {
+                record.has_new_release || upgrade::is_installed(&self.root, &next)
+            })
         });
-        if !is_new && release(&self.state.applied) == release(goal) {
+        if !is_new && target.had_release(self.state.release()) {
             return Ok(());
         }
         let message = "This system has the packages of another release since then, and there's no snapshot to go back to.";
@@ -679,8 +655,7 @@ impl Managed<'_> {
     /// Returns whether one of the changes from `first` to `last` updated every package.
     fn updated_packages(&self, first: u32, last: u32) -> Result<bool, Stop> {
         for number in first..=last {
-            let steps = self.record(number)?.steps;
-            if steps.iter().any(|step| step.action == Action::UpdateSystem) {
+            if self.record(number)?.updates_packages() {
                 return Ok(true);
             }
         }
@@ -694,17 +669,16 @@ impl Managed<'_> {
         for number in target.number..=last {
             services.extend(self.record(number)?.turned_off);
         }
-        let were_on = target.software.as_ref().map(|software| &software.services);
         let services = services
             .into_iter()
-            .filter(|service| were_on.is_some_and(|on| is_enabled(on, service)));
+            .filter(|service| target.was_on(service));
         Ok(services.collect())
     }
 
     /// Returns whether going back to the snapshot of a change loses nothing that happened since.
     fn has_snapshot(&self, record: &Record, is_unfinished: bool) -> Result<bool, Stop> {
         // A change that removes Snapper leaves its snapshots behind, and nothing to use them with.
-        if !plan::takes_snapshots(&record.after.config) {
+        if !record.keeps_snapshots() {
             return Ok(false);
         }
         let Some(number) = record.snapshot else {
@@ -719,16 +693,15 @@ impl Managed<'_> {
         if is_unfinished {
             return Ok(true);
         }
-        let (Some(after), Some(versions)) = (record.snapshot_after, &record.versions) else {
+        let Some(after) = record.snapshot_after else {
             return Ok(false);
         };
-        let distro = record.before.applied.config.distro.as_ref();
+        let distro = self.state.config().distro.as_ref();
         let Some(distro) = distro.and_then(|distro| distro.name) else {
             return Ok(false);
         };
         let now = inventory::versions(chroot, distro).map_err(stop)?;
-        Ok(*versions == hex(&Sha256::digest(now))
-            && snapshots::is_there(chroot, after).map_err(stop)?)
+        Ok(record.left_versions(&now) && snapshots::is_there(chroot, after).map_err(stop)?)
     }
 
     /// Saves the state of a system that Asahi's installer just set up. Continuing and undoing start
@@ -770,7 +743,7 @@ impl Managed<'_> {
             Failure::Cancelled => Stop::new(Reason::Cancelled, vec![cancelled(record)]),
             Failure::Problem(problem) => Stop::not_ready(*problem),
         })?;
-        let before = &record.before.applied.config;
+        let before = self.state.config();
         let updates = left
             .steps
             .iter()
@@ -799,23 +772,13 @@ impl Managed<'_> {
         let unsupported = support::unsupported(&change.complete, &change.resolved, journal.date);
         // Going back without installing anything also works when the old release has ended.
         let only_goes_back =
-            restores_snapshot(plan) || (record.undoes.is_some() && !preflight::uses_network(plan));
+            restores_snapshot(plan) || (record.is_undo() && !preflight::uses_network(plan));
         if !unsupported.is_empty() && !only_goes_back {
             return Err(Stop::new(Reason::NotReady, unsupported));
         }
         agreed_to(plan, request, !plan.steps.is_empty())?;
         if plan.steps.is_empty() {
-            return Ok(Changed {
-                did_change: false,
-                plan_id: plan.plan_id.clone(),
-                change: None,
-                kept: Vec::new(),
-                turned_off_repos: Vec::new(),
-                warnings: Vec::new(),
-                git: None,
-                reboot_required: false,
-                log: None,
-            });
+            return Ok(Changed::nothing(plan));
         }
         let until_restart = self.until_restart(&change);
         if until_restart.is_some() {
@@ -842,25 +805,32 @@ impl Managed<'_> {
         start_log(&folder, plan, record.number, is_resumed);
         let goal = undoes.map(|first| {
             let target = self.record(first)?;
-            Ok((target.before, self.originals(first, record.number - 1)?))
+            Ok((
+                target.into_before(),
+                self.originals(first, record.number - 1)?,
+            ))
         });
         let goal = goal.transpose()?;
         let _awake = Awake::start("Changing the system");
         let files = journal.files.clone();
         let tracked = Tracked::this_system(self.runner, &self.root, folder.join("files"), files);
-        let mut installer = Installer::new(
+        let installer = Installer::for_installed(
             &tracked,
             &change.resolved,
             &change.complete,
             request.secrets,
+            Installed {
+                layout: self.state.layout(),
+                may_create_ssh_key: record.may_create_ssh_key(),
+            },
         );
-        installer.set_may_create_ssh_key(record.may_create_ssh_key());
         let session = Session {
             work: Changer {
                 installer,
                 tracked: &tracked,
                 change: &change,
                 root: &self.root,
+                before: &self.state,
                 record: record.clone(),
                 goal,
                 look_up: self.look_up,
@@ -881,12 +851,12 @@ impl Managed<'_> {
             did_change: true,
             plan_id: plan.plan_id.clone(),
             change: Some(done.record.number),
-            kept: done.record.kept,
-            warnings: if done.record.undoes.is_some() {
+            warnings: if done.record.is_undo() {
                 plan.warnings.clone()
             } else {
                 Vec::new()
             },
+            kept: done.record.kept,
             turned_off_repos: done.record.turned_off_repos,
             git: done.installer.into_git_setup(),
             reboot_required: until_restart.is_some(),
@@ -933,7 +903,7 @@ fn none_unfinished(unfinished: Option<(Record, Journal)>) -> Result<(), Stop> {
         return Ok(());
     };
     let message = format!("Change {} didn't finish.", record.number);
-    let fix = if record.undoes.is_some() {
+    let fix = if record.is_undo() {
         RESUME_UNDO
     } else {
         RESUME
@@ -945,24 +915,23 @@ fn none_unfinished(unfinished: Option<(Record, Journal)>) -> Result<(), Stop> {
 /// Plans the rest of an unfinished change, from what it recorded.
 fn resume(record: Record, journal: Journal, config: Option<&Config>) -> Result<Job, Stop> {
     // Passwords aren't changed when going back.
-    let config = config.filter(|_| record.undoes.is_none());
-    let is_left = |step: &&plan::Step| !journal.is_done(&step.id);
-    let needs_hash = record.steps.iter().filter(is_left).any(|step| {
-        let Action::CreateUser { password, .. } = step.action else {
-            return false;
-        };
-        password == PasswordSource::Hash
-    });
-    if needs_hash && config.is_none() {
+    let config = config.filter(|_| !record.is_undo());
+    if record.needs_password_hash(&journal) && config.is_none() {
         let problem = super::needs_config();
         return Err(Stop::new(Reason::NeedsConfirmation, vec![problem]));
     }
-    let hardware = journal.hardware.as_ref();
     let resolved = match config {
         Some(config) => {
             let edited = BTreeMap::new();
-            let from = &record.before.applied;
-            let change = plan::change(from, config, hardware, &edited, journal.date)
+            let change = journal
+                .plan_again(Some(config), |config, hardware, today| {
+                    let now = Conditions {
+                        hardware: hardware.as_ref(),
+                        edited: &edited,
+                        today,
+                    };
+                    record.change_to(config, &now)
+                })
                 .map_err(|problems| Stop::new(Reason::InvalidConfig, problems))?;
             if change.plan.plan_id != journal.plan_id {
                 let message = "The unfinished change had another plan, so it can't be continued with this config.";
@@ -973,33 +942,16 @@ fn resume(record: Record, journal: Journal, config: Option<&Config>) -> Result<J
             }
             Some(change.resolved)
         }
-        None => resolve(&journal.config, hardware),
+        None => journal.plan_again(None, |config, hardware, _| {
+            resolve(config, hardware.as_ref())
+        }),
     };
     let resolved = resolved.ok_or_else(|| {
         let message = "What the unfinished change did can't be used anymore.".to_owned();
         Stop::not_ready(Diagnostic::general("invalid_change", message))
     })?;
-    let plan = Plan {
-        mode: Mode::Manage,
-        plan_id: journal.plan_id.clone(),
-        catalog_version: CATALOG_VERSION,
-        erases_data: false,
-        disks: Vec::new(),
-        steps: record.steps.clone(),
-        runs_code: Vec::new(),
-        needs: record.needs.clone(),
-        warnings: Vec::new(),
-    };
     Ok(Job {
-        change: Change {
-            complete: Plan {
-                steps: record.after.steps.clone(),
-                ..plan.clone()
-            },
-            plan,
-            applied: record.after.clone(),
-            resolved,
-        },
+        change: record.to_change(&journal.plan_id, resolved),
         record,
         journal,
         is_resumed: true,

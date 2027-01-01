@@ -2,7 +2,7 @@
 
 use std::{fmt::Write as _, num::NonZeroU16};
 
-use super::{chroot::Chroot, gentoo, init::enable_systemd_only, ufw};
+use super::{chroot::Chroot, init::enable_systemd_only, ufw};
 use crate::{
     config::{
         hardware::{Network, NetworkManager},
@@ -18,6 +18,8 @@ use crate::{
     resolve::{DEFAULT_SWAP_FILE_GIB, Resolved},
 };
 
+/// The variables of every session.
+pub(in crate::exec) const ENVIRONMENT: &str = "/etc/environment";
 const SSH_PORT: u16 = 22;
 const SWAP_FILE: &str = "/swapfile";
 pub(in crate::exec) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
@@ -373,7 +375,7 @@ pub(in crate::exec) fn configure_security(
         let rules = match distro {
             DistroName::Fedora => "/etc/sysconfig/nftables.conf",
             DistroName::Alpine => "/etc/nftables.nft",
-            DistroName::Gentoo => gentoo::FIREWALL_RULES,
+            DistroName::Gentoo => "/var/lib/nftables/rules-save",
             DistroName::Arch | DistroName::Debian | DistroName::Ubuntu => "/etc/nftables.conf",
         };
         let text = firewall_rules(ssh, finds_printers) + tor_rules;

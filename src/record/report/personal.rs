@@ -4,11 +4,14 @@ use std::{fs, process::Command};
 
 use serde_json::Value;
 
-use crate::record::{
-    redact::{Kind, split_partition},
-    secret,
+use crate::{
+    config::Config,
+    detect::Hardware,
+    record::{
+        redact::{Kind, split_partition},
+        secret,
+    },
 };
-use crate::{config::Config, detect::Hardware};
 
 /// The config fields that say who the user is. `*` stands for every item in a list. Addresses,
 /// home folders and disk names are found by their form, wherever they are.

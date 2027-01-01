@@ -1,15 +1,12 @@
 //! Installs a system by running the steps of a plan.
 
 pub(crate) mod arrival;
-mod cancel;
 mod change;
 mod command;
 mod devices;
-mod journal;
-mod lock;
+mod files;
+pub(crate) mod migrate;
 mod preflight;
-mod private_file;
-mod progress;
 mod records;
 pub(crate) mod rescue;
 mod session;
@@ -18,8 +15,6 @@ mod target;
 #[cfg(test)]
 pub(crate) mod testing;
 pub(crate) mod toolbox;
-mod tools;
-mod tracked;
 
 use std::{
     fs,
@@ -32,20 +27,21 @@ use serde::Serialize;
 
 #[cfg(test)]
 pub(crate) use self::change::Drift;
-use self::{
-    cancel::Cancel,
-    command::{Runner, System},
-    journal::Journal,
-    lock::{Lock, LockError},
-    session::{Session, Work as _},
-    target::Installer,
-    tracked::Tracked,
-};
 pub(crate) use self::{
-    change::{Changed, Differences, Status, forget},
-    progress::Format,
+    change::{Changed, Status, forget},
     records::{from_disk, from_this_computer},
-    target::git::GitSetup,
+    session::progress::Format,
+    state::Differences,
+    target::users::git::GitSetup,
+};
+use self::{
+    command::{Runner, System, cancel::Cancel, tracked::Tracked},
+    session::{
+        Session, Work as _,
+        journal::{self, Journal},
+        lock::{self, Lock, LockError},
+    },
+    target::Installer,
 };
 use crate::{
     config::{Config, storage::Disk},
@@ -259,7 +255,7 @@ pub(crate) enum Outcome {
 pub(crate) fn apply(request: &Request) -> Result<Outcome, Stop> {
     // Before looking at the disks, because another install uses them. Without root access, the
     // config is still checked first.
-    let lock = preflight::is_root().then(prepare).transpose()?;
+    let lock = is_root().then(prepare).transpose()?;
     let system = this_computer();
     if let Some(managed) = change::managed(&system, request.config, request.mode)? {
         system.cancel.listen().map_err(|error| no_signals(&error))?;
@@ -328,7 +324,7 @@ pub(crate) fn upgrade(release: Option<&str>, request: &Request) -> Result<Change
 fn change_this_system(
     change: impl FnOnce(&change::Managed) -> Result<Changed, Stop>,
 ) -> Result<Changed, Stop> {
-    let _lock = preflight::is_root().then(prepare).transpose()?;
+    let _lock = is_root().then(prepare).transpose()?;
     let system = this_computer();
     let managed = change::this_system(&system)?;
     system.cancel.listen().map_err(|error| no_signals(&error))?;
@@ -390,7 +386,7 @@ pub(crate) fn find_kept(
         .disk
         .as_ref()
         .is_some_and(|disk| !disk.kept().is_empty());
-    if !keeps || !preflight::is_root() {
+    if !keeps || !is_root() {
         return Ok(());
     }
     let _lock = prepare()?;
@@ -480,8 +476,7 @@ fn interrupted(request: &Request) -> Result<Job, Stop> {
     if request.config.is_none() && journal.had_hashes {
         return Err(Stop::new(Reason::NeedsConfirmation, vec![needs_config()]));
     }
-    let config = request.config.unwrap_or(&journal.config);
-    let job = Job::new(config, journal.hardware.clone(), journal.date)?;
+    let job = journal.plan_again(request.config, Job::new)?;
     if job.plan.plan_id != journal.plan_id {
         return Err(Stop::not_ready(
             Diagnostic::general(
@@ -558,7 +553,7 @@ fn recover(request: &Request) -> Result<Option<Journal>, Stop> {
 /// Copies the log in `folder` to this computer. It continues in memory, so it needs what was logged
 /// before the restart.
 fn copy_log(folder: &Path) {
-    let copied = records::read_file(&folder.join(log::FILE_NAME))
+    let copied = files::read_file(&folder.join(log::FILE_NAME))
         .and_then(|text| fs::write(Path::new(FOLDER).join(log::FILE_NAME), text));
     if let Err(error) = copied {
         tracing::warn!(%error, "Couldn't copy the earlier log");
@@ -688,6 +683,11 @@ fn run(job: Job, request: &Request) -> Result<Installed, Stop> {
         git,
         log: log.clone(),
     })
+}
+
+/// Returns whether this program may change the computer.
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
 }
 
 #[cfg(test)]
